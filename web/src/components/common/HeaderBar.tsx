@@ -66,7 +66,6 @@ export default function HeaderBar({
     setUserOpen(false)
   }, [location.pathname])
   const tabs: { page: Page; path: string; label: string; auth: boolean }[] = [
-    { page: 'data', path: ROUTES.data, label: 'Data', auth: false },
     {
       page: 'traders',
       path: ROUTES.traders,

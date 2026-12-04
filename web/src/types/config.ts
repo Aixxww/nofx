@@ -141,24 +141,3 @@ export interface UpdateExchangeConfigRequest {
     }
   }
 }
-
-export interface BeginnerOnboardingResponse {
-  address: string
-  chain: string
-  asset: string
-  provider: string
-  default_model: string
-  configured_model_id: string
-  balance_usdc: string
-  balance_status: 'ok' | 'unknown'
-  env_saved: boolean
-  reused_existing: boolean
-}
-
-export interface CurrentBeginnerWalletResponse {
-  found: boolean
-  address?: string
-  balance_usdc?: string
-  balance_status?: 'ok' | 'unknown'
-  source?: string
-}
