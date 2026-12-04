@@ -90,6 +90,16 @@ export interface DecisionRecord {
   execution_log: string[]
   success: boolean
   error_message?: string
+  /** AI call duration in ms. 0/absent when the cycle made no AI call. */
+  ai_request_duration_ms?: number
+  /**
+   * Token usage of the AI call that produced this record. All zero/absent
+   * means "not measured" (historical records, or a provider that returned
+   * no usage) — never render zeros as if they were measured values.
+   */
+  input_tokens?: number
+  output_tokens?: number
+  total_tokens?: number
 }
 
 export interface Statistics {
@@ -225,7 +235,12 @@ export interface SymbolStats {
   total_trades: number
   win_trades: number
   win_rate: number
+  /** Gross realized PnL (price PnL; commissions are in total_fee). */
   total_pnl: number
+  /** Summed commission accumulated on the symbol's closed positions. */
+  total_fee: number
+  /** Net PnL after fees: total_pnl - total_fee. */
+  net_pnl: number
   avg_pnl: number
   avg_hold_mins: number
 }

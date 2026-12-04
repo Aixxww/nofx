@@ -24,6 +24,11 @@ function baseSymbol(raw: string): string {
     .replace(/(USDT|USDC|USD)$/, '')
 }
 
+// Thousands-separated count for the token-usage segment (28,012 style).
+function fmtCount(n?: number): string {
+  return (n ?? 0).toLocaleString('en-US')
+}
+
 // Include the local date: old sessions must not appear to be today's trades.
 function fmtTime(iso: string): string {
   const d = new Date(iso)
@@ -180,6 +185,18 @@ function Cycle({ record }: CycleProps) {
   const failed = trades.filter((a) => !a.success).length
   // Also correct the display of older records whose aggregate flag was wrong.
   const fault = !record.success || failed > 0
+  // AI call cost segment (AiT-style): duration like 2.7s, then token usage.
+  // Both render only when actually measured — a zero duration means the
+  // cycle never called the AI, and zero total tokens means the provider
+  // reported no usage (or the record predates token persistence); neither
+  // may be presented as a measured value.
+  const durationMs = record.ai_request_duration_ms ?? 0
+  const durationLabel = durationMs > 0 ? `${(durationMs / 1000).toFixed(1)}s` : null
+  const totalTokens = record.total_tokens ?? 0
+  const tokenLabel =
+    totalTokens > 0
+      ? `输入 ${fmtCount(record.input_tokens)} · 输出 ${fmtCount(record.output_tokens)} · 合计 ${fmtCount(totalTokens)}`
+      : null
 
   return (
     <div style={{ borderBottom: '1px solid var(--tm-hair)', padding: '5px 0' }}>
@@ -189,6 +206,7 @@ function Cycle({ record }: CycleProps) {
         style={{
           display: 'flex',
           alignItems: 'center',
+          flexWrap: 'wrap',
           gap: 7,
           fontSize: 9,
           padding: '2px 6px',
@@ -201,6 +219,18 @@ function Cycle({ record }: CycleProps) {
         <span style={{ color: 'var(--tm-ink)', fontWeight: 700 }}>CYCLE {record.cycle_number}</span>
         <span style={{ color: 'var(--tm-muted)' }}>·</span>
         <span style={{ color: 'var(--tm-muted)' }} title="Local time">{time}</span>
+        {durationLabel ? (
+          <>
+            <span style={{ color: 'var(--tm-muted)' }}>·</span>
+            <span title="AI call duration">{durationLabel}</span>
+          </>
+        ) : null}
+        {tokenLabel ? (
+          <>
+            <span style={{ color: 'var(--tm-muted)' }}>·</span>
+            <span title="AI token usage for this cycle">{tokenLabel}</span>
+          </>
+        ) : null}
         <span style={{ marginLeft: 'auto', color: 'var(--tm-muted)' }}>
           {count === 0 ? 'no action' : `${count} action${count > 1 ? 's' : ''}`}
         </span>

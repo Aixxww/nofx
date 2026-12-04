@@ -618,6 +618,7 @@ export function TerminalDashboard({
               )}
             </div>
             {positions && positions.length > 0 ? (
+              <div style={{ overflowX: 'auto' }}>
               <table className="tm-mono" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                 <thead>
                   <tr className="tm-sc" style={{ fontSize: 9 }}>
@@ -625,6 +626,7 @@ export function TerminalDashboard({
                     <td style={{ padding: '0 0 3px' }}>side·lev</td>
                     <td style={{ padding: '0 0 3px', textAlign: 'right' }}>entry</td>
                     <td style={{ padding: '0 0 3px', textAlign: 'right' }}>size</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>保证金</td>
                     <td style={{ padding: '0 0 3px', textAlign: 'right' }}>PnL</td>
                     <td style={{ padding: '0 0 3px', textAlign: 'right' }}>return%</td>
                     {traderId && !on && <td style={{ padding: '0 0 3px' }} />}
@@ -641,6 +643,7 @@ export function TerminalDashboard({
                         <td style={{ padding: '5px 0' }} className={long ? 'tm-up' : 'tm-dn'}>{long ? 'long' : 'short'} <span style={{ color: 'var(--tm-muted)' }}>{p.leverage}×</span></td>
                         <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtPx(p.entry_price)}</td>
                         <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtUsd(notional)}</td>
+                        <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtUsd(p.margin_used)}</td>
                         <td style={{ padding: '5px 0', textAlign: 'right' }} className={win ? 'tm-up' : 'tm-dn'}>{fmtUsd(p.unrealized_pnl, true)}</td>
                         <td style={{ padding: '5px 0', textAlign: 'right' }} className={win ? 'tm-up' : 'tm-dn'}>{(p.unrealized_pnl_pct ?? 0).toFixed(2)}%</td>
                         {traderId && !on && (
@@ -671,6 +674,7 @@ export function TerminalDashboard({
                   })}
                 </tbody>
               </table>
+              </div>
             ) : <div className="tm-sc" style={{ padding: '8px 0' }}>No open positions.</div>}
 
             <div className="tm-rule" style={{ margin: '12px 0 10px' }} />
@@ -723,20 +727,30 @@ export function TerminalDashboard({
           <div style={{ ...sc, borderRight: cellBorder }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
               <span className="tm-px" style={{ fontSize: 11 }}>By symbol</span>
-              <span className="tm-sc">By-symbol history · trades/win/pnl</span>
+              <span className="tm-sc">By-symbol history · trades/win/gross/fees/net</span>
             </div>
-            {symbolStats.length > 0 ? symbolStats.map((s) => (
+            {symbolStats.length > 0 ? symbolStats.map((s) => {
+              // Headline number is the after-fee bottom line; the gross →
+              // fees → net chain sits under it. Fall back to gross for
+              // responses from an older backend without the fee fields.
+              const net = s.net_pnl ?? s.total_pnl
+              const netUp = net >= 0
+              return (
               <div key={s.symbol} style={{ marginBottom: 7 }}>
                 <div className="tm-mono" style={{ display: 'flex', fontSize: 11, marginBottom: 2 }}>
                   <span style={{ fontWeight: 500 }}>{baseLabel(s.symbol)}</span>
                   <span className="tm-sc" style={{ marginLeft: 8 }}>{s.total_trades} trades · {s.win_rate.toFixed(0)}% win</span>
-                  <span className={s.total_pnl >= 0 ? 'tm-up' : 'tm-dn'} style={{ marginLeft: 'auto' }}>{fmtUsd(s.total_pnl, true)}</span>
+                  <span className={netUp ? 'tm-up' : 'tm-dn'} style={{ marginLeft: 'auto' }}>{fmtUsd(net, true)}</span>
+                </div>
+                <div className="tm-sc" style={{ fontSize: 9, color: 'var(--tm-muted)', marginBottom: 3 }}>
+                  gross {fmtUsd(s.total_pnl, true)} · fees -{fmtUsd(s.total_fee)} · net {fmtUsd(net, true)}
                 </div>
                 <div style={{ height: 4, background: 'var(--tm-hair)' }}>
-                  <div style={{ height: 4, width: `${(s.total_trades / maxSymTrades) * 100}%`, background: s.total_pnl >= 0 ? 'var(--tm-up)' : 'var(--tm-dn)' }} />
+                  <div style={{ height: 4, width: `${(s.total_trades / maxSymTrades) * 100}%`, background: netUp ? 'var(--tm-up)' : 'var(--tm-dn)' }} />
                 </div>
               </div>
-            )) : <div className="tm-sc">No symbol history.</div>}
+              )
+            }) : <div className="tm-sc">No symbol history.</div>}
           </div>
           <div style={sc}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>

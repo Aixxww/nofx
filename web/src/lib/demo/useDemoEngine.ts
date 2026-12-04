@@ -343,12 +343,13 @@ function build(S: SimState): DemoDataset {
   )
 
   // per-symbol aggregates
-  const bySym = new Map<string, { n: number; w: number; pnl: number }>()
+  const bySym = new Map<string, { n: number; w: number; pnl: number; fee: number }>()
   for (const t of S.trades) {
-    const e = bySym.get(t.symbol) || { n: 0, w: 0, pnl: 0 }
+    const e = bySym.get(t.symbol) || { n: 0, w: 0, pnl: 0, fee: 0 }
     e.n++
     if (t.pnl >= 0) e.w++
     e.pnl += t.pnl
+    e.fee += t.fee
     bySym.set(t.symbol, e)
   }
   const symbolStats: SymbolStats[] = [...bySym.entries()]
@@ -358,6 +359,8 @@ function build(S: SimState): DemoDataset {
       win_trades: e.w,
       win_rate: e.n > 0 ? (e.w / e.n) * 100 : 0,
       total_pnl: e.pnl,
+      total_fee: e.fee,
+      net_pnl: e.pnl - e.fee,
       avg_pnl: e.n > 0 ? e.pnl / e.n : 0,
       avg_hold_mins: Math.round(rnd(6, 38)),
     }))
@@ -429,6 +432,8 @@ function build(S: SimState): DemoDataset {
         'The live direction board is unchanged; cost/liq structure supports the level.',
       timestamp: new Date(S.decisionTs - k * 300_000).toISOString(),
     }))
+    const inputTokens = Math.round(rnd(24000, 31000))
+    const outputTokens = Math.round(rnd(320, 640))
     return {
       timestamp: new Date(S.decisionTs - k * 300_000).toISOString(),
       cycle_number: cyc,
@@ -445,6 +450,10 @@ function build(S: SimState): DemoDataset {
         .slice(0, 6)
         .map((p) => `${p.symbol} hold succeeded`),
       success: true,
+      ai_request_duration_ms: Math.round(rnd(1900, 3600)),
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: inputTokens + outputTokens,
     } as unknown as DecisionRecord
   })
 
