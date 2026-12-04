@@ -1156,6 +1156,29 @@ export function TradingPlanningPage() {
               </small>
             </div>
             <div>
+              {(
+                [
+                  ['1', '1m'],
+                  ['5', '5m'],
+                  ['15', '15m'],
+                  ['60', '1h'],
+                  ['240', '4h'],
+                  ['1D', '1d'],
+                ] as Array<[string, string]>
+              ).map(([resolution, label]) => (
+                <button
+                  key={resolution}
+                  aria-pressed={interval === label}
+                  className={interval === label ? 'active' : undefined}
+                  onClick={() =>
+                    chart.current
+                      ?.setResolution(resolution)
+                      .catch((e) => setError(e.message))
+                  }
+                >
+                  {label}
+                </button>
+              ))}
               <button
                 disabled={!current}
                 onClick={() => chart.current?.focusPlan()}

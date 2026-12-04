@@ -101,6 +101,7 @@ export interface PlanningChart {
   context(): ChartContext
   whenReady(): Promise<void>
   setContext(venue: string, symbol: string, resolution?: string): Promise<void>
+  setResolution(resolution: string): Promise<void>
   plot(p: Plan | null, phase?: string, compare?: Plan[]): Promise<void>
   focusPlan(): Promise<void>
   draw(drawings: Drawing[], source: string, interval: string): Promise<void>
@@ -235,33 +236,12 @@ export async function streamPlanning(
     await reader.cancel().catch(() => {})
   }
 }
-const scripts = new Map<string, Promise<void>>()
-export function loadPlanningChart(): Promise<void> {
-  const load = (url: string) => {
-    let promise = scripts.get(url)
-    if (!promise) {
-      promise = new Promise<void>((resolve, reject) => {
-        const script = document.createElement('script')
-        script.src = url
-        script.onload = () => resolve()
-        script.onerror = () => {
-          scripts.delete(url)
-          script.remove()
-          reject(
-            new Error(
-              'Chart failed to load. Check that the charting submodule was initialized during the build.'
-            )
-          )
-        }
-        document.head.append(script)
-      })
-      scripts.set(url, promise)
-    }
-    return promise
-  }
-  return load('/charting_library/charting_library.standalone.js').then(() =>
-    load('/planning/chart.js?v=' + __PLANNING_CHART_VERSION__)
-  )
+// The planning chart is bundled with the app (lightweight-charts based
+// WorkspaceChart in ./planningChart). Loading is just a dynamic import; there
+// is no external charting runtime or submodule to fetch at build time.
+export async function loadPlanningChart(): Promise<void> {
+  const { WorkspaceChart } = await import('./planningChart')
+  window.WorkspaceChart = WorkspaceChart as unknown as Window['WorkspaceChart']
 }
 export function expired(p: Plan, clock = Date.now()) {
   return Date.parse(p.expires) <= clock

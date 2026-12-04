@@ -65,6 +65,7 @@ vi.mock('../lib/planning', async (importOriginal) => ({
       }
       async whenReady() {}
       async setContext() {}
+      async setResolution() {}
       plot = mocks.plot
       focusPlan = mocks.focus
       async draw() {}
