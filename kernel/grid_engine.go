@@ -474,7 +474,7 @@ func GetGridDecisions(ctx *GridContext, mcpClient mcp.AIClient, config *store.Gr
 	// Extract chain of thought from response
 	cotTrace := extractCoTTrace(response)
 
-	return &FullDecision{
+	fullDecision := &FullDecision{
 		SystemPrompt:        systemPrompt,
 		UserPrompt:          userPrompt,
 		CoTTrace:            cotTrace,
@@ -482,7 +482,9 @@ func GetGridDecisions(ctx *GridContext, mcpClient mcp.AIClient, config *store.Gr
 		RawResponse:         response,
 		AIRequestDurationMs: duration,
 		Timestamp:           time.Now(),
-	}, nil
+	}
+	applyCallUsage(fullDecision, mcpClient)
+	return fullDecision, nil
 }
 
 // parseGridDecisions parses AI response into grid decisions

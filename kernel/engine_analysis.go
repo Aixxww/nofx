@@ -33,6 +33,37 @@ var (
 // Entry Functions - Main API
 // ============================================================================
 
+// usageTracker is implemented by mcp clients that record per-call token
+// usage on the instance (mcp.Client.RecordUsage). Kept as an optional
+// interface so test doubles and third-party AIClient implementations are
+// not forced to implement it.
+type usageTracker interface {
+	LastUsage() *mcp.TokenUsage
+}
+
+// applyCallUsage copies the token usage the client recorded for its most
+// recent call into the decision. No-op when the client does not track
+// usage or reported none.
+func applyCallUsage(decision *FullDecision, mcpClient mcp.AIClient) {
+	if decision == nil || mcpClient == nil {
+		return
+	}
+	tracker, ok := mcpClient.(usageTracker)
+	if !ok {
+		return
+	}
+	usage := tracker.LastUsage()
+	if usage == nil {
+		return
+	}
+	decision.InputTokens = usage.PromptTokens
+	decision.OutputTokens = usage.CompletionTokens
+	decision.TotalTokens = usage.TotalTokens
+	if decision.TotalTokens == 0 {
+		decision.TotalTokens = decision.InputTokens + decision.OutputTokens
+	}
+}
+
 // GetFullDecision gets AI's complete trading decision (batch analysis of all coins and positions)
 // Uses default strategy configuration - for production use GetFullDecisionWithStrategy with explicit config
 func GetFullDecision(ctx *Context, mcpClient mcp.AIClient) (*FullDecision, error) {
@@ -133,6 +164,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		decision.UserPrompt = userPrompt
 		decision.AIRequestDurationMs = aiCallDuration.Milliseconds()
 		decision.RawResponse = aiResponse
+		applyCallUsage(decision, mcpClient)
 	}
 
 	if err != nil {

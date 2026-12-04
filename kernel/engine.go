@@ -144,6 +144,11 @@ type FullDecision struct {
 	RawResponse         string     `json:"raw_response"`
 	Timestamp           time.Time  `json:"timestamp"`
 	AIRequestDurationMs int64      `json:"ai_request_duration_ms,omitempty"`
+	// Token usage of the AI call that produced this decision, as reported by
+	// the provider. Zero means the provider reported no usage for the call.
+	InputTokens  int `json:"input_tokens,omitempty"`
+	OutputTokens int `json:"output_tokens,omitempty"`
+	TotalTokens  int `json:"total_tokens,omitempty"`
 }
 
 // QuantData quantitative data structure (fund flow, position changes, price changes)

@@ -584,6 +584,9 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 		CoTTrace:            decision.CoTTrace,
 		RawResponse:         decision.RawResponse,
 		AIRequestDurationMs: decision.AIRequestDurationMs,
+		InputTokens:         decision.InputTokens,
+		OutputTokens:        decision.OutputTokens,
+		TotalTokens:         decision.TotalTokens,
 		Success:             true,
 	}
 

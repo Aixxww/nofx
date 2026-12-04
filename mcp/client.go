@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,6 +56,30 @@ type TokenUsage struct {
 	TotalTokens      int
 }
 
+// RecordUsage stores the token usage of a completed call on this client
+// instance so the caller that issued the call can attribute the usage to its
+// own work (e.g. a persisted decision record). Provider response parsers call
+// this wherever they previously only fired the global TokenUsageCallback.
+func (client *Client) RecordUsage(usage TokenUsage) {
+	client.usageMu.Lock()
+	defer client.usageMu.Unlock()
+	u := usage
+	client.LastCallUsage = &u
+}
+
+// LastUsage returns a copy of the token usage reported for the most recent
+// completed call made through this client, or nil when no call has reported
+// usage yet (or the provider returned no usage block).
+func (client *Client) LastUsage() *TokenUsage {
+	client.usageMu.Lock()
+	defer client.usageMu.Unlock()
+	if client.LastCallUsage == nil {
+		return nil
+	}
+	u := *client.LastCallUsage
+	return &u
+}
+
 // Client AI API configuration
 type Client struct {
 	Provider   string
@@ -68,8 +93,11 @@ type Client struct {
 	Log        Logger       // Exported for sub-packages
 	Cfg        *Config      // Exported for sub-packages
 
-	// LastCallUsage is the token usage of the most recent streamed call.
+	// LastCallUsage is the token usage of the most recent completed call made
+	// through this client instance. Guarded by usageMu; read it via LastUsage
+	// and write it via RecordUsage — do not access the field directly.
 	LastCallUsage *TokenUsage
+	usageMu       sync.Mutex
 
 	// Hooks are used to implement dynamic dispatch (polymorphism)
 	// When provider.DeepSeekClient embeds Client, Hooks point to DeepSeekClient
@@ -306,15 +334,18 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 		return nil, fmt.Errorf("API returned empty response")
 	}
 
-	// Report token usage if callback is set
-	if TokenUsageCallback != nil && result.Usage.TotalTokens > 0 {
-		TokenUsageCallback(TokenUsage{
-			Provider:         client.Provider,
-			Model:            client.Model,
-			PromptTokens:     result.Usage.PromptTokens,
-			CompletionTokens: result.Usage.CompletionTokens,
-			TotalTokens:      result.Usage.TotalTokens,
-		})
+	// Record token usage on this client instance (so the issuing caller can
+	// attribute it) and report it via the global callback when set.
+	usage := TokenUsage{
+		Provider:         client.Provider,
+		Model:            client.Model,
+		PromptTokens:     result.Usage.PromptTokens,
+		CompletionTokens: result.Usage.CompletionTokens,
+		TotalTokens:      result.Usage.TotalTokens,
+	}
+	client.RecordUsage(usage)
+	if TokenUsageCallback != nil && usage.TotalTokens > 0 {
+		TokenUsageCallback(usage)
 	}
 
 	msg := result.Choices[0].Message
@@ -796,6 +827,16 @@ func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) 
 		default:
 		}
 	})
+	if usage != nil {
+		u := *usage
+		if u.Provider == "" {
+			u.Provider = client.Provider
+		}
+		if u.Model == "" {
+			u.Model = client.Model
+		}
+		client.RecordUsage(u)
+	}
 	ReportStreamUsage(usage, client.Provider, client.Model)
 	return text, err
 }

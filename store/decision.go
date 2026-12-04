@@ -30,7 +30,13 @@ type DecisionRecordDB struct {
 	Success             bool      `gorm:"default:false"`
 	ErrorMessage        string    `gorm:"column:error_message;default:''"`
 	AIRequestDurationMs int64     `gorm:"column:ai_request_duration_ms;default:0"`
-	CreatedAt           time.Time `json:"created_at"`
+	// Token usage of the AI call that produced this record. Zero on all
+	// three means "not measured" (historical records, or a provider that
+	// returned no usage block) — readers must not present 0 as measured.
+	InputTokens  int       `gorm:"column:input_tokens;default:0"`
+	OutputTokens int       `gorm:"column:output_tokens;default:0"`
+	TotalTokens  int       `gorm:"column:total_tokens;default:0"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 func (DecisionRecordDB) TableName() string { return "decision_records" }
@@ -51,6 +57,9 @@ type DecisionRecord struct {
 	Success             bool               `json:"success"`
 	ErrorMessage        string             `json:"error_message"`
 	AIRequestDurationMs int64              `json:"ai_request_duration_ms"`
+	InputTokens         int                `json:"input_tokens"`
+	OutputTokens        int                `json:"output_tokens"`
+	TotalTokens         int                `json:"total_tokens"`
 	AccountState        AccountSnapshot    `json:"account_state"`
 	Positions           []PositionSnapshot `json:"positions"`
 	Decisions           []DecisionAction   `json:"decisions"`
@@ -137,6 +146,9 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		Success:             db.Success,
 		ErrorMessage:        db.ErrorMessage,
 		AIRequestDurationMs: db.AIRequestDurationMs,
+		InputTokens:         db.InputTokens,
+		OutputTokens:        db.OutputTokens,
+		TotalTokens:         db.TotalTokens,
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
@@ -172,6 +184,9 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		Success:             record.Success,
 		ErrorMessage:        record.ErrorMessage,
 		AIRequestDurationMs: record.AIRequestDurationMs,
+		InputTokens:         record.InputTokens,
+		OutputTokens:        record.OutputTokens,
+		TotalTokens:         record.TotalTokens,
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {

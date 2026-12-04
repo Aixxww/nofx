@@ -122,6 +122,17 @@ func (at *AutoTrader) runCycle() error {
 			fmt.Sprintf("AI call duration: %d ms", record.AIRequestDurationMs))
 	}
 
+	// Persist the token usage of the AI call that produced this decision
+	// (stays zero when the provider reported no usage).
+	if aiDecision != nil && aiDecision.TotalTokens > 0 {
+		record.InputTokens = aiDecision.InputTokens
+		record.OutputTokens = aiDecision.OutputTokens
+		record.TotalTokens = aiDecision.TotalTokens
+		record.ExecutionLog = append(record.ExecutionLog,
+			fmt.Sprintf("AI token usage: input %d, output %d, total %d",
+				record.InputTokens, record.OutputTokens, record.TotalTokens))
+	}
+
 	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
