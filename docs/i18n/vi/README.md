@@ -113,18 +113,17 @@ Sau khi khởi động lại, kiểm tra vị thế và lệnh trên sàn, đồ
 Dùng cách này khi phát triển NOFX hoặc thử thay đổi mã nguồn trước khi image được cập nhật. Cài Git và Docker có Compose, rồi khởi động Docker:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/NoFxAiOS/nofx.git
 cd nofx
 ./start.sh start --build
 ```
 
-Script khởi động tạo `.env` khi cần và sinh các khóa mã hóa còn thiếu. Nếu clone mà chưa tải submodule, hãy chạy `git submodule update --init web/vendor/charting` trước khi biên dịch. Tài nguyên biểu đồ TradingView tuân theo giấy phép tương ứng; xem [ghi chú tích hợp biểu đồ](../../features/trade-planning.md#harness-chart-and-plugins).
+Script khởi động tạo `.env` khi cần và sinh các khóa mã hóa còn thiếu. Frontend được biên dịch hoàn toàn từ các gói npm công khai; biểu đồ dùng thư viện mã nguồn mở lightweight-charts (Apache-2.0).
 
 Để cập nhật bản cài từ mã nguồn, dừng trader Autopilot đang hoạt động, kiểm tra giao dịch Frontier đang thực thi, rồi chạy:
 
 ```bash
 git pull --ff-only
-git submodule update --init web/vendor/charting
 ./start.sh start --build
 ```
 
@@ -150,7 +149,7 @@ Trình cài đặt dùng cấu hình Compose cho môi trường production, mặ
 <details>
 <summary>Phát triển không dùng Docker</summary>
 
-Dùng phiên bản Go quy định trong [go.mod](../../../go.mod), Node.js 24 như trong bản dựng Docker của frontend, và TA-Lib. Khởi tạo submodule biểu đồ trước khi chạy frontend. Cấu hình môi trường theo [.env.example](../../../.env.example).
+Dùng phiên bản Go quy định trong [go.mod](../../../go.mod), Node.js 24 như trong bản dựng Docker của frontend, và TA-Lib. Cấu hình môi trường theo [.env.example](../../../.env.example).
 
 ```bash
 # Backend

@@ -107,18 +107,17 @@ After restarting, check positions and orders at the exchange and reconcile any e
 Use this option when developing NOFX or testing source changes before published images are updated. Install Git and Docker with Compose, and start Docker:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/NoFxAiOS/nofx.git
 cd nofx
 ./start.sh start --build
 ```
 
-The startup script creates `.env` when needed and generates missing encryption keys. If you cloned without submodules, run `git submodule update --init web/vendor/charting` before building. TradingView chart assets are subject to their applicable license; see [chart integration notes](docs/features/trade-planning.md#harness-chart-and-plugins).
+The startup script creates `.env` when needed and generates missing encryption keys. The frontend builds entirely from public sources: all dependencies come from npm, and the charts (including the trade-planning chart) use the open-source [lightweight-charts](https://github.com/tradingview/lightweight-charts) library (Apache-2.0). No git submodules or private repositories are required.
 
 To update a source installation, stop active Autopilot traders and review running Frontier execution, then:
 
 ```bash
 git pull --ff-only
-git submodule update --init web/vendor/charting
 ./start.sh start --build
 ```
 
@@ -152,7 +151,7 @@ This security upgrade requires a fresh web login once: old tokens without unique
 <details>
 <summary>Development without Docker</summary>
 
-Use the Go version specified in [go.mod](go.mod), Node.js 24 as used by the frontend Docker build, and TA-Lib. Initialize the charting submodule before starting the frontend. Configure the environment using [.env.example](.env.example).
+Use the Go version specified in [go.mod](go.mod), Node.js 24 as used by the frontend Docker build, and TA-Lib. Configure the environment using [.env.example](.env.example).
 
 ```bash
 # Backend

@@ -113,18 +113,17 @@ docker compose up -d
 Этот вариант подходит для разработки NOFX или проверки изменений до обновления опубликованных образов. Установите Git и Docker с Compose, затем запустите Docker:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/NoFxAiOS/nofx.git
 cd nofx
 ./start.sh start --build
 ```
 
-Скрипт запуска при необходимости создаёт `.env` и недостающие ключи шифрования. Если репозиторий клонирован без подмодулей, перед сборкой выполните `git submodule update --init web/vendor/charting`. На ресурсы графиков TradingView распространяется соответствующая лицензия; см. [примечания об интеграции графиков](../../features/trade-planning.md#harness-chart-and-plugins).
+Скрипт запуска при необходимости создаёт `.env` и недостающие ключи шифрования. Веб-интерфейс собирается полностью из публичных пакетов npm; графики используют открытую библиотеку lightweight-charts (Apache-2.0).
 
 Чтобы обновить установку из исходников, остановите активных трейдеров Autopilot, проверьте выполняющиеся сделки Frontier и выполните:
 
 ```bash
 git pull --ff-only
-git submodule update --init web/vendor/charting
 ./start.sh start --build
 ```
 
@@ -150,7 +149,7 @@ git submodule update --init web/vendor/charting
 <details>
 <summary>Разработка без Docker</summary>
 
-Используйте версию Go из [go.mod](../../../go.mod), Node.js 24, как в Docker-сборке веб-интерфейса, и TA-Lib. Перед запуском веб-интерфейса инициализируйте подмодуль графиков. Настройте окружение по [.env.example](../../../.env.example).
+Используйте версию Go из [go.mod](../../../go.mod), Node.js 24, как в Docker-сборке веб-интерфейса, и TA-Lib. Настройте окружение по [.env.example](../../../.env.example).
 
 ```bash
 # Серверная часть

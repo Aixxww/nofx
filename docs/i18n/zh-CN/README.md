@@ -113,18 +113,17 @@ docker compose up -d
 开发 NOFX，或需要在镜像发布前测试源码改动时，使用此方式。安装 Git 和带有 Compose 的 Docker，并启动 Docker：
 
 ```bash
-git clone --recurse-submodules https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/NoFxAiOS/nofx.git
 cd nofx
 ./start.sh start --build
 ```
 
-启动脚本会在需要时创建 `.env`，并生成缺失的加密密钥。如果克隆时没有拉取子模块，请先运行 `git submodule update --init web/vendor/charting` 再构建。TradingView 图表资源受其适用许可证约束，参见[图表集成说明](../../features/trade-planning.md#harness-chart-and-plugins)。
+启动脚本会在需要时创建 `.env`，并生成缺失的加密密钥。前端完全由公开的 npm 包构建，图表使用开源的 lightweight-charts 库（Apache-2.0）。
 
 更新源码安装的实例时，先停止运行中的 Autopilot，并检查正在执行的 Frontier 交易，然后运行：
 
 ```bash
 git pull --ff-only
-git submodule update --init web/vendor/charting
 ./start.sh start --build
 ```
 
@@ -150,7 +149,7 @@ git submodule update --init web/vendor/charting
 <details>
 <summary>不使用 Docker 的开发方式</summary>
 
-使用 [go.mod](../../../go.mod) 指定的 Go 版本、与前端 Docker 构建一致的 Node.js 24，以及 TA-Lib。启动前端前先初始化图表子模块，并根据 [.env.example](../../../.env.example) 配置环境。
+使用 [go.mod](../../../go.mod) 指定的 Go 版本、与前端 Docker 构建一致的 Node.js 24，以及 TA-Lib。根据 [.env.example](../../../.env.example) 配置环境。
 
 ```bash
 # 后端

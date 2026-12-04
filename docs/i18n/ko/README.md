@@ -113,18 +113,17 @@ docker compose up -d
 NOFX를 개발하거나 배포 이미지에 반영되기 전의 변경 사항을 테스트할 때 사용하세요. Git과 Compose가 포함된 Docker를 설치하고 Docker를 실행합니다.
 
 ```bash
-git clone --recurse-submodules https://github.com/NoFxAiOS/nofx.git
+git clone https://github.com/NoFxAiOS/nofx.git
 cd nofx
 ./start.sh start --build
 ```
 
-시작 스크립트는 필요한 경우 `.env`를 만들고 누락된 암호화 키를 생성합니다. 서브모듈 없이 복제했다면 빌드 전에 `git submodule update --init web/vendor/charting`을 실행하세요. TradingView 차트 리소스에는 해당 라이선스가 적용됩니다. [차트 통합 안내](../../features/trade-planning.md#harness-chart-and-plugins)를 참고하세요.
+시작 스크립트는 필요한 경우 `.env`를 만들고 누락된 암호화 키를 생성합니다. 프런트엔드는 공개된 npm 패키지만으로 빌드되며, 차트는 오픈소스 lightweight-charts(Apache-2.0)를 사용합니다.
 
 소스로 설치한 환경을 업데이트하려면 실행 중인 Autopilot을 중지하고 진행 중인 Frontier 거래를 확인한 뒤 다음을 실행합니다.
 
 ```bash
 git pull --ff-only
-git submodule update --init web/vendor/charting
 ./start.sh start --build
 ```
 
@@ -150,7 +149,7 @@ Docker Desktop과 WSL2 같은 Bash 환경을 준비한 뒤 위의 한 줄 설치
 <details>
 <summary>Docker 없이 개발하기</summary>
 
-[go.mod](../../../go.mod)에 지정된 Go 버전, 프런트엔드 Docker 빌드에서 사용하는 Node.js 24, TA-Lib을 사용합니다. 프런트엔드 시작 전에 차트 서브모듈을 초기화하고 [.env.example](../../../.env.example)을 참고해 환경을 설정하세요.
+[go.mod](../../../go.mod)에 지정된 Go 버전, 프런트엔드 Docker 빌드에서 사용하는 Node.js 24, TA-Lib을 사용합니다. [.env.example](../../../.env.example)을 참고해 환경을 설정하세요.
 
 ```bash
 # 백엔드

@@ -6,10 +6,9 @@ running strategy and not a historical backtesting requirement.
 
 ## Open the workspace
 
-1. Initialize the pinned TradingView source before building:
-   `git submodule update --init web/vendor/charting`.
-2. Build/run NOFX using its existing instructions. `npm run build` and `npm run dev`
-   copy vendor assets into generated `web/public/charting_library/`.
+1. Build/run NOFX using its existing instructions. The planning chart is
+   bundled with the frontend (open-source lightweight-charts); no git
+   submodules or private chart assets are needed.
 3. Log in and open **Frontier** (`/frontier`; `/planning` remains an alias) in the navigation.
 4. Select an existing enabled Binance USDT perpetual account or Hyperliquid
    mainnet account. Hyperliquid uses NOFX's existing owner wallet and agent
@@ -107,10 +106,14 @@ source hashes and session-scoped enabling. They can output proposed finite
 allocations; they have no networking, shell, keys or order APIs. The normal
 mathematical compiler and independent human approval remain mandatory.
 
-TradingView runtime source is the user-requested
-`tinkle-community/charting_library` repository, pinned as a Git submodule.
-Generated runtime assets are ignored. Distribution of those assets is subject
-to the applicable TradingView/library license; the upstream library is not modified.
+The chart is rendered by the open-source lightweight-charts library
+(Apache-2.0), integrated in `web/src/lib/planningChart.ts`. It draws candles
+and volume from the same `/api/planning/candles` history and
+`/api/planning/feed` stream as before, and renders plan overlays (entry /
+stop / target levels, risk-reward zones, comparison lanes and AI annotation
+drawings) as price lines and canvas shapes. The former TradingView
+charting_library widget — including its freehand drawing toolbar, built-in
+studies and browser-saved chart layouts — is not part of this integration.
 
 ## Verification boundary
 
@@ -332,17 +335,6 @@ Frontier keeps the chart and plan alternatives first, with the account position
 table beneath them. Stored execution records are collapsed while review-needed
 status remains visible. Fresh planning and manual-entry tickets default to 5x;
 this does not rewrite approved plans or change leverage on existing positions.
-
-## Private chart source in CI
-
-The pinned chart library is private. Frontend and image workflows fetch its exact
-Git revision with the Actions secret `CHARTING_LIBRARY_SSH_KEY`, a dedicated
-read-only deploy key scoped to `tinkle-community/charting_library`. The initial
-application checkout does not fetch private submodules, so Go-only checks do
-not need that key. Checkout credentials are not persisted in the workspace.
-The owner's local SSH private key is not reused or uploaded. Forked pull requests
-do not receive repository secrets and cannot run the licensed-asset build
-without a maintainer-authorized environment; there is no public mirror fallback.
 
 ## First-use setup and quick markets
 
