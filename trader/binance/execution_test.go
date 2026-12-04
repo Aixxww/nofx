@@ -157,7 +157,11 @@ func TestPlanningBrokerIDStableLosslessAndLegacyLookup(t *testing.T) {
 	b := &FuturesTrader{}
 	raw := "0123456789abcdef0123456789abcdef"
 	native, e := b.RouteClientID(raw)
-	if e != nil || len(native) != 32 || !strings.HasPrefix(native, clientIDPrefix) {
+	// The routed ID is the client ID prefix plus base64url of the 16 raw
+	// bytes (22 chars). P1 shortened the prefix, so derive the length
+	// instead of hardcoding the old total.
+	wantLen := len(clientIDPrefix) + base64.RawURLEncoding.EncodedLen(16)
+	if e != nil || len(native) != wantLen || !strings.HasPrefix(native, clientIDPrefix) {
 		t.Fatal(native, e)
 	}
 	again, _ := b.RouteClientID(raw)
