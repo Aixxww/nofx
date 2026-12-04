@@ -188,6 +188,11 @@ func (p *Provider) GetOIRanking(duration string, limit int) (*OIRankingData, err
 	if err != nil {
 		return nil, err
 	}
+	// Refuse to label a much younger comparison as a full-window delta:
+	// the comparison batch must cover at least half the requested window.
+	if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < parseDuration(duration)/2 {
+		return nil, ErrNoSnapshot
+	}
 	prevIdx := snapshotIndex(prev)
 
 	var positions []OIPosition
@@ -350,6 +355,9 @@ func (p *Provider) GetPriceRanking(durations string, limit int) (*PriceRankingDa
 			if err != nil {
 				return nil, err
 			}
+			if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < dur/2 {
+				continue // not enough history for this window yet
+			}
 			prevIdx := snapshotIndex(prev)
 			for i := range latest {
 				row := &latest[i]
@@ -445,6 +453,9 @@ func (p *Provider) GetCoinData(symbol string, include string) (*QuantData, error
 		prev, err := p.repo.SnapshotsNear(latestAt.Add(-window.dur))
 		if err != nil {
 			return nil, err
+		}
+		if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < window.dur/2 {
+			continue // window not covered by history yet
 		}
 		old, ok := snapshotIndex(prev)[pair]
 		if !ok {
