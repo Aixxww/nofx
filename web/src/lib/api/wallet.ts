@@ -1,8 +1,38 @@
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { keccak_256 } from '@noble/hashes/sha3.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
 import { API_BASE, handleJSONResponse } from './helpers'
 
 export interface GeneratedWallet {
   address: string
   private_key: string
+}
+
+// EIP-55 checksummed rendering of a 20-byte address. This matches the format
+// the removed Go endpoint produced via go-ethereum's common.Address.Hex().
+function toChecksumAddress(addressBytes: Uint8Array): string {
+  const lower = bytesToHex(addressBytes)
+  const hash = bytesToHex(keccak_256(new TextEncoder().encode(lower)))
+  let out = '0x'
+  for (let i = 0; i < lower.length; i++) {
+    out += parseInt(hash[i], 16) >= 8 ? lower[i].toUpperCase() : lower[i]
+  }
+  return out
+}
+
+/**
+ * Derive the wallet for a 32-byte secp256k1 secret key: the address is the
+ * last 20 bytes of keccak256(uncompressed public key without the 0x04
+ * prefix), EIP-55 checksummed; the private key is 0x-prefixed lowercase hex.
+ * Exported for tests. Throws on an invalid secret key.
+ */
+export function walletFromSecretKey(secretKey: Uint8Array): GeneratedWallet {
+  const publicKey = secp256k1.getPublicKey(secretKey, false)
+  const addressHash = keccak_256(publicKey.slice(1))
+  return {
+    address: toChecksumAddress(addressHash.slice(-20)),
+    private_key: `0x${bytesToHex(secretKey)}`,
+  }
 }
 
 export interface HyperliquidConnectConfig {
@@ -43,9 +73,15 @@ export interface HyperliquidAgentResponse {
 }
 
 export const walletApi = {
+  /**
+   * Generate a fresh Hyperliquid agent wallet locally in the browser.
+   * The former POST /wallet/generate endpoint was deleted with the backend
+   * wallet package in P2, and the keypair is meant to be held client-side
+   * (it is persisted only through the encrypted exchange-config update), so
+   * it is generated here with @noble/curves instead of on the server.
+   */
   async generateWallet(): Promise<GeneratedWallet> {
-    const res = await fetch(`${API_BASE}/wallet/generate`, { method: 'POST' })
-    return handleJSONResponse<GeneratedWallet>(res)
+    return walletFromSecretKey(secp256k1.utils.randomSecretKey())
   },
 
   async getHyperliquidConnectConfig(): Promise<HyperliquidConnectConfig> {
