@@ -6,6 +6,7 @@ import type {
   Statistics,
   TraderFullStats,
   SignalScoresResponse,
+  DecisionCostStats,
   CompetitionData,
   PositionHistoryResponse,
 } from '../../types'
@@ -540,6 +541,17 @@ export const dataApi = {
     const url = `${API_BASE}/signals/scores?trader_id=${traderId}&days=${days}`
     const result = await httpClient.request<SignalScoresResponse>(url, { silent })
     if (!result.success) throw new Error('Failed to fetch signal scores')
+    return result.data!
+  },
+
+  // AI token burn-rate (P9c): today / last 7d usage and averages.
+  async getDecisionCost(
+    traderId: string,
+    silent?: boolean
+  ): Promise<DecisionCostStats> {
+    const url = `${API_BASE}/decisions/cost?trader_id=${traderId}`
+    const result = await httpClient.request<DecisionCostStats>(url, { silent })
+    if (!result.success) throw new Error('Failed to fetch decision cost')
     return result.data!
   },
 

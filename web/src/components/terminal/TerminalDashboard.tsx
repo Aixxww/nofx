@@ -57,6 +57,13 @@ function fmtPct(n: number | undefined): string {
   if (n == null || Number.isNaN(n)) return '—'
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 }
+/** Token counts: 950 · 21.3k · 1.24M */
+function fmtTok(n: number | undefined): string {
+  if (n == null || Number.isNaN(n)) return '—'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return `${Math.round(n)}`
+}
 /** Price with magnitude-aware precision: 64,416 · 184.2 · 2.3775 · 0.0067 */
 function fmtPx(n: number | undefined): string {
   if (n == null || Number.isNaN(n) || n === 0) return '—'
@@ -205,6 +212,11 @@ export function TerminalDashboard({
     () => api.getSignalScores(traderId!, 30, true),
     { refreshInterval: 60000, shouldRetryOnError: false }
   )
+  const { data: realCost } = useSWR(
+    traderId ? ['decision-cost', traderId] : null,
+    () => api.getDecisionCost(traderId!, true),
+    { refreshInterval: 60000, shouldRetryOnError: false }
+  )
 
   // Demo / showcase mode for product walkthroughs. Toggle with Shift+D (or the
   // discreet corner dot). Generates a fast, profitable-looking US-equity dataset
@@ -235,6 +247,7 @@ export function TerminalDashboard({
   const flow = on ? sim!.flow : realFlow
   const signalRank = on ? sim!.signalRank : realSignalRank
   const scores = on ? undefined : realScores
+  const cost = on ? undefined : realCost
 
   const latest = decisions && decisions.length > 0 ? decisions[0] : undefined
   const candidateCoins = latest?.candidate_coins ?? []
@@ -484,6 +497,22 @@ export function TerminalDashboard({
               <span className="tm-sc">net <b style={{ color: fullStats.total_pnl >= 0 ? 'var(--tm-up)' : 'var(--tm-dn)' }}>{fmtUsd(fullStats.total_pnl, true)}</b></span>
               <span className="tm-sc">sharpe/trade <b style={{ color: 'var(--tm-ink)' }}>{fullStats.sharpe_ratio.toFixed(2)}</b></span>
               <span className="tm-sc">avg win/loss <b style={{ color: 'var(--tm-ink)' }}>{fullStats.avg_win.toFixed(2)}/{fullStats.avg_loss.toFixed(2)}</b></span>
+            </div>
+            <div className="tm-rule" />
+          </>
+        )}
+
+        {/* AI burn-rate strip (P9c) — token usage only; no provider
+            balance is fetchable, so no money runway is shown */}
+        {cost != null && cost.last_7_days.decisions > 0 && (
+          <>
+            <div className="tm-mono" style={{ display: 'flex', gap: 18, padding: '6px 14px', fontSize: 11, color: 'var(--tm-ink-2)', flexWrap: 'wrap' }}>
+              <span className="tm-sc">ai tokens today <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.total_tokens)}</b></span>
+              <span className="tm-sc">in/out <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.input_tokens)}/{fmtTok(cost.today.output_tokens)}</b></span>
+              <span className="tm-sc">7d burn <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.tokens_per_day)}/day</b></span>
+              <span className="tm-sc">avg/decision <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.measured_decisions > 0 ? fmtTok(cost.last_7_days.avg_tokens_per_decision) : '—'}</b></span>
+              <span className="tm-sc">avg latency <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.avg_latency_ms > 0 ? `${(cost.last_7_days.avg_latency_ms / 1000).toFixed(1)}s` : '—'}</b></span>
+              <span className="tm-sc">decisions <b style={{ color: 'var(--tm-ink)' }}>{cost.decisions_per_day.toFixed(1)}/day</b></span>
             </div>
             <div className="tm-rule" />
           </>

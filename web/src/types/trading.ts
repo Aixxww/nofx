@@ -155,6 +155,27 @@ export interface SignalScoresResponse {
   by_symbol: SignalScoreGroup[]
 }
 
+// AI token burn-rate from GET /api/decisions/cost (P9c). Burn-rate only:
+// no provider balance is fetchable in this codebase, so no money runway
+// is shown. Averages are over measured cycles only (total_tokens > 0).
+export interface DecisionCostWindow {
+  decisions: number
+  measured_decisions: number
+  total_tokens: number
+  input_tokens: number
+  output_tokens: number
+  avg_tokens_per_decision: number
+  avg_latency_ms: number
+}
+
+export interface DecisionCostStats {
+  trader_id: string
+  today: DecisionCostWindow
+  last_7_days: DecisionCostWindow
+  decisions_per_day: number
+  tokens_per_day: number
+}
+
 // AI Trading related types
 export interface TraderInfo {
   trader_id: string

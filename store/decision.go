@@ -365,3 +365,100 @@ func (s *DecisionStore) GetLastCycleNumber(traderID string) (int, error) {
 	}
 	return *cycleNumber, nil
 }
+
+// ── AI cost aggregation (P9c) ────────────────────────────────────────────
+//
+// Burn-rate only, by design: AiT's EstimateRunway divided a provider
+// balance by recent spend, but no LLM provider client in this codebase
+// exposes a balance the code can fetch (the only GetBalance is the
+// exchange trading account), and per-model price tables are deliberately
+// NOT hardcoded. So the cost surface reports token burn — today / last
+// 7 days, per-decision averages, latency, decisions per day — and no
+// money figure is invented.
+
+// DecisionCostWindow aggregates decision records over one time window.
+// Averages are computed over MEASURED records only: total_tokens = 0
+// means the provider returned no usage for that cycle (see the token
+// fields on DecisionRecord), and folding those in as zeros would
+// understate the true per-decision cost.
+type DecisionCostWindow struct {
+	Decisions            int     `json:"decisions"`
+	MeasuredDecisions    int     `json:"measured_decisions"`
+	TotalTokens          int64   `json:"total_tokens"`
+	InputTokens          int64   `json:"input_tokens"`
+	OutputTokens         int64   `json:"output_tokens"`
+	AvgTokensPerDecision float64 `json:"avg_tokens_per_decision"`
+	AvgLatencyMs         float64 `json:"avg_latency_ms"`
+}
+
+// DecisionCostStats is the per-trader AI burn-rate summary.
+type DecisionCostStats struct {
+	TraderID        string             `json:"trader_id"`
+	Today           DecisionCostWindow `json:"today"`
+	Last7Days       DecisionCostWindow `json:"last_7_days"`
+	DecisionsPerDay float64            `json:"decisions_per_day"` // last-7d average
+	TokensPerDay    float64            `json:"tokens_per_day"`    // last-7d burn rate
+}
+
+type costAggRow struct {
+	Decisions   int   `gorm:"column:decisions"`
+	Measured    int   `gorm:"column:measured"`
+	TotalTokens int64 `gorm:"column:total_tokens"`
+	InputTokens int64 `gorm:"column:input_tokens"`
+	OutputTok   int64 `gorm:"column:output_tokens"`
+	LatencySum  int64 `gorm:"column:latency_sum"`
+	LatencyN    int   `gorm:"column:latency_n"`
+}
+
+func (s *DecisionStore) costWindow(traderID string, since time.Time) (DecisionCostWindow, error) {
+	var row costAggRow
+	err := s.db.Model(&DecisionRecordDB{}).
+		Select(`COUNT(*) AS decisions,
+			COALESCE(SUM(CASE WHEN total_tokens > 0 THEN 1 ELSE 0 END), 0) AS measured,
+			COALESCE(SUM(total_tokens), 0) AS total_tokens,
+			COALESCE(SUM(input_tokens), 0) AS input_tokens,
+			COALESCE(SUM(output_tokens), 0) AS output_tokens,
+			COALESCE(SUM(ai_request_duration_ms), 0) AS latency_sum,
+			COALESCE(SUM(CASE WHEN ai_request_duration_ms > 0 THEN 1 ELSE 0 END), 0) AS latency_n`).
+		Where("trader_id = ? AND timestamp >= ?", traderID, since).
+		Scan(&row).Error
+	if err != nil {
+		return DecisionCostWindow{}, fmt.Errorf("failed to aggregate decision costs: %w", err)
+	}
+	w := DecisionCostWindow{
+		Decisions:         row.Decisions,
+		MeasuredDecisions: row.Measured,
+		TotalTokens:       row.TotalTokens,
+		InputTokens:       row.InputTokens,
+		OutputTokens:      row.OutputTok,
+	}
+	if row.Measured > 0 {
+		w.AvgTokensPerDecision = float64(row.TotalTokens) / float64(row.Measured)
+	}
+	if row.LatencyN > 0 {
+		w.AvgLatencyMs = float64(row.LatencySum) / float64(row.LatencyN)
+	}
+	return w, nil
+}
+
+// CostStats aggregates a trader's AI usage: today's window (UTC) and the
+// trailing 7 days, plus per-day burn rates derived from the 7-day window.
+func (s *DecisionStore) CostStats(traderID string, now time.Time) (*DecisionCostStats, error) {
+	now = now.UTC()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	today, err := s.costWindow(traderID, dayStart)
+	if err != nil {
+		return nil, err
+	}
+	week, err := s.costWindow(traderID, now.AddDate(0, 0, -7))
+	if err != nil {
+		return nil, err
+	}
+	return &DecisionCostStats{
+		TraderID:        traderID,
+		Today:           today,
+		Last7Days:       week,
+		DecisionsPerDay: float64(week.Decisions) / 7,
+		TokensPerDay:    float64(week.TotalTokens) / 7,
+	}, nil
+}

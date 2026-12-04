@@ -434,6 +434,10 @@ Returns: {"total_trades","win_trades","loss_trades","win_rate","profit_factor","
 				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>&days=<1..90, default 30>
 Returns: {"trader_id","days","tracking","by_source":[...],"by_symbol":[...]}`,
 				s.handleSignalScores)
+			s.routeWithSchema(protected, "GET", "/decisions/cost", "AI token burn-rate per trader (today / last 7d, per-decision averages, latency)",
+				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>
+Returns: {"trader_id","today":{...},"last_7_days":{...},"decisions_per_day","tokens_per_day"}`,
+				s.handleDecisionCost)
 
 		}
 	}
