@@ -247,14 +247,7 @@ export function SettingsPage() {
     secretKey?: string,
     passphrase?: string,
     testnet?: boolean,
-    hyperliquidWalletAddr?: string,
-    asterUser?: string,
-    asterSigner?: string,
-    asterPrivateKey?: string,
-    lighterWalletAddr?: string,
-    lighterPrivateKey?: string,
-    lighterApiKeyPrivateKey?: string,
-    lighterApiKeyIndex?: number
+    hyperliquidWalletAddr?: string
   ) => {
     try {
       if (exchangeType === 'hyperliquid') {
@@ -276,13 +269,6 @@ export function SettingsPage() {
               testnet: testnet || false,
               hyperliquid_wallet_addr: hyperliquidWalletAddr || '',
               hyperliquid_unified_account: exchangeType === 'hyperliquid',
-              aster_user: asterUser || '',
-              aster_signer: asterSigner || '',
-              aster_private_key: asterPrivateKey || '',
-              lighter_wallet_addr: lighterWalletAddr || '',
-              lighter_private_key: lighterPrivateKey || '',
-              lighter_api_key_private_key: lighterApiKeyPrivateKey || '',
-              lighter_api_key_index: lighterApiKeyIndex || 0,
             },
           },
         }
@@ -299,13 +285,6 @@ export function SettingsPage() {
           testnet: testnet || false,
           hyperliquid_wallet_addr: hyperliquidWalletAddr || '',
           hyperliquid_unified_account: exchangeType === 'hyperliquid',
-          aster_user: asterUser || '',
-          aster_signer: asterSigner || '',
-          aster_private_key: asterPrivateKey || '',
-          lighter_wallet_addr: lighterWalletAddr || '',
-          lighter_private_key: lighterPrivateKey || '',
-          lighter_api_key_private_key: lighterApiKeyPrivateKey || '',
-          lighter_api_key_index: lighterApiKeyIndex || 0,
         }
         await api.createExchangeEncrypted(createRequest)
         toast.success('Exchange account created')
@@ -558,13 +537,6 @@ export function SettingsPage() {
                                 : null}
                               {exchange.hyperliquidWalletAddr
                                 ? configBadge('Wallet', true)
-                                : null}
-                              {exchange.has_aster_private_key
-                                ? configBadge('Aster Key', true)
-                                : null}
-                              {exchange.has_lighter_private_key ||
-                              exchange.has_lighter_api_key_private_key
-                                ? configBadge('Lighter Key', true)
                                 : null}
                             </div>
                             {accountState && (

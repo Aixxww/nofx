@@ -206,10 +206,7 @@ export function ConfigStatusGrid({
           ) : (
             configuredExchanges.map((exchange) => {
               const state = exchangeAccountStates?.[exchange.id]
-              const address =
-                exchange.hyperliquidWalletAddr ||
-                exchange.asterUser ||
-                exchange.lighterWalletAddr
+              const address = exchange.hyperliquidWalletAddr
               const visible = visibleExchangeAddresses.has(exchange.id)
               return (
                 <article className="config-connection" key={exchange.id}>

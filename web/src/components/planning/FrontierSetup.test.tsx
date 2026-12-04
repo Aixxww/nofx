@@ -217,7 +217,7 @@ it('offers the own-API-key picker when no model is configured', async () => {
   ).toBeVisible()
 })
 
-it.each(['okx', 'bitget'])(
+it.each(['okx'])(
   'connects %s with an encrypted passphrase and selects the saved account',
   async (venue) => {
     mocks.create.mockResolvedValue({ id: 'saved-account' })

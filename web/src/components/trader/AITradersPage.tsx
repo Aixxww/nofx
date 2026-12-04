@@ -193,19 +193,13 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
 
   const configuredExchanges =
     allExchanges?.filter((e) => {
-      if (e.id === 'aster') {
-        return e.asterUser && e.asterUser.trim() !== ''
-      }
       if (e.id === 'hyperliquid') {
         return e.hyperliquidWalletAddr && e.hyperliquidWalletAddr.trim() !== ''
       }
       return (
         e.enabled ||
         e.has_api_key ||
-        e.has_hyperliquid_secret ||
-        e.has_aster_private_key ||
-        e.has_lighter_private_key ||
-        e.has_lighter_api_key_private_key
+        e.has_hyperliquid_secret
       )
     }) || []
 
@@ -213,14 +207,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const enabledExchanges =
     allExchanges?.filter((e) => {
       if (!e.enabled) return false
-      if (e.id === 'aster') {
-        return (
-          e.asterUser &&
-          e.asterUser.trim() !== '' &&
-          e.asterSigner &&
-          e.asterSigner.trim() !== ''
-        )
-      }
       if (e.id === 'hyperliquid') {
         return e.hyperliquidWalletAddr && e.hyperliquidWalletAddr.trim() !== ''
       }
@@ -604,14 +590,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     secretKey?: string,
     passphrase?: string,
     testnet?: boolean,
-    hyperliquidWalletAddr?: string,
-    asterUser?: string,
-    asterSigner?: string,
-    asterPrivateKey?: string,
-    lighterWalletAddr?: string,
-    lighterPrivateKey?: string,
-    lighterApiKeyPrivateKey?: string,
-    lighterApiKeyIndex?: number
+    hyperliquidWalletAddr?: string
   ) => {
     try {
       if (exchangeId) {
@@ -631,13 +610,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               testnet: testnet || false,
               hyperliquid_wallet_addr: hyperliquidWalletAddr || '',
               hyperliquid_unified_account: exchangeType === 'hyperliquid',
-              aster_user: asterUser || '',
-              aster_signer: asterSigner || '',
-              aster_private_key: asterPrivateKey || '',
-              lighter_wallet_addr: lighterWalletAddr || '',
-              lighter_private_key: lighterPrivateKey || '',
-              lighter_api_key_private_key: lighterApiKeyPrivateKey || '',
-              lighter_api_key_index: lighterApiKeyIndex || 0,
             },
           },
         }
@@ -655,13 +627,6 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           testnet: testnet || false,
           hyperliquid_wallet_addr: hyperliquidWalletAddr || '',
           hyperliquid_unified_account: exchangeType === 'hyperliquid',
-          aster_user: asterUser || '',
-          aster_signer: asterSigner || '',
-          aster_private_key: asterPrivateKey || '',
-          lighter_wallet_addr: lighterWalletAddr || '',
-          lighter_private_key: lighterPrivateKey || '',
-          lighter_api_key_private_key: lighterApiKeyPrivateKey || '',
-          lighter_api_key_index: lighterApiKeyIndex || 0,
         }
 
         await api.createExchangeEncrypted(createRequest)

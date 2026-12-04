@@ -1031,7 +1031,6 @@ export function TradingPlanningPage() {
             <option value="binance">Binance · USDT perpetual</option>
             <option value="hyperliquid">Hyperliquid · perpetual</option>
             <option value="okx">OKX · USDT perpetual</option>
-            <option value="bitget">Bitget · USDT perpetual</option>
           </select>
         </div>
         <div className="frontier-toolbar-field">

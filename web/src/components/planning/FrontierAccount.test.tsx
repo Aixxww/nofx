@@ -265,7 +265,7 @@ it('reads a saved account without any Autopilot and never creates one', async ()
   expect(mocks.planning).not.toHaveBeenCalled()
 })
 
-it.each(['binance', 'okx', 'bitget'])(
+it.each(['binance', 'okx'])(
   'closes a standalone %s account through its account ID after explicit review',
   async (venue) => {
     mocks.traders.mockResolvedValue([])

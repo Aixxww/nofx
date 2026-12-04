@@ -42,8 +42,8 @@ export function rememberAccount(venue: string, id: string) {
   }
 }
 
-export const frontierVenues = ['binance', 'hyperliquid', 'okx', 'bitget']
-export const apiKeyVenues = ['binance', 'okx', 'bitget']
+export const frontierVenues = ['binance', 'hyperliquid', 'okx']
+export const apiKeyVenues = ['binance', 'okx']
 export function venueName(venue: string) {
   return (
     (
@@ -51,7 +51,6 @@ export function venueName(venue: string) {
         binance: 'Binance',
         hyperliquid: 'Hyperliquid',
         okx: 'OKX',
-        bitget: 'Bitget',
       } as Record<string, string>
     )[venue] || venue
   )

@@ -42,10 +42,7 @@ function getStrategyAIConfig(strategy: Strategy) {
 const EXCHANGE_REGISTRATION_LINKS: Record<string, { url: string }> = {
   binance: { url: 'https://www.binance.com' },
   okx: { url: 'https://www.okx.com' },
-  bybit: { url: 'https://www.bybit.com' },
   hyperliquid: { url: 'https://app.hyperliquid.xyz' },
-  aster: { url: 'https://www.asterdex.com' },
-  lighter: { url: 'https://app.lighter.xyz' },
 }
 // Internal form state type
 interface FormState {

@@ -44,9 +44,7 @@ const exchangeURL = (venue: string) =>
     ? 'https://app.hyperliquid.xyz/'
     : venue === 'okx'
       ? 'https://www.okx.com/trade-swap/btc-usdt-swap'
-      : venue === 'bitget'
-        ? 'https://www.bitget.com/futures/usdt/BTCUSDT'
-        : 'https://www.binance.com/en/futures'
+      : 'https://www.binance.com/en/futures' 
 const liveStates = new Set([
   'starting',
   'running',

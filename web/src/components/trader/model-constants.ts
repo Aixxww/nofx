@@ -100,7 +100,7 @@ export function getExchangeDisplayName(
 // Helper function to check if exchange is a perp-dex type (wallet-based)
 export function isPerpDexExchange(exchangeType: string | undefined): boolean {
   if (!exchangeType) return false
-  const perpDexTypes = ['hyperliquid', 'lighter', 'aster']
+  const perpDexTypes = ['hyperliquid']
   return perpDexTypes.includes(exchangeType.toLowerCase())
 }
 
@@ -110,8 +110,6 @@ export function getWalletAddress(
     | {
         exchange_type?: string
         hyperliquidWalletAddr?: string
-        lighterWalletAddr?: string
-        asterSigner?: string
       }
     | undefined
 ): string | undefined {
@@ -120,10 +118,6 @@ export function getWalletAddress(
   switch (type) {
     case 'hyperliquid':
       return exchange.hyperliquidWalletAddr
-    case 'lighter':
-      return exchange.lighterWalletAddr
-    case 'aster':
-      return exchange.asterSigner
     default:
       return undefined
   }

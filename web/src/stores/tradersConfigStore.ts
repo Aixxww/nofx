@@ -51,9 +51,6 @@ export const useTradersConfigStore = create<TradersConfigState>((set, get) => ({
     set({ allExchanges: exchanges })
     // Update configuredExchanges
     const configuredExchanges = exchanges.filter((e) => {
-      if (e.id === 'aster') {
-        return e.asterUser && e.asterUser.trim() !== ''
-      }
       if (e.id === 'hyperliquid') {
         return e.hyperliquidWalletAddr && e.hyperliquidWalletAddr.trim() !== ''
       }

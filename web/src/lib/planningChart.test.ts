@@ -16,7 +16,6 @@ runInNewContext(readFileSync('public/planning/chart.js', 'utf8'), runtime)
 
 it.each([
   ['OKX:BTC-USDT-SWAP', 'okx', 'BTC-USDT-SWAP'],
-  ['BITGET:BTCUSDT', 'bitget', 'BTCUSDT'],
   ['BINANCE:BTCUSDT', 'binance', 'BTCUSDT'],
   ['HYPERLIQUID:xyz:GOOGL', 'hyperliquid', 'xyz:GOOGL'],
 ])('routes %s chart history to its own venue', (ticker, venue, symbol) => {
@@ -29,7 +28,7 @@ it.each([
 })
 
 it('rejects unsupported venues and path-like symbols before fetching', () => {
-  for (const ticker of ['UNSUPPORTED:BTCUSDT', 'BITGET:../secret']) {
+  for (const ticker of ['UNSUPPORTED:BTCUSDT', 'BITGET:BTCUSDT', 'BITGET:../secret']) {
     expect(() =>
       runtime.window.WorkspaceChart.prototype.query({ ticker }, '60')
     ).toThrow('Invalid symbol format')

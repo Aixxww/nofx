@@ -50,7 +50,7 @@ interface AdvancedChartProps {
   interval?: string
   traderID?: string
   height?: number
-  exchange?: string // Exchange type: binance, bybit, okx, bitget, hyperliquid, aster, lighter
+  exchange?: string // Exchange type: binance, okx, hyperliquid
   onSymbolChange?: (symbol: string) => void // Symbol change callback
 }
 
