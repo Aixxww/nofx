@@ -1,0 +1,263 @@
+package store
+
+import (
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// Position lifecycle states. A row is born as an intent (written before the
+// order goes out), becomes open when the fill is reconciled from the
+// position book, and ends closed or failed. Rows the reconciler finds on
+// the exchange without a preceding intent are born open with Origin
+// "adopted" (manual trades, grid trades, sync gaps) — mirroring the
+// record-level adoption idea from AiT's lifecycle table, without importing
+// any of AiT's protector rules.
+const (
+	LifecycleStateIntent = "intent"
+	LifecycleStateOpen   = "open"
+	LifecycleStateClosed = "closed"
+	LifecycleStateFailed = "failed"
+
+	LifecycleOriginIntent  = "intent"
+	LifecycleOriginAdopted = "adopted"
+)
+
+// PositionLifecycle is one row per position, intent → open → closed.
+// Plan fields are written BEFORE order placement so a crash between fill
+// and bookkeeping can never lose what the trader meant to do; protection
+// state (the drawdown monitor's peak tracking) is persisted here so a
+// restart resumes peaks instead of re-arming from zero.
+type PositionLifecycle struct {
+	ID           int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	TraderID     string `gorm:"column:trader_id;not null;index:idx_lifecycle_trader_state" json:"trader_id"`
+	ExchangeID   string `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeType string `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
+	Symbol       string `gorm:"column:symbol;not null;index:idx_lifecycle_symbol_side" json:"symbol"` // normalized, as in trader_positions
+	Side         string `gorm:"column:side;not null;index:idx_lifecycle_symbol_side" json:"side"`      // LONG | SHORT
+	Origin       string `gorm:"column:origin;not null;default:intent" json:"origin"`                   // intent | adopted
+	State        string `gorm:"column:state;not null;default:intent;index:idx_lifecycle_trader_state" json:"state"`
+
+	// Plan, captured at intent time (zero for adopted rows).
+	PlannedEntryPrice float64 `gorm:"column:planned_entry_price;default:0" json:"planned_entry_price"` // reference price when the intent was written
+	PlannedQuantity   float64 `gorm:"column:planned_quantity;default:0" json:"planned_quantity"`
+	Leverage          int     `gorm:"column:leverage;default:0" json:"leverage"`
+	StopLoss          float64 `gorm:"column:stop_loss;default:0" json:"stop_loss"`
+	TakeProfit        float64 `gorm:"column:take_profit;default:0" json:"take_profit"`
+	EntryOrderID      string  `gorm:"column:entry_order_id;default:''" json:"entry_order_id"`
+
+	// Fill, backfilled by reconciliation from trader_positions.
+	PositionID int64   `gorm:"column:position_id;default:0;index" json:"position_id"` // trader_positions.id, 0 until matched
+	EntryPrice float64 `gorm:"column:entry_price;default:0" json:"entry_price"`
+	Quantity   float64 `gorm:"column:quantity;default:0" json:"quantity"`
+	EntryTime  int64   `gorm:"column:entry_time;default:0" json:"entry_time"` // Unix milliseconds UTC
+
+	// Protection state persisted for the drawdown monitor: the leveraged
+	// peak PnL% the in-memory peakPnLCache tracks, plus the price-basis
+	// peak and the mark price at which it was observed.
+	PeakPnLPct      float64   `gorm:"column:peak_pnl_pct;default:0" json:"peak_pnl_pct"`
+	PeakPricePnLPct float64   `gorm:"column:peak_price_pnl_pct;default:0" json:"peak_price_pnl_pct"`
+	PeakPrice       float64   `gorm:"column:peak_price;default:0" json:"peak_price"`
+	PeakUpdatedAt   time.Time `gorm:"column:peak_updated_at" json:"peak_updated_at"`
+
+	// Close, mirrored from the matched trader_positions row when it closes
+	// (or marked closed_external when the position vanishes from the live
+	// book without a book row — exit price is then the last observed mark
+	// and RealizedPnL is the gross price-difference PnL).
+	ExitPrice   float64 `gorm:"column:exit_price;default:0" json:"exit_price"`
+	ExitTime    int64   `gorm:"column:exit_time;default:0" json:"exit_time"` // Unix milliseconds UTC
+	ExitOrderID string  `gorm:"column:exit_order_id;default:''" json:"exit_order_id"`
+	CloseReason string  `gorm:"column:close_reason;default:''" json:"close_reason"`
+	RealizedPnL float64 `gorm:"column:realized_pnl;default:0" json:"realized_pnl"` // gross price PnL, as in TraderPosition.RealizedPnL
+	Fee         float64 `gorm:"column:fee;default:0" json:"fee"`                   // total position fee, as in TraderPosition.Fee
+	FailReason  string  `gorm:"column:fail_reason;default:''" json:"fail_reason"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (PositionLifecycle) TableName() string { return "position_lifecycles" }
+
+// PositionLifecycleStore persists position lifecycle rows.
+type PositionLifecycleStore struct {
+	db *gorm.DB
+}
+
+// NewPositionLifecycleStore creates a new PositionLifecycleStore.
+func NewPositionLifecycleStore(db *gorm.DB) *PositionLifecycleStore {
+	return &PositionLifecycleStore{db: db}
+}
+
+func (s *PositionLifecycleStore) initTables() error {
+	// For PostgreSQL with existing table, skip AutoMigrate
+	if s.db.Dialector.Name() == "postgres" {
+		var tableExists int64
+		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'position_lifecycles'`).Scan(&tableExists)
+		if tableExists > 0 {
+			return nil
+		}
+	}
+	return s.db.AutoMigrate(&PositionLifecycle{})
+}
+
+// CreateIntent inserts a new lifecycle row in state "intent".
+func (s *PositionLifecycleStore) CreateIntent(lc *PositionLifecycle) error {
+	lc.State = LifecycleStateIntent
+	if lc.Origin == "" {
+		lc.Origin = LifecycleOriginIntent
+	}
+	if err := s.db.Create(lc).Error; err != nil {
+		return fmt.Errorf("failed to create position lifecycle intent: %w", err)
+	}
+	return nil
+}
+
+// CreateAdopted inserts a lifecycle row that is already open (no intent was
+// ever written for it — manual/grid/external position).
+func (s *PositionLifecycleStore) CreateAdopted(lc *PositionLifecycle) error {
+	lc.State = LifecycleStateOpen
+	lc.Origin = LifecycleOriginAdopted
+	if err := s.db.Create(lc).Error; err != nil {
+		return fmt.Errorf("failed to create adopted position lifecycle: %w", err)
+	}
+	return nil
+}
+
+// OldestOpenIntent returns the oldest unfilled intent for trader+symbol+side.
+func (s *PositionLifecycleStore) OldestOpenIntent(traderID, symbol, side string) (*PositionLifecycle, error) {
+	var lc PositionLifecycle
+	err := s.db.Where("trader_id = ? AND symbol = ? AND side = ? AND state = ?",
+		traderID, symbol, side, LifecycleStateIntent).
+		Order("created_at ASC").First(&lc).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query open intent: %w", err)
+	}
+	return &lc, nil
+}
+
+// OpenBySymbolSide returns the open lifecycle row for trader+symbol+side.
+func (s *PositionLifecycleStore) OpenBySymbolSide(traderID, symbol, side string) (*PositionLifecycle, error) {
+	var lc PositionLifecycle
+	err := s.db.Where("trader_id = ? AND symbol = ? AND side = ? AND state = ?",
+		traderID, symbol, side, LifecycleStateOpen).
+		Order("created_at ASC").First(&lc).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query open lifecycle: %w", err)
+	}
+	return &lc, nil
+}
+
+// GetByPositionID returns the lifecycle row matched to a trader_positions id.
+func (s *PositionLifecycleStore) GetByPositionID(positionID int64) (*PositionLifecycle, error) {
+	if positionID <= 0 {
+		return nil, nil
+	}
+	var lc PositionLifecycle
+	err := s.db.Where("position_id = ?", positionID).First(&lc).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to query lifecycle by position: %w", err)
+	}
+	return &lc, nil
+}
+
+// ListActiveByTrader returns intent+open rows for a trader (reconciler input).
+func (s *PositionLifecycleStore) ListActiveByTrader(traderID string) ([]*PositionLifecycle, error) {
+	var rows []*PositionLifecycle
+	err := s.db.Where("trader_id = ? AND state IN ?", traderID,
+		[]string{LifecycleStateIntent, LifecycleStateOpen}).
+		Order("created_at ASC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list active lifecycles: %w", err)
+	}
+	return rows, nil
+}
+
+// ListByTrader returns the most recent lifecycle rows for a trader.
+func (s *PositionLifecycleStore) ListByTrader(traderID string, limit int) ([]*PositionLifecycle, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []*PositionLifecycle
+	err := s.db.Where("trader_id = ?", traderID).
+		Order("created_at DESC").Limit(limit).Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list lifecycles: %w", err)
+	}
+	return rows, nil
+}
+
+func (s *PositionLifecycleStore) update(id int64, fields map[string]interface{}) error {
+	if err := s.db.Model(&PositionLifecycle{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+		return fmt.Errorf("failed to update position lifecycle %d: %w", id, err)
+	}
+	return nil
+}
+
+// MarkFilled transitions an intent (or an unlinked adopted row) to open with
+// the fill data reconciled from the position book.
+func (s *PositionLifecycleStore) MarkFilled(id int64, positionID int64, entryPrice, quantity float64, entryTimeMs int64, entryOrderID string) error {
+	return s.update(id, map[string]interface{}{
+		"state":          LifecycleStateOpen,
+		"position_id":    positionID,
+		"entry_price":    entryPrice,
+		"quantity":       quantity,
+		"entry_time":     entryTimeMs,
+		"entry_order_id": entryOrderID,
+	})
+}
+
+// LinkPosition attaches a trader_positions row to an open lifecycle that was
+// adopted from the live book before the book row existed.
+func (s *PositionLifecycleStore) LinkPosition(id int64, positionID int64, entryPrice, quantity float64, entryTimeMs int64, entryOrderID string) error {
+	return s.update(id, map[string]interface{}{
+		"position_id":    positionID,
+		"entry_price":    entryPrice,
+		"quantity":       quantity,
+		"entry_time":     entryTimeMs,
+		"entry_order_id": entryOrderID,
+	})
+}
+
+// MarkClosed transitions an open row to closed with exit/outcome data.
+func (s *PositionLifecycleStore) MarkClosed(id int64, exitPrice float64, exitTimeMs int64, exitOrderID, closeReason string, realizedPnL, fee float64) error {
+	return s.update(id, map[string]interface{}{
+		"state":        LifecycleStateClosed,
+		"exit_price":   exitPrice,
+		"exit_time":    exitTimeMs,
+		"exit_order_id": exitOrderID,
+		"close_reason": closeReason,
+		"realized_pnl": realizedPnL,
+		"fee":          fee,
+	})
+}
+
+// MarkFailed transitions an intent to failed (order rejected, or no fill
+// reconciled within the intent TTL).
+func (s *PositionLifecycleStore) MarkFailed(id int64, reason string) error {
+	return s.update(id, map[string]interface{}{
+		"state":       LifecycleStateFailed,
+		"fail_reason": reason,
+	})
+}
+
+// UpdatePeak persists the drawdown monitor's peak tracking for an open row.
+// Callers only invoke it when the peak actually moved, so the write rate is
+// bounded by peak changes, not by the monitor tick.
+func (s *PositionLifecycleStore) UpdatePeak(id int64, peakPnLPct, peakPricePnLPct, peakPrice float64) error {
+	return s.update(id, map[string]interface{}{
+		"peak_pnl_pct":       peakPnLPct,
+		"peak_price_pnl_pct": peakPricePnLPct,
+		"peak_price":         peakPrice,
+		"peak_updated_at":    time.Now().UTC(),
+	})
+}

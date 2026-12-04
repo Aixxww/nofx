@@ -1,0 +1,325 @@
+package trader
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"nofx/logger"
+	"nofx/market"
+	"nofx/store"
+)
+
+// Position lifecycle wiring (P9a). Intent rows are written by the open
+// paths BEFORE the order goes out; everything after that — fills, closes,
+// peaks — is reconciled from the position book (trader_positions, kept
+// current by OrderSync) and the live exchange book, so every close path
+// (LLM close, drawdown emergency close, exchange-side SL/TP, manual close)
+// lands on the same lifecycle row without each call site having to know.
+//
+// The reconciler runs once at trader start and then on the drawdown
+// monitor's 1-minute tick.
+
+const (
+	// lifecycleIntentFillGrace is how long an intent may wait for the
+	// position book to catch up before the reconciler fills it from the
+	// live book instead (OrderSync normally lands within ~30s).
+	lifecycleIntentFillGrace = 2 * time.Minute
+	// lifecycleIntentTTL bounds an intent that never produced a position.
+	lifecycleIntentTTL = 15 * time.Minute
+)
+
+// lifecycleKey identifies one position slot: normalized symbol + side.
+func lifecycleKey(symbol, side string) string {
+	return market.Normalize(symbol) + "|" + strings.ToUpper(strings.TrimSpace(side))
+}
+
+// recordLifecycleIntent persists the plan for an open that is about to be
+// placed. Returns the row id (0 when lifecycles are unavailable — recording
+// must never block or fail an order).
+func (at *AutoTrader) recordLifecycleIntent(action string, decisionSymbol string, stopLoss, takeProfit, refPrice, quantity float64, leverage int) int64 {
+	if at.store == nil {
+		return 0
+	}
+	side := "LONG"
+	if action == "open_short" {
+		side = "SHORT"
+	}
+	lc := &store.PositionLifecycle{
+		TraderID:          at.id,
+		ExchangeID:        at.exchangeID,
+		ExchangeType:      at.exchange,
+		Symbol:            market.Normalize(decisionSymbol),
+		Side:              side,
+		PlannedEntryPrice: refPrice,
+		PlannedQuantity:   quantity,
+		Leverage:          leverage,
+		StopLoss:          stopLoss,
+		TakeProfit:        takeProfit,
+	}
+	if err := at.store.Lifecycle().CreateIntent(lc); err != nil {
+		at.logWarnf("⚠ Failed to record lifecycle intent for %s %s: %v", decisionSymbol, action, err)
+		return 0
+	}
+	return lc.ID
+}
+
+// failLifecycleIntent marks an intent failed when order placement itself
+// returned an error (no position can ever appear for it).
+func (at *AutoTrader) failLifecycleIntent(id int64, reason string) {
+	if at.store == nil || id <= 0 {
+		return
+	}
+	if err := at.store.Lifecycle().MarkFailed(id, reason); err != nil {
+		at.logWarnf("⚠ Failed to mark lifecycle intent %d failed: %v", id, err)
+	}
+}
+
+// hydratePeakCacheFromLifecycles restores the drawdown monitor's in-memory
+// peak cache from persisted lifecycle rows at trader start, so a restart
+// does not reset peaks (and with them the giveback arithmetic) to the
+// current tick's PnL.
+func (at *AutoTrader) hydratePeakCacheFromLifecycles() {
+	if at.store == nil {
+		return
+	}
+	rows, err := at.store.Lifecycle().ListActiveByTrader(at.id)
+	if err != nil {
+		at.logWarnf("⚠ Failed to load lifecycles for peak hydration: %v", err)
+		return
+	}
+	at.peakPnLCacheMutex.Lock()
+	defer at.peakPnLCacheMutex.Unlock()
+	for _, lc := range rows {
+		if lc.State != store.LifecycleStateOpen || lc.PeakPnLPct <= 0 {
+			continue
+		}
+		// Cache keys use the live-book symbol + lowercase side; lifecycle
+		// symbols are normalized, which matches the live form for the
+		// USDT-perp universe the monitor trades.
+		key := lc.Symbol + "_" + strings.ToLower(lc.Side)
+		if cur, ok := at.peakPnLCache[key]; !ok || lc.PeakPnLPct > cur {
+			at.peakPnLCache[key] = lc.PeakPnLPct
+		}
+	}
+}
+
+// persistLifecyclePeak writes the monitor's peak tracking for one live
+// position into its lifecycle row — only when the peak actually moved.
+func (at *AutoTrader) persistLifecyclePeak(symbol, side string, peakPnLPct, pricePnLPct, markPrice float64) {
+	if at.store == nil {
+		return
+	}
+	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
+	if err != nil || lc == nil {
+		return
+	}
+	if peakPnLPct <= lc.PeakPnLPct {
+		return // no new peak — nothing to persist
+	}
+	if err := at.store.Lifecycle().UpdatePeak(lc.ID, peakPnLPct, pricePnLPct, markPrice); err != nil {
+		at.logWarnf("⚠ Failed to persist lifecycle peak for %s %s: %v", symbol, side, err)
+	}
+}
+
+// syncLifecycles reconciles this trader's lifecycle rows against the
+// position book and the live exchange book. live is the raw exchange
+// position list (may be nil when the caller could not fetch it — book-only
+// reconciliation still runs, live-dependent steps are skipped).
+func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
+	if at.store == nil {
+		return
+	}
+	ls := at.store.Lifecycle()
+	ps := at.store.Position()
+
+	liveByKey := make(map[string]map[string]interface{}, len(live))
+	for _, pos := range live {
+		sym, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		if sym == "" || side == "" {
+			continue
+		}
+		liveByKey[lifecycleKey(sym, side)] = pos
+	}
+
+	// ── 1. Fills: match open book rows to intents / unlinked rows ──────
+	bookOpen, err := ps.GetOpenPositions(at.id)
+	if err != nil {
+		at.logWarnf("⚠ Lifecycle sync: failed to list open book positions: %v", err)
+		bookOpen = nil
+	}
+	for _, bp := range bookOpen {
+		if lc, err := ls.GetByPositionID(bp.ID); err == nil && lc != nil {
+			continue // already linked
+		}
+		key := lifecycleKey(bp.Symbol, bp.Side)
+		if intent, err := ls.OldestOpenIntent(at.id, market.Normalize(bp.Symbol), strings.ToUpper(bp.Side)); err == nil && intent != nil {
+			// The book row must not predate the intent by more than a
+			// small clock/sync slack — otherwise it belongs to an older
+			// position in the same slot.
+			if bp.EntryTime >= intent.CreatedAt.Add(-10*time.Minute).UnixMilli() {
+				if err := ls.MarkFilled(intent.ID, bp.ID, bp.EntryPrice, bp.Quantity, bp.EntryTime, bp.EntryOrderID); err != nil {
+					at.logWarnf("⚠ Lifecycle sync: failed to fill intent %d: %v", intent.ID, err)
+				}
+				continue
+			}
+		}
+		if open, err := ls.OpenBySymbolSide(at.id, market.Normalize(bp.Symbol), strings.ToUpper(bp.Side)); err == nil && open != nil && open.PositionID == 0 {
+			if err := ls.LinkPosition(open.ID, bp.ID, bp.EntryPrice, bp.Quantity, bp.EntryTime, bp.EntryOrderID); err != nil {
+				at.logWarnf("⚠ Lifecycle sync: failed to link position %d: %v", bp.ID, err)
+			}
+			continue
+		}
+		_ = key
+		// No intent, no unlinked row: the book position appeared without
+		// the trader's open path (grid, manual, pre-lifecycle history).
+		adopted := &store.PositionLifecycle{
+			TraderID:     at.id,
+			ExchangeID:   at.exchangeID,
+			ExchangeType: at.exchange,
+			Symbol:       market.Normalize(bp.Symbol),
+			Side:         strings.ToUpper(bp.Side),
+			PositionID:   bp.ID,
+			EntryPrice:   bp.EntryPrice,
+			Quantity:     bp.Quantity,
+			EntryTime:    bp.EntryTime,
+			EntryOrderID: bp.EntryOrderID,
+			Leverage:     bp.Leverage,
+		}
+		if err := ls.CreateAdopted(adopted); err != nil {
+			at.logWarnf("⚠ Lifecycle sync: failed to adopt book position %d: %v", bp.ID, err)
+		}
+	}
+
+	// ── 2. Live orphans: adopt positions the book has not caught up with,
+	//       and fill aged intents straight from the live book ───────────
+	active, err := ls.ListActiveByTrader(at.id)
+	if err != nil {
+		at.logWarnf("⚠ Lifecycle sync: failed to list active lifecycles: %v", err)
+		return
+	}
+	openKeys := make(map[string]bool)
+	intentByKey := make(map[string]*store.PositionLifecycle)
+	for _, lc := range active {
+		k := lifecycleKey(lc.Symbol, lc.Side)
+		if lc.State == store.LifecycleStateOpen {
+			openKeys[k] = true
+		} else if lc.State == store.LifecycleStateIntent {
+			if _, ok := intentByKey[k]; !ok {
+				intentByKey[k] = lc
+			}
+		}
+	}
+	for key, pos := range liveByKey {
+		if openKeys[key] {
+			continue
+		}
+		entryPrice, _ := pos["entryPrice"].(float64)
+		qty, _ := pos["positionAmt"].(float64)
+		if qty < 0 {
+			qty = -qty
+		}
+		leverage := 0
+		if lev, ok := pos["leverage"].(float64); ok {
+			leverage = int(lev)
+		}
+		side := strings.ToUpper(pos["side"].(string))
+		if intent := intentByKey[key]; intent != nil {
+			if time.Since(intent.CreatedAt) < lifecycleIntentFillGrace {
+				continue // give OrderSync a chance to land the book row first
+			}
+			if err := ls.MarkFilled(intent.ID, 0, entryPrice, qty, time.Now().UTC().UnixMilli(), ""); err != nil {
+				at.logWarnf("⚠ Lifecycle sync: failed to fill intent %d from live book: %v", intent.ID, err)
+			} else {
+				openKeys[key] = true
+			}
+			continue
+		}
+		adopted := &store.PositionLifecycle{
+			TraderID:     at.id,
+			ExchangeID:   at.exchangeID,
+			ExchangeType: at.exchange,
+			Symbol:       market.Normalize(pos["symbol"].(string)),
+			Side:         side,
+			EntryPrice:   entryPrice,
+			Quantity:     qty,
+			EntryTime:    time.Now().UTC().UnixMilli(),
+			Leverage:     leverage,
+		}
+		if err := ls.CreateAdopted(adopted); err != nil {
+			at.logWarnf("⚠ Lifecycle sync: failed to adopt live position %s: %v", key, err)
+		} else {
+			openKeys[key] = true
+		}
+	}
+
+	// ── 3. Closes ────────────────────────────────────────────────────────
+	active, err = ls.ListActiveByTrader(at.id)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, lc := range active {
+		switch lc.State {
+		case store.LifecycleStateIntent:
+			if now.Sub(lc.CreatedAt) > lifecycleIntentTTL {
+				if _, isLive := liveByKey[lifecycleKey(lc.Symbol, lc.Side)]; !isLive {
+					if err := ls.MarkFailed(lc.ID, fmt.Sprintf("no fill reconciled within %s", lifecycleIntentTTL)); err != nil {
+						at.logWarnf("⚠ Lifecycle sync: failed to expire intent %d: %v", lc.ID, err)
+					}
+				}
+			}
+		case store.LifecycleStateOpen:
+			if lc.PositionID > 0 {
+				row, err := ps.GetPositionByID(lc.PositionID)
+				if err == nil && row != nil && row.Status == "CLOSED" {
+					reason := row.CloseReason
+					if reason == "" {
+						reason = "exchange_sync"
+					}
+					if err := ls.MarkClosed(lc.ID, row.ExitPrice, row.ExitTime, row.ExitOrderID, reason, row.RealizedPnL, row.Fee); err != nil {
+						at.logWarnf("⚠ Lifecycle sync: failed to close lifecycle %d: %v", lc.ID, err)
+					}
+				}
+				continue
+			}
+			// Adopted from the live book and never linked: if it is gone
+			// from the live book, it closed outside our records. Exit
+			// price is estimated from the current market price; PnL is
+			// the gross price difference, fee unknown (0).
+			if live != nil {
+				if _, isLive := liveByKey[lifecycleKey(lc.Symbol, lc.Side)]; !isLive && lc.EntryPrice > 0 {
+					exitPrice := lc.EntryPrice
+					if md, err := market.GetWithExchange(lc.Symbol, at.exchange); err == nil && md.CurrentPrice > 0 {
+						exitPrice = md.CurrentPrice
+					}
+					pnl := (exitPrice - lc.EntryPrice) * lc.Quantity
+					if lc.Side == "SHORT" {
+						pnl = -pnl
+					}
+					if err := ls.MarkClosed(lc.ID, exitPrice, now.UnixMilli(), "", "closed_external", pnl, 0); err != nil {
+						at.logWarnf("⚠ Lifecycle sync: failed to close external lifecycle %d: %v", lc.ID, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+// startLifecycleSync runs the initial reconciliation at trader start:
+// orphan live positions are adopted and persisted peaks are restored
+// before the decision loop begins.
+func (at *AutoTrader) startLifecycleSync() {
+	if at.store == nil {
+		return
+	}
+	live, err := at.trader.GetPositions()
+	if err != nil {
+		at.logWarnf("⚠ Lifecycle sync: failed to fetch live positions at start: %v", err)
+		live = nil
+	}
+	at.syncLifecycles(live)
+	at.hydratePeakCacheFromLifecycles()
+	logger.Info("📒 Position lifecycle sync complete (intents reconciled, orphans adopted, peaks restored)")
+}

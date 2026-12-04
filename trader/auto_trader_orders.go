@@ -130,9 +130,14 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		// Continue execution, doesn't affect trading
 	}
 
+	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
+	// plan survives any crash between fill and bookkeeping.
+	intentID := at.recordLifecycleIntent("open_long", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
+
 	// Open position
 	order, err := at.trader.OpenLong(decision.Symbol, quantity, decision.Leverage)
 	if err != nil {
+		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
 	}
 
@@ -248,9 +253,14 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		// Continue execution, doesn't affect trading
 	}
 
+	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
+	// plan survives any crash between fill and bookkeeping.
+	intentID := at.recordLifecycleIntent("open_short", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
+
 	// Open position
 	order, err := at.trader.OpenShort(decision.Symbol, quantity, decision.Leverage)
 	if err != nil {
+		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
 	}
 

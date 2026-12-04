@@ -328,6 +328,22 @@ func (s *PositionStore) DeleteAllOpenPositions(traderID string) error {
 	return s.db.Where("trader_id = ? AND status = ?", traderID, "OPEN").Delete(&TraderPosition{}).Error
 }
 
+// GetPositionByID returns a position row by primary key, any status.
+func (s *PositionStore) GetPositionByID(id int64) (*TraderPosition, error) {
+	if id <= 0 {
+		return nil, nil
+	}
+	var pos TraderPosition
+	err := s.db.Where("id = ?", id).First(&pos).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &pos, nil
+}
+
 // GetOpenPositions gets all open positions
 func (s *PositionStore) GetOpenPositions(traderID string) ([]*TraderPosition, error) {
 	var positions []*TraderPosition

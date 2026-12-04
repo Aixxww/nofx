@@ -50,6 +50,9 @@ export interface Position {
   unrealized_pnl_pct: number
   liquidation_price: number
   margin_used: number
+  /** Position lifecycle row (P9a), present when the position is tracked. */
+  lifecycle_id?: number
+  lifecycle_state?: string
 }
 
 export interface DecisionAction {

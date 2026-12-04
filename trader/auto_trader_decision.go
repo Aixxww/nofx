@@ -7,6 +7,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
+	"strings"
 	"time"
 )
 
@@ -249,6 +250,19 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		return nil, fmt.Errorf("failed to get positions: %w", err)
 	}
 
+	// Lifecycle linkage (P9a): expose the open lifecycle row id/state for
+	// each live position when one exists, keyed like the reconciler keys.
+	lifecycleByKey := make(map[string]*store.PositionLifecycle)
+	if at.store != nil {
+		if rows, lerr := at.store.Lifecycle().ListActiveByTrader(at.id); lerr == nil {
+			for _, lc := range rows {
+				if lc.State == store.LifecycleStateOpen {
+					lifecycleByKey[lc.Symbol+"|"+lc.Side] = lc
+				}
+			}
+		}
+	}
+
 	var result []map[string]interface{}
 	for _, pos := range positions {
 		symbol := pos["symbol"].(string)
@@ -274,7 +288,7 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 		// Calculate P&L percentage (based on margin)
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)
 
-		result = append(result, map[string]interface{}{
+		entry := map[string]interface{}{
 			"symbol":             symbol,
 			"side":               side,
 			"entry_price":        entryPrice,
@@ -285,7 +299,12 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			"unrealized_pnl_pct": pnlPct,
 			"liquidation_price":  liquidationPrice,
 			"margin_used":        marginUsed,
-		})
+		}
+		if lc := lifecycleByKey[market.Normalize(symbol)+"|"+strings.ToUpper(side)]; lc != nil {
+			entry["lifecycle_id"] = lc.ID
+			entry["lifecycle_state"] = lc.State
+		}
+		result = append(result, entry)
 	}
 
 	return result, nil

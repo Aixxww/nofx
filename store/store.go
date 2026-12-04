@@ -29,6 +29,7 @@ type Store struct {
 	order    *OrderStore
 	grid     *GridStore
 	market   *MarketDataStore
+	lifecycle *PositionLifecycleStore
 
 	mu sync.RWMutex
 }
@@ -159,6 +160,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.MarketData().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize market snapshot tables: %w", err)
+	}
+	if err := s.Lifecycle().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize position lifecycle tables: %w", err)
 	}
 	return nil
 }
@@ -291,6 +295,16 @@ func (s *Store) MarketData() *MarketDataStore {
 		s.market = NewMarketDataStore(s.gdb)
 	}
 	return s.market
+}
+
+// Lifecycle gets position lifecycle storage (P9a)
+func (s *Store) Lifecycle() *PositionLifecycleStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lifecycle == nil {
+		s.lifecycle = NewPositionLifecycleStore(s.gdb)
+	}
+	return s.lifecycle
 }
 
 // Close closes database connection

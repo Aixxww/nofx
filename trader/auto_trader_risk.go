@@ -112,6 +112,14 @@ func (at *AutoTrader) checkPositionDrawdown() {
 			at.UpdatePeakPnL(symbol, side, currentPnLPct)
 		}
 
+		// Persist the peak into the position's lifecycle row (P9a) so a
+		// restart resumes from the stored peak instead of re-arming from
+		// the current tick. Only writes when the peak actually moved.
+		at.peakPnLCacheMutex.RLock()
+		persistedPeak := at.peakPnLCache[posKey]
+		at.peakPnLCacheMutex.RUnlock()
+		at.persistLifecyclePeak(symbol, side, persistedPeak, pricePnLPct, markPrice)
+
 		// Calculate drawdown (magnitude of decline from peak)
 		var drawdownPct float64
 		if peakPnLPct > 0 && currentPnLPct < peakPnLPct {
@@ -137,6 +145,10 @@ func (at *AutoTrader) checkPositionDrawdown() {
 				symbol, side, pricePnLPct, currentPnLPct, peakPnLPct, drawdownPct)
 		}
 	}
+
+	// Reconcile lifecycle rows against the book and the live positions we
+	// just read (fills, closes, adoptions, intent expiry) — P9a.
+	at.syncLifecycles(positions)
 }
 
 // emergencyClosePosition emergency close position function

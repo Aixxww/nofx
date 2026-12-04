@@ -408,6 +408,10 @@ func (at *AutoTrader) Run() error {
 	at.monitorWg.Add(1)
 	defer at.monitorWg.Done()
 
+	// Reconcile position lifecycles and restore persisted peaks before
+	// the monitors start (P9a).
+	at.startLifecycleSync()
+
 	// Start drawdown monitoring
 	at.startDrawdownMonitor()
 
