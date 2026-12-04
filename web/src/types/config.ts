@@ -113,6 +113,9 @@ export interface UpdateModelConfigRequest {
       api_key: string
       custom_api_url?: string
       custom_model_name?: string
+      // Explicit credential wipe: an empty api_key alone means "keep the
+      // stored key" server-side, so removal must set this flag.
+      clear_api_key?: boolean
     }
   }
 }
@@ -121,6 +124,7 @@ export interface UpdateExchangeConfigRequest {
   exchanges: {
     [key: string]: {
       enabled: boolean
+      account_name?: string
       api_key: string
       secret_key: string
       passphrase?: string

@@ -47,9 +47,12 @@ export function ModelConfigModal({
 
   // The configured entry carries the saved details (custom model name,
   // has_api_key); the template from supportedModels only describes the
-  // provider. When editing, the configured entry must win.
+  // provider. When editing, the configured entry must win. Configured rows
+  // use "<user>_<provider>" ids while templates use the bare provider, so
+  // match on provider as well — otherwise an already-configured provider
+  // looks unconfigured and its saved key status is invisible here.
   const configuredModel = configuredModels?.find(
-    (m) => m.id === selectedModelId
+    (m) => m.id === selectedModelId || m.provider === selectedModelId
   )
   const templateModel = allModels?.find((m) => m.id === selectedModelId)
   const selectedModel = configuredModel || templateModel
@@ -110,7 +113,9 @@ export function ModelConfigModal({
   }
 
   const availableModels = allModels || []
-  const configuredIds = new Set(configuredModels?.map((m) => m.id) || [])
+  const configuredIds = new Set(
+    configuredModels?.flatMap((m) => [m.id, m.provider]) || []
+  )
   const stepLabels = [
     t('modelConfig.selectModel', language),
     t('modelConfig.configureApi', language),

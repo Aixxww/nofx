@@ -93,6 +93,7 @@ func deriveHyperliquidAgentAddress(exchange *store.Exchange) string {
 // two shapes is what let passphrases / private keys reach the logs previously.
 type ExchangeConfigUpdate struct {
 	Enabled                    bool   `json:"enabled"`
+	AccountName                string `json:"account_name"` // User label; applied via UpdateAccountName when non-empty
 	APIKey                     string `json:"api_key"`
 	SecretKey                  string `json:"secret_key"`
 	Passphrase                 string `json:"passphrase"` // OKX specific
@@ -321,6 +322,16 @@ func (s *Server) handleUpdateExchangeConfigs(c *gin.Context) {
 		if err != nil {
 			SafeInternalError(c, fmt.Sprintf("Update exchange %s", exchangeID), err)
 			return
+		}
+
+		// The credential update above has no account-name column; apply a
+		// rename separately so editing the label in settings actually sticks
+		// (ExchangeStore.UpdateAccountName previously had no caller).
+		if accountName := strings.TrimSpace(exchangeData.AccountName); accountName != "" && accountName != existing.AccountName {
+			if err := s.store.Exchange().UpdateAccountName(userID, exchangeID, accountName); err != nil {
+				SafeInternalError(c, fmt.Sprintf("Rename exchange %s", exchangeID), err)
+				return
+			}
 		}
 	}
 

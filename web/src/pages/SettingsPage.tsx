@@ -146,7 +146,13 @@ export function SettingsPage() {
     customModelName?: string
   ) => {
     try {
-      const existingModel = configuredModels.find((m) => m.id === modelId)
+      // Configured rows carry ids like "<user>_<provider>" while the
+      // supported-model templates use the bare provider as id — match on
+      // either so editing an already-configured provider updates its row
+      // instead of appending a duplicate.
+      const existingModel = configuredModels.find(
+        (m) => m.id === modelId || m.provider === modelId
+      )
       const modelTemplate = supportedModels.find((m) => m.id === modelId)
       const modelToUpdate = existingModel || modelTemplate
       if (!modelToUpdate) {
@@ -157,7 +163,7 @@ export function SettingsPage() {
       let updatedModels: AIModel[]
       if (existingModel) {
         updatedModels = configuredModels.map((m) =>
-          m.id === modelId
+          m.id === existingModel.id
             ? {
                 ...m,
                 apiKey,
@@ -206,7 +212,7 @@ export function SettingsPage() {
   const handleDeleteModel = async (modelId: string) => {
     try {
       const updatedModels = configuredModels.map((m) =>
-        m.id === modelId
+        m.id === modelId || m.provider === modelId
           ? {
               ...m,
               apiKey: '',
@@ -225,6 +231,12 @@ export function SettingsPage() {
               api_key: m.apiKey || '',
               custom_api_url: m.customApiUrl || '',
               custom_model_name: m.customModelName || '',
+              // An empty api_key alone means "keep the stored key"
+              // server-side; removal must explicitly clear it.
+              clear_api_key:
+                m.id === modelId || m.provider === modelId
+                  ? true
+                  : undefined,
             },
           ])
         ),
@@ -263,6 +275,7 @@ export function SettingsPage() {
           exchanges: {
             [exchangeId]: {
               enabled: true,
+              account_name: accountName || '',
               api_key: apiKey || '',
               secret_key: secretKey || '',
               passphrase: passphrase || '',

@@ -438,9 +438,8 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
         <>
           <p>
             Enable a source to make it available to the planning assistant.
-            These reads cannot place orders. Claw402 holder analytics only cover
-            matching Hyperliquid markets. Paid reads use your NOFX fee wallet
-            and are cached for five minutes.
+            These reads cannot place orders. Holder analytics only cover
+            matching Hyperliquid markets. Reads are cached for five minutes.
           </p>
           <label>
             Time window

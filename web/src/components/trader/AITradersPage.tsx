@@ -467,6 +467,12 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               api_key: model.apiKey || '',
               custom_api_url: model.customApiUrl || '',
               custom_model_name: model.customModelName || '',
+              // Removal must erase the stored key: an empty api_key alone
+              // means "keep the stored key" server-side.
+              clear_api_key:
+                model.id === modelId || model.provider === modelId
+                  ? true
+                  : undefined,
             },
           ])
         ),
@@ -491,7 +497,11 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     customModelName?: string
   ) => {
     try {
-      const existingModel = allModels?.find((m) => m.id === modelId)
+      // Configured rows use "<user>_<provider>" ids; supported templates use
+      // the bare provider — match either (same rule as SettingsPage).
+      const existingModel = allModels?.find(
+        (m) => m.id === modelId || m.provider === modelId
+      )
       let updatedModels
 
       const modelToUpdate =
@@ -504,7 +514,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       if (existingModel) {
         updatedModels =
           allModels?.map((m) =>
-            m.id === modelId
+            m.id === existingModel.id
               ? {
                   ...m,
                   apiKey,
@@ -604,6 +614,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           exchanges: {
             [exchangeId]: {
               enabled: true,
+              account_name: accountName || '',
               api_key: apiKey || '',
               secret_key: secretKey || '',
               passphrase: passphrase || '',

@@ -195,10 +195,19 @@ func hasUsableAPIKey(model AIModel) bool {
 // Update updates AI model, creates if not exists
 // IMPORTANT: If apiKey is empty string, the existing API key will be preserved (not overwritten)
 func (s *AIModelStore) Update(userID, id string, enabled bool, apiKey, customAPIURL, customModelName string) error {
-	return s.UpdateWithName(userID, id, "", enabled, apiKey, customAPIURL, customModelName)
+	return s.UpdateWithName(userID, id, "", enabled, apiKey, customAPIURL, customModelName, false)
 }
 
-func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName string) error {
+// UpdateWithClear is Update with an explicit credential wipe: when
+// clearAPIKey is true the stored API key is erased even though apiKey is
+// empty (an empty apiKey otherwise means "keep the stored key"). The
+// settings UI's "remove model config" action uses this so removal actually
+// removes the credential instead of only disabling the row.
+func (s *AIModelStore) UpdateWithClear(userID, id string, enabled bool, apiKey, customAPIURL, customModelName string, clearAPIKey bool) error {
+	return s.UpdateWithName(userID, id, "", enabled, apiKey, customAPIURL, customModelName, clearAPIKey)
+}
+
+func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName string, clearAPIKey bool) error {
 	// Try exact ID match first
 	var existingModel AIModel
 	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
@@ -214,7 +223,9 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 			updates["name"] = strings.TrimSpace(name)
 		}
 		// If apiKey is not empty, update it (encryption handled by crypto.EncryptedString)
-		if apiKey != "" {
+		if clearAPIKey {
+			updates["api_key"] = crypto.EncryptedString("")
+		} else if apiKey != "" {
 			updates["api_key"] = crypto.EncryptedString(apiKey)
 		}
 		return s.db.Model(&existingModel).Updates(updates).Error
@@ -234,7 +245,9 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 		if strings.TrimSpace(name) != "" {
 			updates["name"] = strings.TrimSpace(name)
 		}
-		if apiKey != "" {
+		if clearAPIKey {
+			updates["api_key"] = crypto.EncryptedString("")
+		} else if apiKey != "" {
 			updates["api_key"] = crypto.EncryptedString(apiKey)
 		}
 		return s.db.Model(&existingModel).Updates(updates).Error
@@ -276,6 +289,9 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 		newModelID = fmt.Sprintf("%s_%s", userID, provider)
 	}
 
+	if clearAPIKey {
+		apiKey = ""
+	}
 	logger.Infof("✓ Creating new AI model configuration: ID=%s, Provider=%s, Name=%s", newModelID, provider, finalName)
 	newModel := &AIModel{
 		ID:              newModelID,

@@ -44,6 +44,10 @@ type ModelConfigUpdate struct {
 	APIKey          string `json:"api_key"`
 	CustomAPIURL    string `json:"custom_api_url"`
 	CustomModelName string `json:"custom_model_name"`
+	// ClearAPIKey explicitly erases the stored API key. An empty api_key
+	// alone means "keep the stored key", so credential removal needs its
+	// own signal.
+	ClearAPIKey bool `json:"clear_api_key"`
 }
 
 type UpdateModelConfigRequest struct {
@@ -226,7 +230,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 			}
 		}
 
-		err := s.store.AIModel().Update(userID, modelID, modelData.Enabled, modelData.APIKey, modelData.CustomAPIURL, modelData.CustomModelName)
+		err := s.store.AIModel().UpdateWithClear(userID, modelID, modelData.Enabled, modelData.APIKey, modelData.CustomAPIURL, modelData.CustomModelName, modelData.ClearAPIKey)
 		if err != nil {
 			SafeInternalError(c, fmt.Sprintf("Update model %s", modelID), err)
 			return

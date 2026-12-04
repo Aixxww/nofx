@@ -310,10 +310,35 @@ export function ExchangeConfigModal({
     const exchangeId = editingExchangeId || null
     const exchangeType = currentExchangeType || ''
 
+    // When editing, blank credential fields mean "keep the stored value"
+    // (the backend preserves stored credentials for empty fields, the same
+    // contract as the AI model form). Only require input for credentials
+    // that are not already stored — and say so instead of silently no-oping.
+    const keepKey = !!editingExchangeId && !!selectedExchange?.has_api_key
+    const keepSecret =
+      !!editingExchangeId && !!selectedExchange?.has_secret_key
+    const keepPassphrase =
+      !!editingExchangeId && !!selectedExchange?.has_passphrase
+    if (!apiKey.trim() && !keepKey) {
+      toast.error('Please enter the API key')
+      return
+    }
+    if (!secretKey.trim() && !keepSecret) {
+      toast.error('Please enter the secret key')
+      return
+    }
+    if (
+      currentExchangeType === 'okx' &&
+      !passphrase.trim() &&
+      !keepPassphrase
+    ) {
+      toast.error('Please enter the passphrase')
+      return
+    }
+
     setIsSaving(true)
     try {
       if (currentExchangeType === 'binance') {
-        if (!apiKey.trim() || !secretKey.trim()) return
         await onSave(
           exchangeId,
           exchangeType,
@@ -324,7 +349,6 @@ export function ExchangeConfigModal({
           testnet
         )
       } else if (currentExchangeType === 'okx') {
-        if (!apiKey.trim() || !secretKey.trim() || !passphrase.trim()) return
         await onSave(
           exchangeId,
           exchangeType,
@@ -342,7 +366,6 @@ export function ExchangeConfigModal({
         )
         return
       } else {
-        if (!apiKey.trim() || !secretKey.trim()) return
         await onSave(
           exchangeId,
           exchangeType,
@@ -707,7 +730,7 @@ export function ExchangeConfigModal({
                         border: '1px solid rgba(25,36,52,0.14)',
                         color: '#192434',
                       }}
-                      required
+                      required={!editingExchangeId}
                     />
                   </div>
 
@@ -737,7 +760,7 @@ export function ExchangeConfigModal({
                         border: '1px solid rgba(25,36,52,0.14)',
                         color: '#192434',
                       }}
-                      required
+                      required={!editingExchangeId}
                     />
                   </div>
 
@@ -765,7 +788,7 @@ export function ExchangeConfigModal({
                           border: '1px solid rgba(25,36,52,0.14)',
                           color: '#192434',
                         }}
-                        required
+                        required={!editingExchangeId}
                       />
                     </div>
                   )}
