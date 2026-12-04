@@ -123,61 +123,30 @@ func TestStrategyConfigNormalizeProductSchemaForLLMLabels(t *testing.T) {
 	}
 }
 
-func TestStrategyConfigNormalizeProductSchemaForVergexSignal(t *testing.T) {
-	cfg := GetDefaultStrategyConfig("zh")
-	cfg.CoinSource = CoinSourceConfig{
-		SourceType: "Claw402 Vergex signal board",
-	}
-
-	cfg.NormalizeProductSchema()
-
-	if cfg.CoinSource.SourceType != "vergex_signal" {
-		t.Fatalf("source_type = %q, want vergex_signal", cfg.CoinSource.SourceType)
-	}
-	if cfg.CoinSource.VergexLimit != 10 {
-		t.Fatalf("vergex_limit = %d, want 10", cfg.CoinSource.VergexLimit)
-	}
-	if cfg.CoinSource.VergexMarketType != "all" {
-		t.Fatalf("vergex_market_type = %q, want all", cfg.CoinSource.VergexMarketType)
-	}
-	if cfg.CoinSource.VergexChain != "hyperliquid" {
-		t.Fatalf("vergex_chain = %q, want hyperliquid", cfg.CoinSource.VergexChain)
-	}
-}
-
-func TestStrategyConfigNormalizeProductSchemaForVergexSignalLimits(t *testing.T) {
-	t.Run("dynamic board keeps the one built-in strategy candidate depth", func(t *testing.T) {
+func TestStrategyConfigNormalizeProductSchemaForLegacyVergexSignal(t *testing.T) {
+	// The Vergex/Claw402 signal service was removed in P2: legacy labels and
+	// stored "vergex_signal" values degrade to the static source, keeping the
+	// strategy's own coin list and clearing every dynamic source flag.
+	for _, sourceType := range []string{"Claw402 Vergex signal board", "vergex_signal"} {
 		cfg := GetDefaultStrategyConfig("zh")
 		cfg.CoinSource = CoinSourceConfig{
-			SourceType:    "vergex_signal",
-			VergexLimit:   1,
-			StaticCoins:   nil,
+			SourceType:    sourceType,
+			StaticCoins:   []string{"xyz:nvda", "XYZ:AAPL"},
+			VergexLimit:   10,
 			VergexChain:   "hyperliquid",
 			VergexLiqBand: "",
 		}
 
 		cfg.NormalizeProductSchema()
 
-		if cfg.CoinSource.VergexLimit != 10 {
-			t.Fatalf("vergex_limit = %d, want 10", cfg.CoinSource.VergexLimit)
+		if cfg.CoinSource.SourceType != "static" {
+			t.Fatalf("source_type %q normalized to %q, want static", sourceType, cfg.CoinSource.SourceType)
 		}
-	})
-
-	t.Run("manual picks keep selected count", func(t *testing.T) {
-		cfg := GetDefaultStrategyConfig("zh")
-		cfg.CoinSource = CoinSourceConfig{
-			SourceType:  "vergex_signal",
-			VergexLimit: 1,
-			StaticCoins: []string{"xyz:nvda", "XYZ:AAPL"},
-		}
-
-		cfg.NormalizeProductSchema()
-
-		if cfg.CoinSource.VergexLimit != 2 {
-			t.Fatalf("vergex_limit = %d, want 2", cfg.CoinSource.VergexLimit)
+		if cfg.CoinSource.UseAI500 || cfg.CoinSource.UseOITop || cfg.CoinSource.UseOILow || cfg.CoinSource.UseHyperAll || cfg.CoinSource.UseHyperMain {
+			t.Fatalf("legacy source must clear dynamic source flags, got %+v", cfg.CoinSource)
 		}
 		if got := cfg.CoinSource.StaticCoins; len(got) != 2 || got[0] != "XYZ:NVDA" || got[1] != "XYZ:AAPL" {
 			t.Fatalf("static_coins = %+v, want normalized xyz symbols", got)
 		}
-	})
+	}
 }

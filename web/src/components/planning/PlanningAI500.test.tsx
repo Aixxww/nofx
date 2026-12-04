@@ -7,7 +7,7 @@ afterEach(() => {
   cleanup()
   mocks.api.mockReset()
 })
-describe('paid AI500 board', () => {
+describe('AI500 board', () => {
   it('loads all returned markets and lets the user search and select', async () => {
     mocks.api.mockResolvedValue({
       coins: [
@@ -15,7 +15,7 @@ describe('paid AI500 board', () => {
         { pair: 'ETHUSDT', score: 88 },
         { pair: 'XMRUSDT', score: 82 },
       ],
-      source: 'Claw402',
+      source: 'local-cache',
       fetched_at: new Date().toISOString(),
     })
     const select = vi.fn()
@@ -59,18 +59,3 @@ describe('paid AI500 board', () => {
   })
 })
 
-it('guides missing-wallet users without making a paid request', () => {
-  const setup = vi.fn()
-  render(
-    <PlanningAI500
-      venue="binance"
-      disabled={false}
-      walletReady={false}
-      onSetup={setup}
-      onSelect={() => {}}
-    />
-  )
-  fireEvent.click(screen.getByRole('button', { name: 'Set up AI wallet' }))
-  expect(setup).toHaveBeenCalledOnce()
-  expect(mocks.api).not.toHaveBeenCalled()
-})

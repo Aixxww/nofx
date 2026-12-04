@@ -7,8 +7,6 @@ export interface AIModel {
   apiKey?: string
   customApiUrl?: string
   customModelName?: string
-  walletAddress?: string
-  balanceUsdc?: string
 }
 
 export interface Exchange {
@@ -163,5 +161,4 @@ export interface CurrentBeginnerWalletResponse {
   balance_usdc?: string
   balance_status?: 'ok' | 'unknown'
   source?: string
-  claw402_status?: string
 }

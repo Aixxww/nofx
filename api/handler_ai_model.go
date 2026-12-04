@@ -190,7 +190,7 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 
 	// Update each model's configuration and track traders that need reload.
 	// The request key may be either the model row id or the provider name
-	// (legacy clients send the provider, e.g. "claw402", while trader rows
+	// (legacy clients send the provider, e.g. "deepseek", while trader rows
 	// reference the full model id) — resolve both, mirroring the matching in
 	// AIModelStore.Update, otherwise running traders keep the old model.
 	modelIDCandidates := func(modelID string) map[string]bool {

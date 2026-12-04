@@ -1,28 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { CLAW402_MODELS, DEFAULT_CLAW402_MODEL } from './model-constants'
+import { AI_PROVIDER_CONFIG } from './model-constants'
 
-describe('Claw402 model catalog', () => {
-  it('lists verified new models without changing the saved/default selection', () => {
-    const models = new Map(CLAW402_MODELS.map((m) => [m.id, m]))
-    expect(models.size).toBe(CLAW402_MODELS.length)
-    expect(DEFAULT_CLAW402_MODEL).toBe('gpt-5.6')
-    for (const id of ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna']) {
-      expect(models.has(id)).toBe(true)
-    }
-    expect(models.get('deepseek-v4-flash')?.name).toBe('DeepSeek V4.1 Flash')
-    for (const id of ['claude-fable-5-1', 'glm-5.3']) {
-      expect(models.has(id)).toBe(false)
-    }
+describe('AI provider configuration', () => {
+  it('covers the 8 direct providers plus custom, mirroring the backend table', () => {
+    expect(Object.keys(AI_PROVIDER_CONFIG).sort()).toEqual(
+      [
+        'claude',
+        'custom',
+        'deepseek',
+        'gemini',
+        'grok',
+        'kimi',
+        'minimax',
+        'openai',
+        'qwen',
+      ].sort()
+    )
+    expect(AI_PROVIDER_CONFIG.deepseek.defaultModel).toBe('deepseek-chat')
+    expect(AI_PROVIDER_CONFIG.openai.defaultModel).toBe('gpt-5.4')
+    expect(AI_PROVIDER_CONFIG.claude.defaultModel).toBe('claude-opus-4-6')
+    expect(AI_PROVIDER_CONFIG.qwen.defaultModel).toBe('qwen3-max')
+    expect(AI_PROVIDER_CONFIG.gemini.defaultModel).toBe('gemini-3.1-pro')
+    expect(AI_PROVIDER_CONFIG.grok.defaultModel).toBe('grok-3-latest')
+    expect(AI_PROVIDER_CONFIG.kimi.defaultModel).toBe('moonshot-v1-auto')
+    expect(AI_PROVIDER_CONFIG.minimax.defaultModel).toBe('MiniMax-M2.7')
   })
 
-  it('shows retail rates including markup, not upstream wholesale prices', () => {
-    const prices = Object.fromEntries(
-      CLAW402_MODELS.map((m) => [m.id, [m.priceIn, m.priceOut]])
-    )
-    expect(prices['gpt-6.1-sol']).toEqual([2.875, 11.5])
-    expect(prices['gpt-6-luna']).toEqual([0.14375, 0.575])
-    expect(prices['gpt-6']).toEqual([14.375, 57.5])
-    expect(prices['deepseek-v4-flash']).toEqual([0.345, 1.38])
-    expect(prices['glm-5']).toEqual([1.15, 3.68])
+  it('has no paid-gateway provider', () => {
+    expect(AI_PROVIDER_CONFIG.claw402).toBeUndefined()
+    for (const cfg of Object.values(AI_PROVIDER_CONFIG)) {
+      expect(cfg.apiUrl).not.toContain('claw402')
+    }
   })
 })

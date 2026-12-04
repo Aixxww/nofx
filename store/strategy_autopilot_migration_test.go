@@ -5,6 +5,8 @@ import "testing"
 func TestMigrateLegacyAutopilotRiskDefaults(t *testing.T) {
 	for _, ratio := range []float64{5, 10} {
 		cfg := GetDefaultStrategyConfig("en")
+		// Stored legacy books carry the removed vergex_signal source type.
+		cfg.CoinSource.SourceType = "vergex_signal"
 		cfg.RiskControl.MaxPositions = 2
 		cfg.RiskControl.BTCETHMaxPositionValueRatio = ratio
 		cfg.RiskControl.AltcoinMaxPositionValueRatio = ratio
@@ -22,6 +24,7 @@ func TestMigrateLegacyAutopilotRiskDefaults(t *testing.T) {
 	}
 
 	cfg := GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "vergex_signal"
 	cfg.RiskControl.MaxPositions = 4
 	cfg.RiskControl.BTCETHMaxPositionValueRatio = legacyAutopilotAllocatedPositionRatio
 	cfg.RiskControl.AltcoinMaxPositionValueRatio = legacyAutopilotAllocatedPositionRatio
@@ -37,6 +40,7 @@ func TestMigrateLegacyAutopilotRiskDefaults(t *testing.T) {
 
 func TestMigrateLegacyAutopilotRiskDefaultsPreservesCustomBooks(t *testing.T) {
 	cfg := GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "vergex_signal"
 	cfg.RiskControl.MaxPositions = 3
 	cfg.RiskControl.BTCETHMaxPositionValueRatio = 3
 	cfg.RiskControl.AltcoinMaxPositionValueRatio = 3

@@ -7,7 +7,7 @@ import (
 	"nofx/store"
 )
 
-func TestCreateDefaultStrategiesUsesOneReadyToRunClaw402Preset(t *testing.T) {
+func TestCreateDefaultStrategiesUsesOneReadyToRunPreset(t *testing.T) {
 	st, err := store.New(t.TempDir() + "/nofx.db")
 	if err != nil {
 		t.Fatalf("store.New failed: %v", err)
@@ -43,22 +43,22 @@ func TestCreateDefaultStrategiesUsesOneReadyToRunClaw402Preset(t *testing.T) {
 		t.Fatalf("expected exactly one active strategy, got %d", activeCount)
 	}
 
-	defaultStrategy := byName["NOFX Claw402 Auto Strategy"]
+	defaultStrategy := byName["NOFX Auto Strategy"]
 	if defaultStrategy == nil || !defaultStrategy.IsActive {
-		t.Fatalf("NOFX Claw402 Auto Strategy should exist and be active")
+		t.Fatalf("NOFX Auto Strategy should exist and be active")
 	}
 	trendCfg, err := defaultStrategy.ParseConfig()
 	if err != nil {
 		t.Fatalf("default ParseConfig failed: %v", err)
 	}
-	if trendCfg.CoinSource.SourceType != "vergex_signal" || trendCfg.CoinSource.VergexLimit != 10 || trendCfg.CoinSource.VergexMarketType != "all" {
-		t.Fatalf("default strategy should use the Claw402/Vergex all-market direction board, got %+v", trendCfg.CoinSource)
+	if trendCfg.CoinSource.SourceType != "hyper_main" || !trendCfg.CoinSource.UseHyperMain || trendCfg.CoinSource.HyperMainLimit != 30 {
+		t.Fatalf("default strategy should use the Hyperliquid main universe, got %+v", trendCfg.CoinSource)
 	}
 	if trendCfg.CoinSource.UseAI500 || trendCfg.RiskControl.MaxPositions != store.AutopilotDefaultMaxPositions {
-		t.Fatalf("default strategy should be Claw402/Vergex native with an 8-position book, got coin=%+v risk=%+v", trendCfg.CoinSource, trendCfg.RiskControl)
+		t.Fatalf("default strategy should be an 8-position book, got coin=%+v risk=%+v", trendCfg.CoinSource, trendCfg.RiskControl)
 	}
 	if trendCfg.RiskControl.BTCETHMaxLeverage != 10 || trendCfg.RiskControl.AltcoinMaxLeverage != 10 {
-		t.Fatalf("default strategy should use 10x leverage for all Claw402 opens, got risk=%+v", trendCfg.RiskControl)
+		t.Fatalf("default strategy should use 10x leverage for all opens, got risk=%+v", trendCfg.RiskControl)
 	}
 	if trendCfg.RiskControl.BTCETHMaxPositionValueRatio != store.AutopilotMaxPositionValueRatio ||
 		trendCfg.RiskControl.AltcoinMaxPositionValueRatio != store.AutopilotMaxPositionValueRatio ||
@@ -76,6 +76,12 @@ func TestCreateDefaultStrategiesMigratesExistingTwoPositionAutopilot(t *testing.
 
 	userID := "user-legacy-autopilot"
 	legacyConfig := store.GetDefaultStrategyConfig("en")
+	// Recreate the pre-P2 shape: a Vergex signal-board source.
+	legacyConfig.CoinSource.SourceType = "vergex_signal"
+	legacyConfig.CoinSource.UseHyperMain = false
+	legacyConfig.CoinSource.VergexLimit = 10
+	legacyConfig.CoinSource.VergexMarketType = "all"
+	legacyConfig.CoinSource.VergexChain = "hyperliquid"
 	legacyConfig.RiskControl.MaxPositions = 2
 	legacyConfig.RiskControl.BTCETHMaxPositionValueRatio = 5
 	legacyConfig.RiskControl.AltcoinMaxPositionValueRatio = 5
@@ -110,6 +116,12 @@ func TestCreateDefaultStrategiesMigratesExistingTwoPositionAutopilot(t *testing.
 		migratedConfig.RiskControl.BTCETHMaxPositionValueRatio != store.AutopilotMaxPositionValueRatio ||
 		migratedConfig.RiskControl.AltcoinMaxPositionValueRatio != store.AutopilotMaxPositionValueRatio {
 		t.Fatalf("legacy strategy was not migrated: %+v", migratedConfig.RiskControl)
+	}
+	if migratedConfig.CoinSource.SourceType != "hyper_main" || !migratedConfig.CoinSource.UseHyperMain {
+		t.Fatalf("legacy signal-board source should be re-pointed at the Hyperliquid main universe, got %+v", migratedConfig.CoinSource)
+	}
+	if migrated.Name != "NOFX Auto Strategy" {
+		t.Fatalf("legacy default strategy should be renamed, got %q", migrated.Name)
 	}
 }
 
@@ -173,8 +185,8 @@ func TestCreateDefaultStrategiesMigratesLegacyPresetsWithoutOverridingActiveCust
 	if byName["Balanced Strategy"] != 0 {
 		t.Fatalf("legacy preset should be removed, got names=%+v", byName)
 	}
-	if byName["NOFX Claw402 Auto Strategy"] != 1 {
-		t.Fatalf("expected exactly one NOFX Claw402 Auto Strategy, got names=%+v", byName)
+	if byName["NOFX Auto Strategy"] != 1 {
+		t.Fatalf("expected exactly one NOFX Auto Strategy, got names=%+v", byName)
 	}
 	if len(activeNames) != 1 || activeNames[0] != "aa" {
 		t.Fatalf("existing active custom strategy should stay the only active one, got %+v", activeNames)

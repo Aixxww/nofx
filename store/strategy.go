@@ -42,13 +42,23 @@ const (
 // older releases. Trader deletion intentionally keeps strategies, so without
 // this migration a newly created trader would bind to the same stale strategy
 // and continue using the old limit.
+// IsLegacyVergexSourceType reports whether a stored source type names the
+// removed Vergex/Claw402 signal service. Normalization rewrites such values
+// to "static", so callers that still need to recognize legacy books must
+// check the raw value before normalizing.
+func IsLegacyVergexSourceType(value string) bool {
+	compact := strings.NewReplacer(" ", "", "_", "", "-", "").Replace(strings.ToLower(strings.TrimSpace(value)))
+	return strings.Contains(compact, "vergex") || strings.Contains(compact, "claw402")
+}
+
 func MigrateLegacyAutopilotRiskDefaults(config *StrategyConfig) bool {
 	if config == nil {
 		return false
 	}
 
+	legacySource := IsLegacyVergexSourceType(config.CoinSource.SourceType)
 	config.NormalizeProductSchema()
-	if config.CoinSource.SourceType != "vergex_signal" {
+	if !legacySource {
 		return false
 	}
 
@@ -147,13 +157,14 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.AltcoinMaxPositionValueRatio > MaxPositionRatio {
 		c.RiskControl.AltcoinMaxPositionValueRatio = MaxPositionRatio
 	}
-	if c.CoinSource.SourceType == "vergex_signal" {
-		if c.RiskControl.BTCETHMaxPositionValueRatio > AutopilotMaxPositionValueRatio {
-			c.RiskControl.BTCETHMaxPositionValueRatio = AutopilotMaxPositionValueRatio
-		}
-		if c.RiskControl.AltcoinMaxPositionValueRatio > AutopilotMaxPositionValueRatio {
-			c.RiskControl.AltcoinMaxPositionValueRatio = AutopilotMaxPositionValueRatio
-		}
+	// Universal per-position hard cap (mirrors the runtime enforcement in
+	// trader.enforcePositionValueRatio): no strategy may size a single
+	// position beyond the autopilot maximum ratio.
+	if c.RiskControl.BTCETHMaxPositionValueRatio > AutopilotMaxPositionValueRatio {
+		c.RiskControl.BTCETHMaxPositionValueRatio = AutopilotMaxPositionValueRatio
+	}
+	if c.RiskControl.AltcoinMaxPositionValueRatio > AutopilotMaxPositionValueRatio {
+		c.RiskControl.AltcoinMaxPositionValueRatio = AutopilotMaxPositionValueRatio
 	}
 
 	// Clamp risk parameters and entry requirements.
@@ -259,51 +270,16 @@ func (c *StrategyConfig) NormalizeProductSchema() {
 		if c.CoinSource.HyperRankLimit <= 0 {
 			c.CoinSource.HyperRankLimit = 5
 		}
-	case "vergex_signal":
-		c.CoinSource.UseAI500 = false
-		c.CoinSource.UseOITop = false
-		c.CoinSource.UseOILow = false
-		c.CoinSource.UseHyperAll = false
-		c.CoinSource.UseHyperMain = false
-		minLimit := 10
-		if len(c.CoinSource.StaticCoins) > 0 {
-			minLimit = len(c.CoinSource.StaticCoins)
-			if minLimit > MaxCandidateCoins {
-				minLimit = MaxCandidateCoins
-			}
-		}
-		if c.CoinSource.VergexLimit < minLimit {
-			c.CoinSource.VergexLimit = minLimit
-		}
-		if c.CoinSource.VergexMarketType == "" {
-			c.CoinSource.VergexMarketType = "all"
-		}
-		if c.CoinSource.VergexChain == "" {
-			c.CoinSource.VergexChain = "hyperliquid"
-		}
 	default:
-		c.CoinSource.SourceType = "vergex_signal"
+		// Unknown or removed source types (including the legacy
+		// "vergex_signal") degrade to the static source: trade the
+		// strategy's own coin list, with every dynamic source off.
+		c.CoinSource.SourceType = "static"
 		c.CoinSource.UseAI500 = false
 		c.CoinSource.UseOITop = false
 		c.CoinSource.UseOILow = false
 		c.CoinSource.UseHyperAll = false
 		c.CoinSource.UseHyperMain = false
-		minLimit := 10
-		if len(c.CoinSource.StaticCoins) > 0 {
-			minLimit = len(c.CoinSource.StaticCoins)
-			if minLimit > MaxCandidateCoins {
-				minLimit = MaxCandidateCoins
-			}
-		}
-		if c.CoinSource.VergexLimit < minLimit {
-			c.CoinSource.VergexLimit = minLimit
-		}
-		if c.CoinSource.VergexMarketType == "" {
-			c.CoinSource.VergexMarketType = "all"
-		}
-		if c.CoinSource.VergexChain == "" {
-			c.CoinSource.VergexChain = "hyperliquid"
-		}
 	}
 
 	c.Indicators.Klines.PrimaryTimeframe = normalizeTimeframe(c.Indicators.Klines.PrimaryTimeframe)
@@ -341,7 +317,9 @@ func normalizeCoinSourceType(value string) string {
 	case strings.Contains(compact, "hyperrank"):
 		return "hyper_rank"
 	case strings.Contains(compact, "vergex") || strings.Contains(compact, "claw402") || strings.Contains(compact, "dynamicranking") || strings.Contains(value, "dynamic board") || strings.Contains(value, "gainers board") || strings.Contains(value, "signal board"):
-		return "vergex_signal"
+		// The Vergex/Claw402 signal service was removed in P2; legacy labels
+		// degrade to the static source (the strategy's own coin list).
+		return "static"
 	case strings.Contains(compact, "hyperall"):
 		return "hyper_all"
 	case strings.Contains(compact, "hypermain"):
@@ -368,11 +346,12 @@ func inferCoinSourceType(source CoinSourceConfig) string {
 	case source.UseHyperMain:
 		return "hyper_main"
 	case source.VergexLimit > 0 || source.VergexMarketType != "" || source.VergexChain != "" || source.VergexLiqBand != "":
-		return "vergex_signal"
+		// Legacy Vergex-shaped configs degrade to the static source.
+		return "static"
 	case source.HyperRankCategory != "" || source.HyperRankDirection != "" || source.HyperRankLimit > 0:
 		return "hyper_rank"
 	default:
-		return "vergex_signal"
+		return "static"
 	}
 }
 
@@ -1009,7 +988,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 	config := StrategyConfig{
 		Language: normalizedLang,
 		CoinSource: CoinSourceConfig{
-			SourceType:        "vergex_signal",
+			SourceType:        "hyper_main",
 			UseAI500:          false,
 			AI500Limit:        3,
 			UseOITop:          false,
@@ -1017,12 +996,9 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 			UseOILow:          false,
 			OILowLimit:        3,
 			UseHyperAll:       false,
-			UseHyperMain:      false,
+			UseHyperMain:      true,
 			HyperMainLimit:    30,
 			HyperRankCategory: "all",
-			VergexLimit:       10,
-			VergexMarketType:  "all",
-			VergexChain:       "hyperliquid",
 		},
 		Indicators: IndicatorConfig{
 			Klines: KlineConfig{
@@ -1068,7 +1044,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 			AltcoinMaxLeverage:           10,                             // Moderate leverage: a wide (-5%) stop is ~-50% margin, survivable, not an instant liquidation
 			BTCETHMaxPositionValueRatio:  AutopilotMaxPositionValueRatio, // Per-position hard cap = equity × 5
 			AltcoinMaxPositionValueRatio: AutopilotMaxPositionValueRatio, // Per-position hard cap = equity × 5
-			MaxMarginUsage:               1.0,                            // Claw402 Autopilot intentionally uses full margin when opening
+			MaxMarginUsage:               1.0,                            // Autopilot intentionally uses full margin when opening
 			MinPositionSize:              12,                             // Min 12 USDT per position (CODE ENFORCED)
 			MinRiskRewardRatio:           3.0,                            // Min 3:1 profit/loss ratio (AI guided)
 			MinConfidence:                78,                             // Min 78% confidence (AI guided)
@@ -1077,43 +1053,41 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 
 	if lang == "zh" {
 		config.PromptSections = PromptSectionsConfig{
-			RoleDefinition: `# You are the NOFX Claw402 auto-trader
+			RoleDefinition: `# You are the NOFX auto-trader
 
-	Trade only the Hyperliquid instruments returned by the current Claw402.ai direction board. The board direction is authoritative; direction history, cost/liquidation heatmap and raw candles are supporting context only.`,
+	Trade the Hyperliquid main-universe instruments provided each cycle. Decide from the raw candles and the configured risk controls only; there is no external signal board.`,
 			TradingFrequency: `# Trading Frequency
 
-	- A bullish symbol may open long; a bearish symbol may open short.
-	- Hold while the signal direction remains unchanged.
-	- Close only after the direction changes, becomes neutral, or leaves the valid board.`,
+	- Open long or short only when the candle structure supports the direction with the configured minimum confidence.
+	- Hold while the thesis remains intact; close when the structure breaks or the risk controls require it.`,
 			EntryStandards: `# Entry Standards
 
-	Follow the Claw402 direction exactly. Supporting detail and candles may explain a signal but cannot veto, reverse, or prematurely exit it.`,
+	Every open must carry a stop loss and a take profit that satisfy the configured minimum risk-reward ratio. When no setup qualifies, hold and wait for the next cycle.`,
 			DecisionProcess: `# Decision Process
 
-	1. Read the current Claw402 direction board.
-	2. Hold positions whose direction is unchanged; close changed, neutral or absent signals.
-	3. For flat symbols, map bullish to long and bearish to short.
-	4. Use detail data and candles as context, then output strict JSON.`,
+	1. Review open positions first: hold, adjust, or close each one.
+	2. Scan the candidate universe for setups that meet the entry standards.
+	3. Size new positions within the configured per-position and margin caps.
+	4. Output strict JSON decisions only.`,
 		}
 	} else {
 		config.PromptSections = PromptSectionsConfig{
-			RoleDefinition: `# You are the NOFX Claw402 auto-trader
+			RoleDefinition: `# You are the NOFX auto-trader
 
-	Trade Hyperliquid instruments from the current Claw402.ai direction board only. The board direction is authoritative; direction history, cost/liquidation heatmap and raw candles are supporting context only.`,
+	Trade the Hyperliquid main-universe instruments provided each cycle. Decide from the raw candles and the configured risk controls only; there is no external signal board.`,
 			TradingFrequency: `# Trading Frequency
 
-	- A bullish symbol may open long; a bearish symbol may open short.
-	- Hold while the signal direction remains unchanged.
-	- Close only after the direction changes, becomes neutral, or leaves the valid board.`,
+	- Open long or short only when the candle structure supports the direction with the configured minimum confidence.
+	- Hold while the thesis remains intact; close when the structure breaks or the risk controls require it.`,
 			EntryStandards: `# Entry Standards
 
-	Follow the Claw402 direction exactly. Supporting detail and candles may explain a signal but cannot veto, reverse, or prematurely exit it.`,
+	Every open must carry a stop loss and a take profit that satisfy the configured minimum risk-reward ratio. When no setup qualifies, hold and wait for the next cycle.`,
 			DecisionProcess: `# Decision Process
 
-	1. Read the current Claw402 direction board.
-	2. Hold positions whose direction is unchanged; close changed, neutral or absent signals.
-	3. For flat symbols, map bullish to long and bearish to short.
-	4. Use detail data and candles as context, then output strict JSON.`,
+	1. Review open positions first: hold, adjust, or close each one.
+	2. Scan the candidate universe for setups that meet the entry standards.
+	3. Size new positions within the configured per-position and margin caps.
+	4. Output strict JSON decisions only.`,
 		}
 	}
 
@@ -1341,9 +1315,10 @@ func GetContextLimit(provider string) int {
 }
 
 // GetContextLimitForClient returns context limit for a provider+model pair.
-// For claw402, the underlying model is inferred from the model name prefix.
+// For custom endpoints (and legacy claw402 rows), the underlying model is
+// inferred from the model name prefix.
 func GetContextLimitForClient(provider, model string) int {
-	if provider == "claw402" {
+	if provider == "custom" || provider == "claw402" {
 		switch {
 		case strings.HasPrefix(model, "claude"):
 			return ModelContextLimits["claude"]
@@ -1555,8 +1530,6 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 		count = c.CoinSource.OILowLimit
 	case "hyper_rank":
 		count = c.CoinSource.HyperRankLimit
-	case "vergex_signal":
-		count = c.CoinSource.VergexLimit
 	case "hyper_main":
 		count = c.CoinSource.HyperMainLimit
 	case "hyper_all":

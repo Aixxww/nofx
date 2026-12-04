@@ -22,10 +22,10 @@ type UpstreamError struct {
 	RetryAfter int
 }
 
-func (e *UpstreamError) Error() string { return "Claw402 " + e.Code + ": " + e.Message }
+func (e *UpstreamError) Error() string { return "PaidData " + e.Code + ": " + e.Message }
 
-// Fetch is supplied by NOFX's authenticated Claw402 provider. There is no
-// public-origin fallback or wallet credential in the plugin decoder.
+// Fetch would be supplied by a paid data provider. The previous provider
+// was removed in P2, so no fetch is wired and the plugin stays disabled.
 type Hyperdata struct {
 	Offline bool
 	Fetch   func(context.Context, string, Request) ([]byte, error)
@@ -36,7 +36,7 @@ func (h Hyperdata) Definitions() []Definition {
 	for _, spec := range []struct{ id, name, description string }{
 		{"hyperdata_cost", "Cost / liquidation", "Hyperliquid current position costs and estimated liquidation distribution, not a liquidation forecast."},
 		{"hyperdata_winrate", "Win rate / positions", "Historical closed-round win rate and current entry cost heatmap. Unknown samples are separate; not a future win-rate forecast."},
-		{"hyperdata_profit", "Profit leaderboard", "Collected cash net PnL over 7/30 days, including fees and funding, excluding unrealized PnL and external hedges. No Claw402 endpoint is currently published."},
+		{"hyperdata_profit", "Profit leaderboard", "Collected cash net PnL over 7/30 days, including fees and funding, excluding unrealized PnL and external hedges. No upstream endpoint is currently available."},
 	} {
 		id := spec.id
 		defs = append(defs, Definition{Manifest: Manifest{ID: id, Name: spec.name, Description: spec.description, Version: "1.0.0", Capability: "public.read", Enabled: false}, Read: func(ctx context.Context, q Request) (Result, error) { return h.Read(ctx, id, q) }})
@@ -70,7 +70,7 @@ func recent(s string, age time.Duration) bool {
 	return e == nil && time.Since(t) <= age && !t.After(time.Now().Add(10*time.Second))
 }
 func (h Hyperdata) Read(ctx context.Context, id string, q Request) (Result, error) {
-	out := Result{Venue: q.Venue, Symbol: q.Symbol, Mode: "paid", Notice: "Claw402 / Hyperliquid collected statistics, not an exchange order book or evidence of fills."}
+	out := Result{Venue: q.Venue, Symbol: q.Symbol, Mode: "paid", Notice: "Hyperliquid collected statistics, not an exchange order book or evidence of fills."}
 	if h.Offline {
 		return out, errors.New("Offline mode does not read paid live data")
 	}
@@ -89,14 +89,14 @@ func (h Hyperdata) Read(ctx context.Context, id string, q Request) (Result, erro
 		return out, errors.New("invalid profit window")
 	}
 	if h.Fetch == nil {
-		return out, errors.New("Claw402 paid data provider is not configured")
+		return out, errors.New("paid data provider is not configured")
 	}
 	payload, err := h.Fetch(ctx, id, q)
 	if err != nil {
 		return out, err
 	}
 	if len(payload) > 2<<20 {
-		return out, errors.New("Claw402 response exceeds bounded size")
+		return out, errors.New("paid data response exceeds bounded size")
 	}
 	var envelope struct {
 		Data json.RawMessage `json:"data"`
@@ -127,10 +127,10 @@ func (h Hyperdata) Read(ctx context.Context, id string, q Request) (Result, erro
 		return out, &UpstreamError{Code: cutPublic(envelope.Error.Code, 80), Message: cutPublic(envelope.Error.Message, 200), Reason: reason, RetryAfter: retry}
 	}
 	if len(envelope.Data) == 0 {
-		return out, fmt.Errorf("Claw402 response has no data")
+		return out, fmt.Errorf("paid data response has no data")
 	}
 	visual := &Visual{Kind: resource, State: envelope.Meta.State, Coverage: envelope.Meta.Coverage, DataAt: envelope.Meta.AsOf}
-	out.Source = "https://claw402.ai · " + resource
+	out.Source = "paid-data · " + resource
 	out.Observed = time.Now().UTC()
 	out.Visual = visual
 	switch id {

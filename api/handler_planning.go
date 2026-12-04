@@ -426,11 +426,7 @@ func (s *Server) handlePlanningChat(c *gin.Context) {
 		planningError(c, errors.New("This AI provider is not registered in NOFX"))
 		return
 	}
-	url := ai.CustomAPIURL
-	if ai.Provider == "claw402" {
-		url = ""
-	}
-	client.SetAPIKey(string(ai.APIKey), url, ai.CustomModelName)
+	client.SetAPIKey(string(ai.APIKey), ai.CustomAPIURL, ai.CustomModelName)
 	client.SetTimeout(90 * time.Second)
 	p, e := s.planningService()
 	if e != nil {

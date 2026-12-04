@@ -118,7 +118,7 @@ func TestHyperdataUpstreamUnavailable(t *testing.T) {
 
 func fixtureHyperdata(s *httptest.Server) Hyperdata {
 	return Hyperdata{Fetch: func(ctx context.Context, id string, q Request) ([]byte, error) {
-		// The fixture transport exercises decoding only; production uses Claw402.
+		// The fixture transport exercises decoding only; production has no wired provider.
 		req, err := http.NewRequestWithContext(ctx, "GET", s.URL+"/hip3_perp/"+q.Symbol+"/?chain=mainnet", nil)
 		if err != nil {
 			return nil, err

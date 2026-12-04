@@ -193,7 +193,7 @@ func englishOnlyPromptSection(section string) string {
 func buildXYZStockCustomPrompt(symbol string) string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Trade ONLY the Hyperliquid USDC perpetual %s (US equity / xyz board).\n\n", symbol))
-	sb.WriteString("Core stance: DIRECTIONAL, SIGNAL-DRIVEN. You may open long or short; follow the current Claw402 board direction and use liquidation structure and candles only as context.\n\n")
+	sb.WriteString("Core stance: DIRECTIONAL, STRUCTURE-DRIVEN. You may open long or short; decide from the candle structure, volume and tape provided - there is no external signal board.\n\n")
 
 	sb.WriteString("## Flat-Account Rule\n")
 	sb.WriteString("If `Current Positions` is None / empty, evaluate both directions from scratch.\n")
@@ -211,7 +211,7 @@ func buildXYZStockCustomPrompt(symbol string) string {
 	sb.WriteString("## Short Entry Conditions\n")
 	sb.WriteString("- Breakdown below intraday support or value area with expanding volume.\n")
 	sb.WriteString("- Failed breakout, lower high, or bearish rejection at resistance.\n")
-	sb.WriteString("- Direction history and liquidation structure show persistent downside pressure, trapped longs, or weak support below.\n")
+	sb.WriteString("- Recent candles show persistent downside pressure, trapped longs, or weak support below.\n")
 	sb.WriteString("- Negative catalyst: earnings miss, guide down, sector weakness, macro headwind.\n\n")
 
 	sb.WriteString("## Risk Guardrails (non-negotiable)\n")

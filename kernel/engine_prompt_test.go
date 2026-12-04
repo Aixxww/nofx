@@ -44,7 +44,7 @@ func TestBuildSystemPromptDoesNotForceLongOnlyForSingleXYZ(t *testing.T) {
 	prompt := buildXYZStockCustomPrompt("XYZ:INTC")
 
 	required := []string{
-		"DIRECTIONAL, SIGNAL-DRIVEN",
+		"DIRECTIONAL, STRUCTURE-DRIVEN",
 		"You may open long or short",
 		"open_short",
 	}

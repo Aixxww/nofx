@@ -149,26 +149,10 @@ export function ConfigStatusGrid({
                   </span>
                   <ArrowUpRight size={14} />
                 </button>
-                {model.provider === 'claw402' && (
-                  <div className="config-wallet-info">
-                    <span>AI fee wallet · Base USDC</span>
-                    <strong>
-                      {model.balanceUsdc !== undefined &&
-                      model.balanceUsdc !== ''
-                        ? `${displayFunds(model.balanceUsdc)} USDC`
-                        : 'Balance not available'}
-                    </strong>
-                    {model.walletAddress && (
-                      <code>{truncateAddress(model.walletAddress)}</code>
-                    )}
-                  </div>
-                )}
                 <div className="config-connection-foot">
                   <span>{usage(getModelUsageInfo(model.id))}</span>
                   <button onClick={() => onModelClick(model.id)}>
-                    {model.provider === 'claw402'
-                      ? 'Manage wallet & backup'
-                      : 'Manage connection'}
+                    {'Manage connection'}
                   </button>
                 </div>
               </article>
@@ -179,7 +163,7 @@ export function ConfigStatusGrid({
               <Brain size={28} />
               <h3>Add your first AI connection</h3>
               <p>
-                Connect a supported AI provider or a Claw402 fee wallet. Trading
+                Connect a supported AI provider with your own API key. Trading
                 funds stay separate.
               </p>
               <button onClick={onAddModel}>

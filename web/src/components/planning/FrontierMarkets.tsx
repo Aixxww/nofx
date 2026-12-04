@@ -26,18 +26,12 @@ export function FrontierMarkets({
   venue,
   selected,
   disabled,
-  walletReady,
-  walletChecking,
-  onSetup,
   onSelect,
   onAI500Markets,
 }: {
   venue: string
   selected: string
   disabled: boolean
-  walletReady: boolean
-  walletChecking: boolean
-  onSetup: () => void
   onSelect: (symbol: string) => void
   onAI500Markets?: (symbols: string[]) => void
 }) {
@@ -151,9 +145,6 @@ export function FrontierMarkets({
           venue={venue}
           selected={selected}
           disabled={disabled}
-          walletReady={walletReady}
-          walletChecking={walletChecking}
-          onSetup={onSetup}
           onSelect={onSelect}
           onMarkets={onAI500Markets}
         />

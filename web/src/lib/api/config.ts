@@ -15,12 +15,7 @@ export const configApi = {
     const result = await httpClient.get<AIModel[]>(`${API_BASE}/models`)
     if (!result.success) throw new Error('Failed to fetch model configs')
     if (!Array.isArray(result.data)) return []
-    // Normalize the legacy provider label wherever saved models are displayed.
-    return result.data.map((model) =>
-      model.provider === 'claw402'
-        ? { ...model, name: model.name.replace(/^claw402\b/i, 'Claw402') }
-        : model
-    )
+    return result.data
   },
 
   async getSupportedModels(): Promise<AIModel[]> {

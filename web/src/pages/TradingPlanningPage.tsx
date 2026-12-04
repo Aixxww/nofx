@@ -37,10 +37,7 @@ import {
 import { FrontierOrderBlocker } from '../components/planning/FrontierOrderBlocker'
 import { PlanFunding } from '../components/planning/PlanFunding'
 import { FrontierAccount } from '../components/planning/FrontierAccount'
-import {
-  FrontierSetup,
-  type FeeWalletState,
-} from '../components/planning/FrontierSetup'
+import { FrontierSetup } from '../components/planning/FrontierSetup'
 import {
   accountLabel,
   preferredAccount as preferredTradingAccount,
@@ -98,7 +95,6 @@ export function TradingPlanningPage() {
     plan?: Plan
   } | null>(null)
   const [setupOpen, setSetupOpen] = useState<'ai' | 'exchange' | null>(null)
-  const [walletState, setWalletState] = useState<FeeWalletState>('checking')
   const [configsLoaded, setConfigsLoaded] = useState(false)
   const [accounts, setAccounts] = useState<Exchange[]>([]),
     [models, setModels] = useState<AIModel[]>([]),
@@ -539,11 +535,7 @@ export function TradingPlanningPage() {
   }
   async function send(text = instruction, compareStructures = false) {
     if (busy || !text.trim()) return
-    if (
-      !modelID ||
-      (models.find((m) => m.id === modelID)?.provider === 'claw402' &&
-        walletState !== 'ready')
-    ) {
+    if (!modelID) {
       setInstruction(text)
       pendingIntent.current = {
         venue,
@@ -1102,7 +1094,6 @@ export function TradingPlanningPage() {
         open={setupOpen}
         onOpen={openSetup}
         onRefresh={refreshSetup}
-        onWalletState={setWalletState}
         onComplete={completeSetup}
       />
       {
@@ -1110,9 +1101,6 @@ export function TradingPlanningPage() {
           venue={venue}
           disabled={busy}
           selected={symbol}
-          walletReady={walletState === 'ready'}
-          walletChecking={walletState === 'checking'}
-          onSetup={() => setSetupOpen('ai')}
           onSelect={openMarket}
           onAI500Markets={setAI500Symbols}
         />

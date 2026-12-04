@@ -389,13 +389,13 @@ export function TraderConfigModal({
                               : aiConfig.coin_source.source_type ===
                                   'vergex_signal'
                                 ? language === 'zh'
-                                  ? 'Vergex signal board'
-                                  : 'Vergex signal board'
+                                  ? '旧信号榜（已下线）'
+                                  : 'Legacy signal board (removed)'
                                 : aiConfig.coin_source.source_type ===
                                     'hyper_rank'
                                   ? language === 'zh'
-                                    ? 'Claw402 board'
-                                    : 'Claw402 board'
+                                    ? 'Hyperliquid 涨跌榜'
+                                    : 'Hyperliquid rank movers'
                                   : aiConfig.coin_source.source_type ===
                                       'hyper_all'
                                     ? language === 'zh'

@@ -37,8 +37,8 @@ export async function launchAutopilot(
         ok: false,
         kind: 'setup',
         message:
-          'No enabled AI model is ready. Create or fund the Claw402 wallet first.',
-        setupTarget: 'claw402',
+          'No enabled AI model is ready. Configure an AI model with your own API key first.',
+        setupTarget: 'ai-model',
       }
     }
 
@@ -91,6 +91,9 @@ export async function launchAutopilot(
       existingTraders.find(
         (trader) => trader.trader_name === AUTOPILOT_TRADER_NAME
       ) ||
+      // Legacy compat: pre-P2 launches bound the Autopilot to a strategy
+      // named "NOFX Claw402 Auto Strategy"; keep managing that trader
+      // instead of creating a duplicate.
       existingTraders.find((trader) =>
         (trader.strategy_name || '').toLowerCase().includes('claw402')
       ) ||
@@ -143,17 +146,14 @@ export async function launchAutopilot(
 }
 
 /**
- * Default strategy provisioning for the guided panel: reuse the active
- * Claw402 strategy, otherwise create and activate it.
+ * Default strategy provisioning for the guided panel: reuse the seeded
+ * default strategy (or a legacy Claw402-named one, which the backend
+ * migrates), otherwise create and activate it from the backend defaults.
  */
-export async function ensureClaw402Strategy(): Promise<string> {
+export async function ensureDefaultStrategy(): Promise<string> {
   const strategies = await api.getStrategies()
   const existing =
-    strategies.find(
-      (strategy) =>
-        strategy.is_active &&
-        strategy.config?.ai_config?.coin_source?.source_type === 'vergex_signal'
-    ) ||
+    strategies.find((strategy) => strategy.name === 'NOFX Auto Strategy') ||
     strategies.find((strategy) =>
       strategy.name.toLowerCase().includes('claw402')
     )
@@ -167,9 +167,9 @@ export async function ensureClaw402Strategy(): Promise<string> {
 
   const config = await api.getDefaultStrategyConfig()
   const created = await api.createStrategy({
-    name: 'NOFX Claw402 Auto Strategy',
+    name: 'NOFX Auto Strategy',
     description:
-      'Single built-in strategy: Claw402 board, per-symbol details, raw candles, then execution.',
+      'Single built-in strategy: Hyperliquid main universe, raw candles, built-in risk controls, then execution.',
     config,
   })
   if (created?.id) {
@@ -178,10 +178,10 @@ export async function ensureClaw402Strategy(): Promise<string> {
   }
 
   const refreshed = await api.getStrategies()
-  const fallback = refreshed.find((strategy) =>
-    strategy.name.toLowerCase().includes('claw402')
+  const fallback = refreshed.find(
+    (strategy) => strategy.name === 'NOFX Auto Strategy'
   )
-  if (!fallback) throw new Error('Failed to create Claw402 strategy')
+  if (!fallback) throw new Error('Failed to create default strategy')
   await api.activateStrategy(fallback.id)
   return fallback.id
 }
