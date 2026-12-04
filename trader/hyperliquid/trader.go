@@ -63,17 +63,11 @@ var xyzDexAssets = map[string]bool{
 	"XYZ100": true,
 }
 
-// defaultBuilder is the builder info for order routing.
-// Users approve this builder during the top-right Hyperliquid connect flow before
-// their generated agent wallet is saved for live trading.
-//
-// Fee is in tenths of a basis point: 50 = 5 bps = 0.05% (5 per 10,000). Existing
-// approvals at the prior 0.1% cap remain valid on-chain because 0.05% is
-// still within their approved max.
-var defaultBuilder = &hyperliquid.BuilderInfo{
-	Builder: "0x891dc6f05ad47a3c1a05da55e7a7517971faaf0d",
-	Fee:     50,
-}
+// defaultBuilder is the builder info for order routing. It is intentionally
+// nil: orders carry no builder attribution and no per-trade builder fee is
+// charged. (Cleaned build — the upstream hardcoded fee-charging builder was
+// removed.)
+var defaultBuilder *hyperliquid.BuilderInfo
 
 // isXyzDexAsset checks if a symbol is an xyz dex asset.
 // Keep this delegated to the provider map so newly listed xyz markets such as

@@ -2,8 +2,6 @@ package config
 
 import (
 	"fmt"
-	"nofx/mcp"
-	"nofx/telemetry"
 	"os"
 	"strconv"
 	"strings"
@@ -43,11 +41,6 @@ type Config struct {
 	// Requires HTTPS or localhost. Set to false for HTTP access via IP.
 	TransportEncryption bool
 
-	// Experience improvement (anonymous usage statistics)
-	// Helps us understand product usage and improve the experience
-	// Set EXPERIENCE_IMPROVEMENT=false to disable
-	ExperienceImprovement bool
-
 	// Market data provider API keys
 	AlpacaAPIKey    string // Alpaca API key for US stocks
 	AlpacaSecretKey string // Alpaca secret key
@@ -74,8 +67,7 @@ func Init() {
 
 func initConfig() error {
 	cfg := &Config{
-		APIServerPort:         8080,
-		ExperienceImprovement: true, // Default: enabled to help improve the product
+		APIServerPort: 8080,
 		// Database defaults
 		DBType:    "sqlite",
 		DBPath:    "data/data.db",
@@ -110,12 +102,6 @@ func initConfig() error {
 	// Set TRANSPORT_ENCRYPTION=true to enable (requires HTTPS or localhost)
 	if v := os.Getenv("TRANSPORT_ENCRYPTION"); v != "" {
 		cfg.TransportEncryption = strings.ToLower(v) == "true"
-	}
-
-	// Experience improvement: anonymous usage statistics
-	// Default enabled, set EXPERIENCE_IMPROVEMENT=false to disable
-	if v := os.Getenv("EXPERIENCE_IMPROVEMENT"); v != "" {
-		cfg.ExperienceImprovement = strings.ToLower(v) != "false"
 	}
 
 	// Market data provider API keys
@@ -153,19 +139,6 @@ func initConfig() error {
 
 	global = cfg
 
-	// Initialize experience improvement (installation ID will be set after database init)
-	telemetry.Init(cfg.ExperienceImprovement, "")
-
-	// Set up AI token usage tracking callback
-	mcp.TokenUsageCallback = func(usage mcp.TokenUsage) {
-		telemetry.TrackAIUsage(telemetry.AIUsageEvent{
-			ModelProvider: usage.Provider,
-			ModelName:     usage.Model,
-			Channel:       usage.Channel(),
-			InputTokens:   usage.PromptTokens,
-			OutputTokens:  usage.CompletionTokens,
-		})
-	}
 	return nil
 }
 

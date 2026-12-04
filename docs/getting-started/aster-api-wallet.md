@@ -16,7 +16,7 @@ This guide explains how to create and configure an API Wallet for secure trading
 
 ## Step 1: Register on Aster DEX
 
-1. Visit [Aster DEX](https://www.asterdex.com/en/referral/fdfc0e) (use referral link for fee discount)
+1. Visit [Aster DEX](https://www.asterdex.com) (use referral link for fee discount)
 2. Connect your Web3 wallet
 3. Complete any required verification
 

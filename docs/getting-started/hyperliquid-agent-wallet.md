@@ -12,11 +12,11 @@ This guide explains how to create and configure an Agent Wallet for secure tradi
 ## Prerequisites
 
 - A wallet with funds on Hyperliquid
-- Access to [Hyperliquid](https://app.hyperliquid.xyz/join/AITRADING)
+- Access to [Hyperliquid](https://app.hyperliquid.xyz)
 
 ## Step 1: Connect Your Main Wallet
 
-1. Visit [Hyperliquid](https://app.hyperliquid.xyz/join/AITRADING)
+1. Visit [Hyperliquid](https://app.hyperliquid.xyz)
 2. Click **Connect Wallet** (top right)
 3. Choose MetaMask, WalletConnect, or other Web3 wallet
 4. Approve the connection

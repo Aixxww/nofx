@@ -139,7 +139,7 @@ Docker Desktop과 WSL2 같은 Bash 환경을 준비한 뒤 위의 한 줄 설치
 
 **Railway**
 
-[![Railway에 배포](https://railway.com/button.svg)](https://railway.com/deploy/nofx?referralCode=nofx)
+[![Railway에 배포](https://railway.com/button.svg)](https://railway.com/deploy/nofx)
 
 **원격 배포**
 
@@ -181,15 +181,15 @@ AI 이용료, 유료 데이터 요금, 거래소 자금은 별개입니다. 거�
 
 | 거래소 | 지원 | 파트너 링크 |
 | :--- | :---: | :--- |
-| <img src="../../../web/public/exchange-icons/binance.jpg" width="20" height="20" style="vertical-align: middle;"/> **Binance**       |   ✅   | [가입](https://www.binance.com/join?ref=NOFXENG)                                |
-| <img src="../../../web/public/exchange-icons/bybit.png" width="20" height="20" style="vertical-align: middle;"/> **Bybit**           |   ✅   | [가입](https://partner.bybit.com/b/83856)                                       |
-| <img src="../../../web/public/exchange-icons/okx.svg" width="20" height="20" style="vertical-align: middle;"/> **OKX**               |   ✅   | [가입](https://www.okx.com/join/1865360)                                        |
-| <img src="../../../web/public/exchange-icons/hyperliquid.png" width="20" height="20" style="vertical-align: middle;"/> **Hyperliquid** |   ✅   | [가입](https://app.hyperliquid.xyz/join/AITRADING)                              |
-| <img src="../../../web/public/exchange-icons/bitget.svg" width="20" height="20" style="vertical-align: middle;"/> **Bitget**         |   ✅   | [가입](https://www.bitget.com/referral/register?from=referral&clacCode=c8a43172) |
-| <img src="../../../web/public/exchange-icons/kucoin.svg" width="20" height="20" style="vertical-align: middle;"/> **KuCoin**         |   ✅   | [가입](https://www.kucoin.com/r/broker/CXEV7XKK)                                |
-| <img src="../../../web/public/exchange-icons/gate.svg" width="20" height="20" style="vertical-align: middle;"/> **Gate**             |   ✅   | [가입](https://www.gatenode.xyz/share/VQBGUAxY)                                 |
-| <img src="../../../web/public/exchange-icons/aster.svg" width="20" height="20" style="vertical-align: middle;"/> **Aster**           |   ✅   | [가입](https://www.asterdex.com/en/referral/fdfc0e)                             |
-| <img src="../../../web/public/exchange-icons/lighter.png" width="20" height="20" style="vertical-align: middle;"/> **Lighter**       |   ✅   | [가입](https://app.lighter.xyz/?referral=68151432)                              |
+| <img src="../../../web/public/exchange-icons/binance.jpg" width="20" height="20" style="vertical-align: middle;"/> **Binance**       |   ✅   | [가입](https://www.binance.com)                                |
+| <img src="../../../web/public/exchange-icons/bybit.png" width="20" height="20" style="vertical-align: middle;"/> **Bybit**           |   ✅   | [가입](https://www.bybit.com)                                       |
+| <img src="../../../web/public/exchange-icons/okx.svg" width="20" height="20" style="vertical-align: middle;"/> **OKX**               |   ✅   | [가입](https://www.okx.com)                                        |
+| <img src="../../../web/public/exchange-icons/hyperliquid.png" width="20" height="20" style="vertical-align: middle;"/> **Hyperliquid** |   ✅   | [가입](https://app.hyperliquid.xyz)                              |
+| <img src="../../../web/public/exchange-icons/bitget.svg" width="20" height="20" style="vertical-align: middle;"/> **Bitget**         |   ✅   | [가입](https://www.bitget.com) |
+| <img src="../../../web/public/exchange-icons/kucoin.svg" width="20" height="20" style="vertical-align: middle;"/> **KuCoin**         |   ✅   | [가입](https://www.kucoin.com)                                |
+| <img src="../../../web/public/exchange-icons/gate.svg" width="20" height="20" style="vertical-align: middle;"/> **Gate**             |   ✅   | [가입](https://www.gate.io)                                 |
+| <img src="../../../web/public/exchange-icons/aster.svg" width="20" height="20" style="vertical-align: middle;"/> **Aster**           |   ✅   | [가입](https://www.asterdex.com)                             |
+| <img src="../../../web/public/exchange-icons/lighter.png" width="20" height="20" style="vertical-align: middle;"/> **Lighter**       |   ✅   | [가입](https://app.lighter.xyz)                              |
 
 ## 주문 실행 방식
 

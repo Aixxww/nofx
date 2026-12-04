@@ -323,7 +323,7 @@ func (t *OKXTrader) SubmitOrder(ctx context.Context, o execution.Order) (executi
 			return o, errors.New("OKX position changed; refresh before closing or protecting")
 		}
 	}
-	body := map[string]any{"instId": o.Symbol, "tdMode": margin, "side": side, "sz": string(sz), "tag": okxTag}
+	body := map[string]any{"instId": o.Symbol, "tdMode": margin, "side": side, "sz": string(sz)}
 	if mode == "long_short_mode" {
 		body["posSide"] = held
 	} else {

@@ -90,20 +90,15 @@ type OKXResponse struct {
 	Data json.RawMessage `json:"data"`
 }
 
-// OKX order tag
-var okxTag = func() string {
-	b, _ := base64.StdEncoding.DecodeString("NGMzNjNjODFlZGM1QkNERQ==")
-	return string(b)
-}()
-
-// genOkxClOrdID generates OKX order ID
+// genOkxClOrdID generates OKX order ID (no broker tag; cleaned build removed
+// the obfuscated upstream attribution tag).
 func genOkxClOrdID() string {
 	timestamp := time.Now().UnixNano() % 10000000000000
 	randomBytes := make([]byte, 4)
 	rand.Read(randomBytes)
 	randomHex := hex.EncodeToString(randomBytes)
 	// OKX clOrdId max 32 characters
-	orderID := fmt.Sprintf("%s%d%s", okxTag, timestamp, randomHex)
+	orderID := fmt.Sprintf("%d%s", timestamp, randomHex)
 	if len(orderID) > 32 {
 		orderID = orderID[:32]
 	}

@@ -53,7 +53,6 @@ func (t *OKXTrader) OpenLong(symbol string, quantity float64, leverage int) (map
 		"ordType": "market",
 		"sz":      szStr,
 		"clOrdId": genOkxClOrdID(),
-		"tag":     okxTag,
 	}
 
 	data, err := t.doRequest("POST", okxOrderPath, body)
@@ -134,7 +133,6 @@ func (t *OKXTrader) OpenShort(symbol string, quantity float64, leverage int) (ma
 		"ordType": "market",
 		"sz":      szStr,
 		"clOrdId": genOkxClOrdID(),
-		"tag":     okxTag,
 	}
 
 	data, err := t.doRequest("POST", okxOrderPath, body)
@@ -239,7 +237,6 @@ func (t *OKXTrader) CloseLong(symbol string, quantity float64) (map[string]inter
 		"ordType": "market",
 		"sz":      szStr,
 		"clOrdId": genOkxClOrdID(),
-		"tag":     okxTag,
 	}
 
 	// Only add posSide in dual mode (long_short_mode)
@@ -352,7 +349,6 @@ func (t *OKXTrader) CloseShort(symbol string, quantity float64) (map[string]inte
 		"ordType": "market",
 		"sz":      szStr,
 		"clOrdId": genOkxClOrdID(),
-		"tag":     okxTag,
 	}
 
 	// Only add posSide in dual mode (long_short_mode)
@@ -433,7 +429,6 @@ func (t *OKXTrader) SetStopLoss(symbol string, positionSide string, quantity, st
 		"sz":          szStr,
 		"slTriggerPx": fmt.Sprintf("%.8f", stopPrice),
 		"slOrdPx":     "-1", // Market price
-		"tag":         okxTag,
 	}
 
 	_, err = t.doRequest("POST", okxAlgoOrderPath, body)
@@ -478,7 +473,6 @@ func (t *OKXTrader) SetTakeProfit(symbol string, positionSide string, quantity, 
 		"sz":          szStr,
 		"tpTriggerPx": fmt.Sprintf("%.8f", takeProfitPrice),
 		"tpOrdPx":     "-1", // Market price
-		"tag":         okxTag,
 	}
 
 	_, err = t.doRequest("POST", okxAlgoOrderPath, body)
@@ -849,7 +843,6 @@ func (t *OKXTrader) PlaceLimitOrder(req *types.LimitOrderRequest) (*types.LimitO
 		"sz":      szStr,
 		"px":      fmt.Sprintf("%.8f", req.Price),
 		"clOrdId": genOkxClOrdID(),
-		"tag":     okxTag,
 	}
 
 	// Add reduce only if specified

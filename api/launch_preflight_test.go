@@ -142,19 +142,16 @@ func TestDescribeExchangeConfigIssue(t *testing.T) {
 		t.Fatalf("missing fields: expected EXCHANGE_MISSING_FIELDS, got %s", code)
 	}
 
-	unapproved := &store.Exchange{
+	// Cleaned build: no builder approval exists, so a fully-fielded Hyperliquid
+	// exchange is ready regardless of the legacy approval flag.
+	ready := &store.Exchange{
 		ID:                    "ex",
 		ExchangeType:          "hyperliquid",
 		Enabled:               true,
 		APIKey:                crypto.EncryptedString(testClaw402Key),
 		HyperliquidWalletAddr: "0x1111111111111111111111111111111111111111",
 	}
-	if _, code := describeExchangeConfigIssue(unapproved); code != "HYPERLIQUID_BUILDER_NOT_APPROVED" {
-		t.Fatalf("builder unapproved: expected HYPERLIQUID_BUILDER_NOT_APPROVED, got %s", code)
-	}
-
-	unapproved.HyperliquidBuilderApproved = true
-	if _, code := describeExchangeConfigIssue(unapproved); code != "" {
+	if _, code := describeExchangeConfigIssue(ready); code != "" {
 		t.Fatalf("ready exchange: expected no issue, got %s", code)
 	}
 }

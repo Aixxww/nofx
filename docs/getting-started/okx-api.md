@@ -4,7 +4,7 @@ This guide explains how to create and configure OKX API keys for use with NOFX.
 
 ## Create API Key
 
-1. Log in to your [OKX account](https://www.okx.com/join/1865360)
+1. Log in to your [OKX account](https://www.okx.com)
 2. Go to **Account** → **API**
 3. Click **Create API Key**
 4. Select **Trade** as the purpose

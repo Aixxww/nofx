@@ -4,7 +4,7 @@ This guide explains how to create and configure Bybit API keys for use with NOFX
 
 ## Create API Key
 
-1. Log in to your [Bybit account](https://partner.bybit.com/b/83856)
+1. Log in to your [Bybit account](https://www.bybit.com)
 2. Go to **Account & Security** → **API Management**
 3. Click **Create New Key**
 4. Select **System-generated API Keys**

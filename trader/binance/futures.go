@@ -13,18 +13,19 @@ import (
 	"github.com/adshao/go-binance/v2/futures"
 )
 
-const futuresBrokerID = "KzrpZaP9"
-const futuresBrokerPrefix = "x-" + futuresBrokerID
+// clientIDPrefix tags locally generated client order IDs. It carries no
+// broker attribution (cleaned build: the upstream "x-<broker-id>" scheme was
+// removed). legacyBrokerPrefix is still accepted when verifying persisted
+// order IDs created by older builds.
+const clientIDPrefix = "nf"
+const legacyBrokerPrefix = "x-KzrpZaP9"
 
 // getBrOrderID generates unique order ID (for futures contracts)
-// Format: x-{BR_ID}{TIMESTAMP}{RANDOM}
+// Format: nf{TIMESTAMP}{RANDOM}
 // Futures limit is 32 characters, use this limit consistently
 // Uses nanosecond timestamp + random number to ensure global uniqueness (collision probability < 10^-20)
 func getBrOrderID() string {
-	brID := futuresBrokerID // Shared by automatic and approved planning orders
-
-	// Calculate available space: 32 - len("x-KzrpZaP9") = 32 - 11 = 21 characters
-	// Allocation: 13-digit timestamp + 8-digit random = 21 characters (perfect utilization)
+	// Allocation: 13-digit timestamp + 8-digit random = 21 characters
 	timestamp := time.Now().UnixNano() % 10000000000000 // 13-digit nanosecond timestamp
 
 	// Generate 4-byte random number (8 hex digits)
@@ -32,11 +33,10 @@ func getBrOrderID() string {
 	rand.Read(randomBytes)
 	randomHex := hex.EncodeToString(randomBytes)
 
-	// Format: x-KzrpZaP9{13-digit timestamp}{8-digit random}
-	// Example: x-KzrpZaP91234567890123abcdef12 (exactly 31 characters)
-	orderID := fmt.Sprintf("x-%s%d%s", brID, timestamp, randomHex)
+	// Format: nf{13-digit timestamp}{8-digit random} (23 characters)
+	orderID := fmt.Sprintf("%s%d%s", clientIDPrefix, timestamp, randomHex)
 
-	// Ensure not exceeding 32-character limit (theoretically exactly 31 characters)
+	// Ensure not exceeding 32-character limit
 	if len(orderID) > 32 {
 		orderID = orderID[:32]
 	}

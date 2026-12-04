@@ -7,7 +7,6 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
-	"nofx/telemetry"
 	"time"
 )
 
@@ -383,18 +382,6 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 
 	// Record position change with actual fill data (use normalized symbol)
 	at.recordPositionChange(orderID, normalizedSymbolForPosition, positionSide, action, actualQty, actualPrice, leverage, entryPrice, fee)
-
-	// Send anonymous trade statistics for experience improvement (async, non-blocking)
-	// This helps us understand overall product usage across all deployments
-	telemetry.TrackTrade(telemetry.TradeEvent{
-		Exchange:  at.exchange,
-		TradeType: action,
-		Symbol:    symbol,
-		AmountUSD: actualPrice * actualQty,
-		Leverage:  leverage,
-		UserID:    at.userID,
-		TraderID:  at.id,
-	})
 }
 
 // recordPositionChange records position change (create record on open, update record on close)

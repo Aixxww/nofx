@@ -6,8 +6,6 @@ export interface GeneratedWallet {
 }
 
 export interface HyperliquidConnectConfig {
-  builderAddress: string
-  builderMaxFee: string
   chain: string
   signatureChainId: string
 }

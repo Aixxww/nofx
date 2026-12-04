@@ -68,12 +68,6 @@ const AGENT_VALIDITY_MS = 180 * 24 * 60 * 60 * 1000 - 60 * 1000
 function buildAgentName(nowMs: number) {
   return `${AGENT_NAME} valid_until ${nowMs + AGENT_VALIDITY_MS}`
 }
-const HYPERLIQUID_BUILDER_ADDRESS = '0x891dc6f05ad47a3c1a05da55e7a7517971faaf0d'
-// 0.05% (5 bps). Must match the server's defaultHyperliquidBuilderMaxFee and
-// the BuilderInfo.Fee=50 (= 5 bps) used at order placement. The user signs
-// this exact string when approving the builder during wallet connect.
-const HYPERLIQUID_BUILDER_MAX_FEE = '0.05%'
-
 function copy(text: string, label: string) {
   navigator.clipboard?.writeText(text).then(
     () => toast.success(`${label} copied`),
@@ -173,10 +167,6 @@ export function HyperliquidWalletConnect({
         language === 'zh'
           ? 'Approve it in your wallet (trade-only, cannot withdraw)'
           : 'Approve it in your wallet (trade-only, cannot withdraw)',
-      approveBuilder:
-        language === 'zh'
-          ? 'Approve the small per-trade builder fee'
-          : 'Approve the small per-trade builder fee',
       save: language === 'zh' ? 'Save to NOFX — done' : 'Save to NOFX — done',
       done:
         language === 'zh'
@@ -286,7 +276,7 @@ export function HyperliquidWalletConnect({
                 normalizeAddress(agent.address) === savedAgentAddress &&
                 agent.validUntil > Date.now()
             )
-            if (approved && response.builderApproved) {
+            if (approved) {
               if (
                 !cancelled &&
                 serverProofGenerationRef.current === generation
@@ -450,7 +440,6 @@ export function HyperliquidWalletConnect({
   async function refreshAgentInfo(
     address = state.mainWallet,
     expectedAgentAddress = state.agentAddress,
-    expectedBuilderApproved = state.builderApproved,
     expectedExchangeId = state.savedExchangeId
   ): Promise<boolean> {
     if (!address) return false
@@ -479,10 +468,10 @@ export function HyperliquidWalletConnect({
           ) || null
         : null
       const agentApproved = Boolean(approvedAgent)
-      const builderApproved = Boolean(
-        expectedBuilderApproved && res.builderApproved
-      )
-      const liveReady = agentApproved && builderApproved
+      // Cleaned build: no builder fee exists, so builder approval is not part
+      // of readiness. The state field is kept for shape compatibility only.
+      const builderApproved = true
+      const liveReady = agentApproved
       if (
         normalizeAddress(currentMainWalletRef.current || '') ===
         requestedAddress
@@ -616,13 +605,11 @@ export function HyperliquidWalletConnect({
 
   const agentReady = Boolean(state.agentAddress)
   const agentApprovedReady = Boolean(state.agentApproved)
-  const builderReady = Boolean(state.builderApproved)
 
   const complete = Boolean(
     state.mainWallet &&
     state.savedExchangeId &&
     state.agentApproved &&
-    state.builderApproved &&
     serverReadyProof?.exchangeId === state.savedExchangeId &&
     normalizeAddress(serverReadyProof?.wallet || '') ===
       normalizeAddress(state.mainWallet) &&
@@ -638,7 +625,7 @@ export function HyperliquidWalletConnect({
     { label: 'Wallet', done: Boolean(state.mainWallet) },
     {
       label: 'Authorize',
-      done: Boolean(agentApprovedReady && builderReady),
+      done: Boolean(agentApprovedReady),
     },
     { label: 'Ready', done: complete },
   ]
@@ -647,12 +634,10 @@ export function HyperliquidWalletConnect({
     : !agentReady
       ? 'Prepare secure trading access'
       : !agentApprovedReady
-        ? 'Approve trade-only access · 1 of 2'
-        : !builderReady
-          ? 'Finish authorization · 2 of 2'
-          : !complete
-            ? 'Verify the saved connection'
-            : 'Hyperliquid is ready'
+        ? 'Approve trade-only access'
+        : !complete
+          ? 'Verify the saved connection'
+          : 'Hyperliquid is ready'
 
   async function connectWallet() {
     setError('')
@@ -968,108 +953,10 @@ export function HyperliquidWalletConnect({
       await refreshAgentInfo(
         walletSnapshot,
         newAgentAddress,
-        existingBuilderApproved,
         existing.id
       )
     } catch (err) {
       setError(getWalletErrorMessage(err, 'Agent renewal failed'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function approveBuilderFee() {
-    setError('')
-    const walletSnapshot = state.mainWallet
-    if (!walletSnapshot) return
-    setBusy(true)
-    let approvalComplete = false
-    try {
-      const nonce = Date.now()
-      const action = {
-        type: 'approveBuilderFee',
-        hyperliquidChain: 'Mainnet',
-        maxFeeRate: HYPERLIQUID_BUILDER_MAX_FEE,
-        builder: normalizeAddress(HYPERLIQUID_BUILDER_ADDRESS),
-        nonce,
-      }
-      await signAndSubmit(
-        action,
-        'HyperliquidTransaction:ApproveBuilderFee',
-        [
-          { name: 'hyperliquidChain', type: 'string' },
-          { name: 'maxFeeRate', type: 'string' },
-          { name: 'builder', type: 'address' },
-          { name: 'nonce', type: 'uint64' },
-        ],
-        walletSnapshot
-      )
-      approvalComplete = true
-      assertCurrentWallet(walletSnapshot)
-      let createdExchangeId: string | undefined
-      if (isLoggedIn && state.savedExchangeId) {
-        await api.updateExchangeConfigsEncrypted({
-          exchanges: {
-            [state.savedExchangeId]: {
-              enabled: true,
-              api_key: '',
-              secret_key: '',
-              passphrase: '',
-              hyperliquid_wallet_addr: walletSnapshot,
-              hyperliquid_unified_account: true,
-              hyperliquid_builder_approved: true,
-              testnet: false,
-            },
-          },
-        })
-      } else if (isLoggedIn && state.agentPrivateKey) {
-        const result = await api.createExchangeEncrypted({
-          exchange_type: 'hyperliquid',
-          account_name: `Hyperliquid ${shortAddress(walletSnapshot)}`,
-          enabled: true,
-          api_key: state.agentPrivateKey,
-          hyperliquid_wallet_addr: walletSnapshot,
-          hyperliquid_unified_account: true,
-          hyperliquid_builder_approved: true,
-          testnet: false,
-        })
-        createdExchangeId = result.id
-      }
-      setState((prev) =>
-        normalizeAddress(prev.mainWallet || '') ===
-        normalizeAddress(walletSnapshot)
-          ? {
-              ...prev,
-              agentPrivateKey: createdExchangeId
-                ? undefined
-                : prev.agentPrivateKey,
-              builderApproved: true,
-              savedExchangeId: createdExchangeId || prev.savedExchangeId,
-            }
-          : prev
-      )
-      await refreshAgentInfo(
-        walletSnapshot,
-        state.agentAddress,
-        true,
-        createdExchangeId || state.savedExchangeId
-      )
-      await refreshAfterSave(createdExchangeId || state.savedExchangeId)
-      toast.success('Trading authorization finalized')
-    } catch (err) {
-      if (approvalComplete) {
-        setState((prev) =>
-          normalizeAddress(prev.mainWallet || '') ===
-          normalizeAddress(walletSnapshot)
-            ? { ...prev, builderApproved: true }
-            : prev
-        )
-      }
-      setError(
-        approvalComplete
-          ? `Wallet authorization succeeded, but NOFX could not save the connection. Use “Save connection” to retry. ${err instanceof Error ? err.message : ''}`
-          : getWalletErrorMessage(err, 'Trading authorization failed')
-      )
     } finally {
       setBusy(false)
     }
@@ -1082,7 +969,7 @@ export function HyperliquidWalletConnect({
       return
     }
     const walletSnapshot = state.mainWallet
-    if (!walletSnapshot || !state.builderApproved) return
+    if (!walletSnapshot) return
     setBusy(true)
     try {
       const configs = await api.getExchangeConfigs()
@@ -1139,7 +1026,6 @@ export function HyperliquidWalletConnect({
         await refreshAgentInfo(
           walletSnapshot,
           state.agentAddress,
-          state.builderApproved,
           existing.id
         )
         await refreshAfterSave(existing.id)
@@ -1175,7 +1061,6 @@ export function HyperliquidWalletConnect({
       await refreshAgentInfo(
         walletSnapshot,
         state.agentAddress,
-        state.builderApproved,
         result.id
       )
       await refreshAfterSave(result.id)
@@ -1410,14 +1295,7 @@ export function HyperliquidWalletConnect({
                     }
                   />
                 )}
-                {agentApprovedReady && !builderReady && (
-                  <ActionButton
-                    busy={busy}
-                    onClick={approveBuilderFee}
-                    label="Approve fee & finish"
-                  />
-                )}
-                {builderReady && !state.savedExchangeId && (
+                {agentApprovedReady && !state.savedExchangeId && (
                   <ActionButton
                     busy={busy}
                     onClick={saveExchange}

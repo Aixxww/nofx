@@ -99,7 +99,7 @@ func TestExecutionSubmitCloseAndProtection(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&b) != nil {
 						t.Fatal("invalid body")
 					}
-					if b["sz"] != "1.23" || b["tag"] != okxTag || b["tdMode"] != "isolated" {
+					if b["sz"] != "1.23" || b["tag"] != nil || b["tdMode"] != "isolated" {
 						t.Fatalf("wrong contracts/routing: %+v", b)
 					}
 					if mode == "net_mode" && b["reduceOnly"] != true {
