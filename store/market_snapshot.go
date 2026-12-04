@@ -1,0 +1,170 @@
+package store
+
+import (
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// MarketDataStore persists locally-fetched Binance public market snapshots
+// and the AI500 pool computed from them (P6). The upstream NofxOS data API
+// is gone; these tables are the local replacement's source of truth, in the
+// same database as every other store table.
+type MarketDataStore struct {
+	db *gorm.DB
+}
+
+// MarketSnapshot is one symbol's row in one snapshot batch. A batch is the
+// set of rows sharing one CapturedAt timestamp, taken from Binance USD-M
+// futures public endpoints (ticker/24hr + premiumIndex for every USDT
+// perpetual, open interest for the top candidates only).
+type MarketSnapshot struct {
+	ID              int64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	CapturedAt      time.Time `gorm:"not null;index:idx_market_snapshot_time,sort:desc;index:idx_market_snapshot_symbol_time" json:"captured_at"`
+	Symbol          string    `gorm:"not null;index:idx_market_snapshot_symbol_time" json:"symbol"` // e.g. BTCUSDT
+	LastPrice       float64   `gorm:"not null;default:0" json:"last_price"`
+	PriceChangePct  float64   `gorm:"not null;default:0" json:"price_change_pct"` // 24h change, already x100 (5.0 = 5%)
+	QuoteVolume     float64   `gorm:"not null;default:0" json:"quote_volume"`     // 24h quote-asset (USDT) volume
+	Volume          float64   `gorm:"not null;default:0" json:"volume"`           // 24h base-asset volume
+	HighPrice       float64   `gorm:"not null;default:0" json:"high_price"`       // 24h high
+	LowPrice        float64   `gorm:"not null;default:0" json:"low_price"`        // 24h low
+	MarkPrice       float64   `gorm:"not null;default:0" json:"mark_price"`
+	FundingRate     float64   `gorm:"not null;default:0" json:"funding_rate"`              // last funding rate (decimal)
+	OpenInterest    *float64  `gorm:"column:open_interest" json:"open_interest,omitempty"` // base units; nil when not sampled
+	OpenInterestVal *float64  `gorm:"column:open_interest_value" json:"open_interest_value,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+func (MarketSnapshot) TableName() string { return "market_snapshots" }
+
+// AI500PoolEntry is one symbol's row in one computed AI500 pool. A pool
+// computation is the set of rows sharing one ComputedAt timestamp. Start*
+// and Max* fields track the symbol's continuous tenure on the board,
+// mirroring the shape the deleted upstream AI500 feed provided.
+type AI500PoolEntry struct {
+	ID          int64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	ComputedAt  time.Time `gorm:"not null;index:idx_ai500_pool_time,sort:desc" json:"computed_at"`
+	Symbol      string    `gorm:"not null;index" json:"symbol"`    // e.g. BTCUSDT
+	Rank        int       `gorm:"not null;default:0" json:"rank"`  // 1-based, by score descending
+	Score       float64   `gorm:"not null;default:0" json:"score"` // local composite score, 0-100
+	LastScore   float64   `gorm:"not null;default:0" json:"last_score"`
+	MaxScore    float64   `gorm:"not null;default:0" json:"max_score"`
+	StartTime   int64     `gorm:"not null;default:0" json:"start_time"` // Unix seconds: when the symbol (re)joined the board
+	StartPrice  float64   `gorm:"not null;default:0" json:"start_price"`
+	LastPrice   float64   `gorm:"not null;default:0" json:"last_price"`
+	MaxPrice    float64   `gorm:"not null;default:0" json:"max_price"`
+	IncreasePct float64   `gorm:"not null;default:0" json:"increase_pct"` // price change since StartTime, already x100
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+func (AI500PoolEntry) TableName() string { return "ai500_pool_entries" }
+
+// NewMarketDataStore creates a new MarketDataStore
+func NewMarketDataStore(db *gorm.DB) *MarketDataStore {
+	return &MarketDataStore{db: db}
+}
+
+// initTables initializes market snapshot tables
+func (s *MarketDataStore) initTables() error {
+	// For PostgreSQL with existing tables, skip AutoMigrate
+	if s.db.Dialector.Name() == "postgres" {
+		var tableExists int64
+		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'market_snapshots'`).Scan(&tableExists)
+		if tableExists > 0 {
+			return nil
+		}
+	}
+	return s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{})
+}
+
+// SaveSnapshots persists one snapshot batch (all rows share CapturedAt).
+func (s *MarketDataStore) SaveSnapshots(rows []MarketSnapshot) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if err := s.db.CreateInBatches(rows, 200).Error; err != nil {
+		return fmt.Errorf("failed to save market snapshots: %w", err)
+	}
+	return nil
+}
+
+// LatestSnapshots returns every row of the most recent snapshot batch.
+func (s *MarketDataStore) LatestSnapshots() ([]MarketSnapshot, error) {
+	var probe MarketSnapshot
+	err := s.db.Order("captured_at DESC").Limit(1).First(&probe).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find latest snapshot batch: %w", err)
+	}
+	return s.snapshotsAt(probe.CapturedAt)
+}
+
+// SnapshotsNear returns the batch with the greatest CapturedAt at or before
+// t; if no batch exists at or before t, it returns the earliest batch.
+// Returns nil when no snapshots exist at all.
+func (s *MarketDataStore) SnapshotsNear(t time.Time) ([]MarketSnapshot, error) {
+	var probe MarketSnapshot
+	err := s.db.Where("captured_at <= ?", t).Order("captured_at DESC").Limit(1).First(&probe).Error
+	if err == gorm.ErrRecordNotFound {
+		err = s.db.Order("captured_at ASC").Limit(1).First(&probe).Error
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find snapshot batch near %v: %w", t, err)
+	}
+	return s.snapshotsAt(probe.CapturedAt)
+}
+
+func (s *MarketDataStore) snapshotsAt(at time.Time) ([]MarketSnapshot, error) {
+	var rows []MarketSnapshot
+	if err := s.db.Where("captured_at = ?", at).Order("symbol ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("failed to load snapshot batch at %v: %w", at, err)
+	}
+	return rows, nil
+}
+
+// SavePool persists one computed AI500 pool (all rows share ComputedAt).
+func (s *MarketDataStore) SavePool(entries []AI500PoolEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	if err := s.db.CreateInBatches(entries, 200).Error; err != nil {
+		return fmt.Errorf("failed to save AI500 pool: %w", err)
+	}
+	return nil
+}
+
+// LatestPool returns every row of the most recent pool computation, ranked.
+func (s *MarketDataStore) LatestPool() ([]AI500PoolEntry, error) {
+	var probe AI500PoolEntry
+	err := s.db.Order("computed_at DESC").Limit(1).First(&probe).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find latest AI500 pool: %w", err)
+	}
+	var rows []AI500PoolEntry
+	if err := s.db.Where("computed_at = ?", probe.ComputedAt).Order("rank ASC").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("failed to load AI500 pool at %v: %w", probe.ComputedAt, err)
+	}
+	return rows, nil
+}
+
+// PruneMarketData deletes snapshot batches and pool computations older than
+// the cutoff so the local data store stays bounded (7-day retention by
+// default, enforced by the refresh service).
+func (s *MarketDataStore) PruneMarketData(before time.Time) error {
+	if err := s.db.Where("captured_at < ?", before).Delete(&MarketSnapshot{}).Error; err != nil {
+		return fmt.Errorf("failed to prune market snapshots: %w", err)
+	}
+	if err := s.db.Where("computed_at < ?", before).Delete(&AI500PoolEntry{}).Error; err != nil {
+		return fmt.Errorf("failed to prune AI500 pool history: %w", err)
+	}
+	return nil
+}

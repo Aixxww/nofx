@@ -28,6 +28,7 @@ type Store struct {
 	equity   *EquityStore
 	order    *OrderStore
 	grid     *GridStore
+	market   *MarketDataStore
 
 	mu sync.RWMutex
 }
@@ -156,6 +157,9 @@ func (s *Store) initTables() error {
 	if err := s.Grid().InitTables(); err != nil {
 		return fmt.Errorf("failed to initialize grid tables: %w", err)
 	}
+	if err := s.MarketData().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize market snapshot tables: %w", err)
+	}
 	return nil
 }
 
@@ -277,6 +281,16 @@ func (s *Store) Grid() *GridStore {
 		s.grid = NewGridStore(s.gdb)
 	}
 	return s.grid
+}
+
+// MarketData gets market snapshot storage (local AI500 data source, P6)
+func (s *Store) MarketData() *MarketDataStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.market == nil {
+		s.market = NewMarketDataStore(s.gdb)
+	}
+	return s.market
 }
 
 // Close closes database connection

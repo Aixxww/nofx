@@ -9,7 +9,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/provider/hyperliquid"
-	"nofx/provider/nofxos"
+	"nofx/provider/localdata"
 	"nofx/security"
 	"nofx/store"
 	"sort"
@@ -103,9 +103,9 @@ type Context struct {
 	MultiTFMarket      map[string]map[string]*market.Data `json:"-"`
 	OITopDataMap       map[string]*OITopData              `json:"-"`
 	QuantDataMap       map[string]*QuantData              `json:"-"`
-	OIRankingData      *nofxos.OIRankingData              `json:"-"` // Market-wide OI ranking data
-	NetFlowRankingData *nofxos.NetFlowRankingData         `json:"-"` // Market-wide fund flow ranking data
-	PriceRankingData   *nofxos.PriceRankingData           `json:"-"` // Market-wide price gainers/losers
+	OIRankingData      *localdata.OIRankingData           `json:"-"` // Market-wide OI ranking data
+	NetFlowRankingData *localdata.NetFlowRankingData      `json:"-"` // Market-wide fund flow ranking data
+	PriceRankingData   *localdata.PriceRankingData        `json:"-"` // Market-wide price gainers/losers
 	BTCETHLeverage     int                                `json:"-"`
 	AltcoinLeverage    int                                `json:"-"`
 	Timeframes         []string                           `json:"-"`
@@ -182,16 +182,18 @@ type OIDeltaData struct {
 
 // StrategyEngine strategy execution engine
 type StrategyEngine struct {
-	config       *store.StrategyConfig
-	nofxosClient *nofxos.Client
+	config *store.StrategyConfig
+	board  *localdata.Provider
 }
 
-// NewStrategyEngine creates a strategy execution engine. Market data comes
-// from the configured data clients; there is no paid gateway routing.
+// NewStrategyEngine creates a strategy execution engine. Market-wide data
+// (AI500 board, OI/price rankings, per-coin quant data) comes from the
+// local snapshot provider (Binance public data, see provider/localdata);
+// there is no upstream data API and no paid gateway routing.
 func NewStrategyEngine(config *store.StrategyConfig) *StrategyEngine {
 	return &StrategyEngine{
-		config:       config,
-		nofxosClient: nofxos.ResolveClient(""),
+		config: config,
+		board:  localdata.Default(),
 	}
 }
 
@@ -477,7 +479,7 @@ func (e *StrategyEngine) getAI500Coins(limit int) ([]CandidateCoin, error) {
 		limit = 30
 	}
 
-	symbols, err := e.nofxosClient.GetTopRatedCoins(limit)
+	symbols, err := e.board.GetTopRatedCoins(limit)
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +499,7 @@ func (e *StrategyEngine) getOITopCoins(limit int) ([]CandidateCoin, error) {
 		limit = 10
 	}
 
-	positions, err := e.nofxosClient.GetOITopPositions()
+	positions, err := e.board.GetOITopPositions()
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +523,7 @@ func (e *StrategyEngine) getOILowCoins(limit int) ([]CandidateCoin, error) {
 		limit = 10
 	}
 
-	positions, err := e.nofxosClient.GetOILowPositions()
+	positions, err := e.board.GetOILowPositions()
 	if err != nil {
 		return nil, err
 	}
@@ -762,36 +764,38 @@ func (e *StrategyEngine) FetchQuantData(symbol string) (*QuantData, error) {
 		return nil, nil
 	}
 	if e.usesHyperliquidNativeUniverse() || market.IsXyzDexAsset(symbol) {
-		logger.Infof("⏭️  Skipping NofxOS quant data for Hyperliquid symbol %s; using native Hyperliquid klines/mark data only", symbol)
+		logger.Infof("⏭️  Skipping local quant data for Hyperliquid symbol %s; using native Hyperliquid klines/mark data only", symbol)
 		return nil, nil
 	}
 
-	// Use nofxos client with unified API key
+	// Local snapshot provider (Binance public data). Netflow is requested
+	// for shape compatibility but is never populated locally: Binance does
+	// not publish institution/personal flow (see provider/localdata).
 	include := "oi,price"
 	if e.config.Indicators.EnableQuantNetflow {
 		include = "netflow,oi,price"
 	}
 
-	nofxosData, err := e.nofxosClient.GetCoinData(symbol, include)
+	boardData, err := e.board.GetCoinData(symbol, include)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch quant data: %w", err)
 	}
 
-	if nofxosData == nil {
+	if boardData == nil {
 		return nil, nil
 	}
 
-	// Convert nofxos.QuantData to kernel.QuantData
+	// Convert localdata.QuantData to kernel.QuantData
 	quantData := &QuantData{
-		Symbol:      nofxosData.Symbol,
-		Price:       nofxosData.Price,
-		PriceChange: nofxosData.PriceChange,
+		Symbol:      boardData.Symbol,
+		Price:       boardData.Price,
+		PriceChange: boardData.PriceChange,
 	}
 
 	// Convert OI data
-	if nofxosData.OI != nil {
+	if boardData.OI != nil {
 		quantData.OI = make(map[string]*OIData)
-		for exchange, oiData := range nofxosData.OI {
+		for exchange, oiData := range boardData.OI {
 			if oiData != nil {
 				kData := &OIData{
 					CurrentOI: oiData.CurrentOI,
@@ -813,19 +817,19 @@ func (e *StrategyEngine) FetchQuantData(symbol string) (*QuantData, error) {
 		}
 	}
 
-	// Convert Netflow data
-	if nofxosData.Netflow != nil {
+	// Convert Netflow data (always nil from the local provider)
+	if boardData.Netflow != nil {
 		quantData.Netflow = &NetflowData{}
-		if nofxosData.Netflow.Institution != nil {
+		if boardData.Netflow.Institution != nil {
 			quantData.Netflow.Institution = &FlowTypeData{
-				Future: nofxosData.Netflow.Institution.Future,
-				Spot:   nofxosData.Netflow.Institution.Spot,
+				Future: boardData.Netflow.Institution.Future,
+				Spot:   boardData.Netflow.Institution.Spot,
 			}
 		}
-		if nofxosData.Netflow.Personal != nil {
+		if boardData.Netflow.Personal != nil {
 			quantData.Netflow.Personal = &FlowTypeData{
-				Future: nofxosData.Netflow.Personal.Future,
-				Spot:   nofxosData.Netflow.Personal.Spot,
+				Future: boardData.Netflow.Personal.Future,
+				Spot:   boardData.Netflow.Personal.Spot,
 			}
 		}
 	}
@@ -856,13 +860,13 @@ func (e *StrategyEngine) FetchQuantDataBatch(symbols []string) map[string]*Quant
 }
 
 // FetchOIRankingData fetches market-wide OI ranking data
-func (e *StrategyEngine) FetchOIRankingData() *nofxos.OIRankingData {
+func (e *StrategyEngine) FetchOIRankingData() *localdata.OIRankingData {
 	indicators := e.config.Indicators
 	if !indicators.EnableOIRanking {
 		return nil
 	}
 	if e.usesHyperliquidNativeUniverse() {
-		logger.Infof("⏭️  Skipping NofxOS OI ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
+		logger.Infof("⏭️  Skipping local OI ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
 		return nil
 	}
 
@@ -878,7 +882,7 @@ func (e *StrategyEngine) FetchOIRankingData() *nofxos.OIRankingData {
 
 	logger.Infof("📊 Fetching OI ranking data (duration: %s, limit: %d)", duration, limit)
 
-	data, err := e.nofxosClient.GetOIRanking(duration, limit)
+	data, err := e.board.GetOIRanking(duration, limit)
 	if err != nil {
 		logger.Warnf("⚠️  Failed to fetch OI ranking data: %v", err)
 		return nil
@@ -890,14 +894,18 @@ func (e *StrategyEngine) FetchOIRankingData() *nofxos.OIRankingData {
 	return data
 }
 
-// FetchNetFlowRankingData fetches market-wide NetFlow ranking data
-func (e *StrategyEngine) FetchNetFlowRankingData() *nofxos.NetFlowRankingData {
+// FetchNetFlowRankingData fetches market-wide NetFlow ranking data. The
+// local provider has no NetFlow source (Binance publishes no
+// institution/personal flow split), so this currently always returns nil
+// and the prompt section is skipped — the same degradation as when the
+// upstream transport was removed in P2.
+func (e *StrategyEngine) FetchNetFlowRankingData() *localdata.NetFlowRankingData {
 	indicators := e.config.Indicators
 	if !indicators.EnableNetFlowRanking {
 		return nil
 	}
 	if e.usesHyperliquidNativeUniverse() {
-		logger.Infof("⏭️  Skipping NofxOS netflow ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
+		logger.Infof("⏭️  Skipping local netflow ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
 		return nil
 	}
 
@@ -913,7 +921,7 @@ func (e *StrategyEngine) FetchNetFlowRankingData() *nofxos.NetFlowRankingData {
 
 	logger.Infof("💰 Fetching NetFlow ranking data (duration: %s, limit: %d)", duration, limit)
 
-	data, err := e.nofxosClient.GetNetFlowRanking(duration, limit)
+	data, err := e.board.GetNetFlowRanking(duration, limit)
 	if err != nil {
 		logger.Warnf("⚠️  Failed to fetch NetFlow ranking data: %v", err)
 		return nil
@@ -927,13 +935,13 @@ func (e *StrategyEngine) FetchNetFlowRankingData() *nofxos.NetFlowRankingData {
 }
 
 // FetchPriceRankingData fetches market-wide price ranking data (gainers/losers)
-func (e *StrategyEngine) FetchPriceRankingData() *nofxos.PriceRankingData {
+func (e *StrategyEngine) FetchPriceRankingData() *localdata.PriceRankingData {
 	indicators := e.config.Indicators
 	if !indicators.EnablePriceRanking {
 		return nil
 	}
 	if e.usesHyperliquidNativeUniverse() {
-		logger.Infof("⏭️  Skipping NofxOS price ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
+		logger.Infof("⏭️  Skipping local price ranking for Hyperliquid strategy; native Hyperliquid universe is the source of truth")
 		return nil
 	}
 
@@ -949,7 +957,7 @@ func (e *StrategyEngine) FetchPriceRankingData() *nofxos.PriceRankingData {
 
 	logger.Infof("📈 Fetching Price ranking data (durations: %s, limit: %d)", durations, limit)
 
-	data, err := e.nofxosClient.GetPriceRanking(durations, limit)
+	data, err := e.board.GetPriceRanking(durations, limit)
 	if err != nil {
 		logger.Warnf("⚠️  Failed to fetch Price ranking data: %v", err)
 		return nil

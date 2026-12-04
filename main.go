@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"nofx/api"
 	"nofx/auth"
 	"nofx/config"
@@ -8,6 +9,7 @@ import (
 	"nofx/logger"
 	"nofx/manager"
 	_ "nofx/mcp/provider"
+	"nofx/provider/localdata"
 	"nofx/store"
 	"os"
 	"os/signal"
@@ -85,6 +87,15 @@ func main() {
 	}
 	defer st.Close()
 
+	// Local market data (P6): the AI500 board and market-wide rankings are
+	// computed in-process from Binance public snapshots persisted in the
+	// main database — no upstream data API, no API key. The refresh service
+	// runs until the shutdown signal cancels its context.
+	localdata.Init(st.MarketData())
+	marketCtx, stopMarketData := context.WithCancel(context.Background())
+	go localdata.NewService(st.MarketData(), localdata.DefaultServiceConfig).Run(marketCtx)
+	logger.Info("📊 Local market data service started (Binance public snapshots, 5m cadence)")
+
 	// Set JWT secret
 	auth.SetJWTSecret(cfg.JWTSecret)
 	logger.Info("🔑 JWT secret configured")
@@ -148,6 +159,9 @@ func main() {
 	<-quit
 	logger.Info("📴 Shutdown signal received, closing system...")
 
+	stopMarketData()
+	logger.Info("✅ Local market data service stopped")
+
 	if err := server.Shutdown(); err != nil {
 		logger.Warnf("⚠️ HTTP server shutdown error: %v", err)
 	}
@@ -159,4 +173,3 @@ func main() {
 	traderManager.StopAll()
 	logger.Info("✅ System shut down safely")
 }
-

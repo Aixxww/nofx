@@ -3,7 +3,7 @@ package kernel
 import (
 	"fmt"
 	"nofx/market"
-	"nofx/provider/nofxos"
+	"nofx/provider/localdata"
 	"sort"
 	"strings"
 	"time"
@@ -91,11 +91,11 @@ func formatContextData(ctx *Context, lang Language) string {
 
 	// 7. OI ranking data (if available)
 	if ctx.OIRankingData != nil {
-		nofxosLang := nofxos.LangEnglish
+		boardLang := localdata.LangEnglish
 		if lang == LangChinese {
-			nofxosLang = nofxos.LangChinese
+			boardLang = localdata.LangChinese
 		}
-		sb.WriteString(nofxos.FormatOIRankingForAI(ctx.OIRankingData, nofxosLang))
+		sb.WriteString(localdata.FormatOIRankingForAI(ctx.OIRankingData, boardLang))
 	}
 
 	return sb.String()
