@@ -37,7 +37,8 @@ func (t *OKXTrader) GetPositions() ([]map[string]interface{}, error) {
 		Upl     string `json:"upl"`
 		Lever   string `json:"lever"`
 		LiqPx   string `json:"liqPx"`
-		Margin  string `json:"margin"`
+		Margin  string `json:"margin"` // Isolated margin balance (isolated mode only)
+		Im      string `json:"im"`     // Initial margin requirement for the position
 		MgnMode string `json:"mgnMode"` // Margin mode: "cross" or "isolated"
 		CTime   string `json:"cTime"`   // Position created time (ms)
 		UTime   string `json:"uTime"`   // Position last update time (ms)
@@ -61,6 +62,17 @@ func (t *OKXTrader) GetPositions() ([]map[string]interface{}, error) {
 		upl, _ := strconv.ParseFloat(pos.Upl, 64)
 		leverage, _ := strconv.ParseFloat(pos.Lever, 64)
 		liqPrice, _ := strconv.ParseFloat(pos.LiqPx, 64)
+
+		// Occupied margin: OKX reports the isolated margin balance in
+		// "margin" (isolated mode only) and the position's initial-margin
+		// requirement in "im" (both modes). Prefer the isolated balance,
+		// fall back to im.
+		initialMargin, _ := strconv.ParseFloat(pos.Im, 64)
+		if pos.MgnMode == "isolated" {
+			if isoMargin, err := strconv.ParseFloat(pos.Margin, 64); err == nil && isoMargin > 0 {
+				initialMargin = isoMargin
+			}
+		}
 
 		// Convert symbol format
 		symbol := t.convertSymbolBack(pos.InstId)
@@ -103,6 +115,7 @@ func (t *OKXTrader) GetPositions() ([]map[string]interface{}, error) {
 			"unRealizedProfit": upl,
 			"leverage":         leverage,
 			"liquidationPrice": liqPrice,
+			"initialMargin":    initialMargin,
 			"side":             side,
 			"mgnMode":          mgnMode, // Margin mode: "cross" or "isolated"
 			"createdTime":      cTime,   // Position open time (ms)

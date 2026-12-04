@@ -61,11 +61,16 @@ func (t *HyperliquidTrader) GetPositions() ([]map[string]interface{}, error) {
 			markPrice = positionValue / absFloat(posAmt)
 		}
 
+		// Exchange-reported margin occupied by this position
+		// (clearinghouseState assetPositions[].position.marginUsed).
+		marginUsed, _ := strconv.ParseFloat(position.MarginUsed, 64)
+
 		posMap["entryPrice"] = entryPrice
 		posMap["markPrice"] = markPrice
 		posMap["unRealizedProfit"] = unrealizedPnl
 		posMap["leverage"] = float64(position.Leverage.Value)
 		posMap["liquidationPrice"] = liquidationPx
+		posMap["initialMargin"] = marginUsed
 
 		result = append(result, posMap)
 	}
@@ -128,11 +133,21 @@ func (t *HyperliquidTrader) GetPositions() ([]map[string]interface{}, error) {
 				leverage = 1.0
 			}
 
+			// Occupied margin: the xyz clearinghouse state reports
+			// marginUsed per position; when absent, derive it from the
+			// position's own leverage (exact on Hyperliquid, where
+			// leverage is a per-position setting).
+			marginUsed, _ := strconv.ParseFloat(pos.Position.MarginUsed, 64)
+			if marginUsed <= 0 {
+				marginUsed = absFloat(positionValue) / leverage
+			}
+
 			posMap["entryPrice"] = entryPrice
 			posMap["markPrice"] = markPrice
 			posMap["unRealizedProfit"] = unrealizedPnl
 			posMap["leverage"] = leverage
 			posMap["liquidationPrice"] = liquidationPx
+			posMap["initialMargin"] = marginUsed
 			posMap["isXyzDex"] = true // Mark as xyz dex position
 
 			result = append(result, posMap)

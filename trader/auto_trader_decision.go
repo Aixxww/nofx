@@ -180,7 +180,7 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 		if lev, ok := pos["leverage"].(float64); ok {
 			leverage = int(lev)
 		}
-		marginUsed := (quantity * markPrice) / float64(leverage)
+		marginUsed := positionMarginUsed(pos, quantity, markPrice, leverage)
 		totalMarginUsed += marginUsed
 	}
 
@@ -225,6 +225,23 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 	}, nil
 }
 
+// positionMarginUsed returns the margin occupied by one raw exchange
+// position map, in quote (USDT) terms. Every exchange adapter now reports
+// the exchange's own figure under "initialMargin" (Binance
+// positionInitialMargin, OKX im / isolated margin balance, Hyperliquid
+// marginUsed); that value wins when present and positive. Otherwise the
+// historical estimate positionValue/leverage is used — exact only when
+// the position's leverage is a true per-position setting.
+func positionMarginUsed(pos map[string]interface{}, quantity, markPrice float64, leverage int) float64 {
+	if m, ok := pos["initialMargin"].(float64); ok && m > 0 {
+		return m
+	}
+	if leverage <= 0 {
+		leverage = 10
+	}
+	return (quantity * markPrice) / float64(leverage)
+}
+
 // GetPositions gets position list (for API)
 func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 	positions, err := at.trader.GetPositions()
@@ -250,8 +267,9 @@ func (at *AutoTrader) GetPositions() ([]map[string]interface{}, error) {
 			leverage = int(lev)
 		}
 
-		// Calculate margin used
-		marginUsed := (quantity * markPrice) / float64(leverage)
+		// Margin used: exchange-reported initial margin when the adapter
+		// provides it, derived from position value / leverage otherwise.
+		marginUsed := positionMarginUsed(pos, quantity, markPrice, leverage)
 
 		// Calculate P&L percentage (based on margin)
 		pnlPct := calculatePnLPercentage(unrealizedPnl, marginUsed)

@@ -52,6 +52,18 @@ func (t *FuturesTrader) GetPositions() ([]map[string]interface{}, error) {
 		posMap["unRealizedProfit"], _ = strconv.ParseFloat(pos.UnRealizedProfit, 64)
 		posMap["leverage"], _ = strconv.ParseFloat(pos.Leverage, 64)
 		posMap["liquidationPrice"], _ = strconv.ParseFloat(pos.LiquidationPrice, 64)
+		// Exchange-reported occupied margin: only isolated positions
+		// expose one in the V2 positionRisk payload as parsed by the
+		// pinned SDK — isolatedMargin is the isolated wallet balance
+		// (allocated margin + its unrealized PnL). The SDK's V2 struct
+		// drops positionInitialMargin, and switching to the V3 endpoint
+		// would lose the leverage field this map also serves, so cross
+		// positions leave initialMargin unset and the shared margin
+		// helper (trader.positionMarginUsed) falls back to the derived
+		// positionValue/leverage estimate for them.
+		if pos.MarginType == "isolated" {
+			posMap["initialMargin"], _ = strconv.ParseFloat(pos.IsolatedMargin, 64)
+		}
 		// Note: Binance SDK doesn't expose updateTime field, will fallback to local tracking
 
 		// Determine direction

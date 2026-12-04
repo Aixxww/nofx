@@ -58,7 +58,7 @@ func (t *OKXTrader) executionMode(ctx context.Context) (string, error) {
 	return rows[0].PosMode, nil
 }
 
-type executionPosition struct{ InstId, Pos, PosSide, MgnMode, AvgPx, MarkPx, Upl, Lever, LiqPx string }
+type executionPosition struct{ InstId, Pos, PosSide, MgnMode, AvgPx, MarkPx, Upl, Lever, LiqPx, Margin, Im string }
 
 func (t *OKXTrader) executionPositions(ctx context.Context, symbol string) ([]executionPosition, error) {
 	var rows []executionPosition

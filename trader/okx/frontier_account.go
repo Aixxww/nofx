@@ -51,6 +51,15 @@ func (t *OKXTrader) frontierPositions() ([]map[string]interface{}, error) {
 			return nil, e
 		}
 		row := map[string]interface{}{"symbol": p.InstId, "side": side, "mgnMode": p.MgnMode}
+		// Occupied margin, same rule as the main positions path: isolated
+		// margin balance when isolated, else the "im" requirement.
+		initialMargin, _ := strconv.ParseFloat(p.Im, 64)
+		if p.MgnMode == "isolated" {
+			if isoMargin, err := strconv.ParseFloat(p.Margin, 64); err == nil && isoMargin > 0 {
+				initialMargin = isoMargin
+			}
+		}
+		row["initialMargin"] = initialMargin
 		for key, value := range map[string]string{"positionAmt": string(qty), "entryPrice": p.AvgPx, "markPrice": p.MarkPx, "unRealizedProfit": p.Upl, "leverage": p.Lever, "liquidationPrice": p.LiqPx} {
 			if value == "" && (key == "liquidationPrice" || key == "leverage") {
 				value = "0"

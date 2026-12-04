@@ -324,6 +324,7 @@ type xyzAssetPosition struct {
 		EntryPx       *string `json:"entryPx"`
 		PositionValue string  `json:"positionValue"`
 		UnrealizedPnl string  `json:"unrealizedPnl"`
+		MarginUsed    string  `json:"marginUsed"`
 		LiquidationPx *string `json:"liquidationPx"`
 		Leverage      struct {
 			Type  string `json:"type"`

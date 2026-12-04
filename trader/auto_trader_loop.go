@@ -487,12 +487,13 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		unrealizedPnl := pos["unRealizedProfit"].(float64)
 		liquidationPrice := pos["liquidationPrice"].(float64)
 
-		// Calculate margin used (estimated)
+		// Margin used: exchange-reported initial margin when available,
+		// derived estimate otherwise (see positionMarginUsed).
 		leverage := 10 // Default value, should actually be fetched from position info
 		if lev, ok := pos["leverage"].(float64); ok {
 			leverage = int(lev)
 		}
-		marginUsed := (quantity * markPrice) / float64(leverage)
+		marginUsed := positionMarginUsed(pos, quantity, markPrice, leverage)
 		totalMarginUsed += marginUsed
 
 		// Calculate P&L percentage (based on margin, considering leverage)
