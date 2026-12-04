@@ -161,3 +161,19 @@ html.dark .nofx-terminal {
   --tm-up: #3fb27f;
   --tm-dn: #e5605a;
 }
+
+/* Small screens: stack the dashboard's multi-column rows full-width
+   (cells keep their fixed panel heights, the page scrolls vertically),
+   and fold the five metric tiles into two columns. */
+@media (max-width: 900px) {
+  .nofx-terminal .tm-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .nofx-terminal .tm-row > div {
+    border-right: none !important;
+    border-bottom: 1px solid var(--tm-hair);
+  }
+  .nofx-terminal .nofx-dashboard-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}

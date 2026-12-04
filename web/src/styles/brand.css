@@ -1112,6 +1112,7 @@ html {
   padding: 28px;
   margin: auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 24px;
   justify-content: space-between;
   align-items: center;
@@ -1123,7 +1124,8 @@ html {
 }
 .nofx-site-footer-links {
   display: flex;
-  gap: 22px;
+  flex-wrap: wrap;
+  gap: 12px 22px;
   align-items: center;
 }
 .nofx-site-footer-links a {
@@ -1538,8 +1540,8 @@ html {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
   border: 1px solid var(--line);
   background: transparent;
@@ -1707,4 +1709,45 @@ html {
 }
 .dark .nofx-auth input {
   background: var(--surface);
+}
+
+/* Small-screen shell adjustments: tighter chrome, full-size tap targets
+   in the collapsed navigation, and roomier page gutters. */
+@media (max-width: 1023px) {
+  .nofx-nav-toggle {
+    padding: 10px;
+  }
+  .nofx-nav-links.is-open .nofx-nav-link {
+    padding: 12px 13px;
+    width: 100%;
+    text-align: left;
+  }
+}
+@media (max-width: 900px) {
+  .nofx-shell .nofx-dashboard {
+    padding: 20px 12px !important;
+  }
+  .nofx-dashboard-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .nofx-dashboard-heading h1 {
+    font-size: 23px;
+  }
+  .nofx-shell .planning-page {
+    padding: 88px 14px 28px;
+  }
+  .nofx-shell .planning-heading h1 {
+    font-size: 23px;
+  }
+}
+@media (max-width: 640px) {
+  .nofx-navigation-inner {
+    padding: 0 14px;
+    gap: 12px;
+  }
+  .nofx-navigation-actions {
+    gap: 8px;
+  }
 }

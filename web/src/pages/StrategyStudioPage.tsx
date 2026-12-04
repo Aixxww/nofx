@@ -743,7 +743,7 @@ export function StrategyStudioPage() {
   return (
     <DeepVoidBackground className="nofx-strategy min-h-[calc(100vh-72px)] bg-nofx-bg">
       <div className="nofx-strategy-heading border-b border-[rgba(25,36,52,0.14)] bg-nofx-bg px-5 py-4">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold text-nofx-text">
               {text(language, 'NOFX Autopilot', 'NOFX Autopilot')}

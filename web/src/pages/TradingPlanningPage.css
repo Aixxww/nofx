@@ -2829,3 +2829,16 @@
   color: #697367;
   margin: 12px 0;
 }
+
+/* Dark theme: the planning workspace cards that hardcode light surfaces.
+   --panel-bg inside .planning-page already flips via brand.css. */
+.dark .planning-chart-pane,
+.dark .frontier-portfolio,
+.dark .frontier-connections > button,
+.dark .frontier-blocker-actions button,
+.dark .frontier-wallet-card svg {
+  background: var(--panel-bg);
+}
+.dark .frontier-order-blocker {
+  background: rgba(217, 154, 38, 0.12);
+}
