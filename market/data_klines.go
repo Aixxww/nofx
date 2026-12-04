@@ -56,18 +56,10 @@ func getKlinesFromCoinAnk(symbol, interval, exchange string, limit int) ([]Kline
 	switch strings.ToLower(exchange) {
 	case "binance":
 		coinankExchange = coinank_enum.Binance
-	case "bybit":
-		coinankExchange = coinank_enum.Bybit
 	case "okx":
 		coinankExchange = coinank_enum.Okex
-	case "bitget":
-		coinankExchange = coinank_enum.Bitget
-	case "gate":
-		coinankExchange = coinank_enum.Gate
 	case "hyperliquid":
 		coinankExchange = coinank_enum.Hyperliquid
-	case "aster":
-		coinankExchange = coinank_enum.Aster
 	default:
 		// Default to Binance for unknown exchanges
 		coinankExchange = coinank_enum.Binance

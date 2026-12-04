@@ -109,14 +109,14 @@ func missingExchangeFields(exchange *store.Exchange) []string {
 
 	var missing []string
 	switch exchange.ExchangeType {
-	case "binance", "bybit", "gate", "indodax":
+	case "binance":
 		if exchange.APIKey == "" {
 			missing = append(missing, "API Key")
 		}
 		if exchange.SecretKey == "" {
 			missing = append(missing, "Secret Key")
 		}
-	case "okx", "bitget", "kucoin":
+	case "okx":
 		if exchange.APIKey == "" {
 			missing = append(missing, "API Key")
 		}
@@ -132,23 +132,6 @@ func missingExchangeFields(exchange *store.Exchange) []string {
 		}
 		if strings.TrimSpace(exchange.HyperliquidWalletAddr) == "" {
 			missing = append(missing, "Wallet Address")
-		}
-	case "aster":
-		if strings.TrimSpace(exchange.AsterUser) == "" {
-			missing = append(missing, "Aster User")
-		}
-		if strings.TrimSpace(exchange.AsterSigner) == "" {
-			missing = append(missing, "Aster Signer")
-		}
-		if exchange.AsterPrivateKey == "" {
-			missing = append(missing, "Aster Private Key")
-		}
-	case "lighter":
-		if strings.TrimSpace(exchange.LighterWalletAddr) == "" {
-			missing = append(missing, "Wallet Address")
-		}
-		if exchange.LighterAPIKeyPrivateKey == "" {
-			missing = append(missing, "API Key Private Key")
 		}
 	}
 
@@ -191,7 +174,7 @@ func validateExchangeForTraderCreation(exchange *store.Exchange) (string, string
 	}
 
 	switch exchange.ExchangeType {
-	case "binance", "bybit", "okx", "bitget", "gate", "kucoin", "hyperliquid", "aster", "lighter", "indodax":
+	case "binance", "okx", "hyperliquid":
 		return "", "", nil
 	default:
 		return formatTraderCreationError(
@@ -223,8 +206,6 @@ func classifyTraderSetupReason(reason string) (string, string) {
 		return "trader.reason.private_key_invalid", "The private key format is incorrect and the system cannot recognize it"
 	case strings.Contains(lower, "failed to initialize hyperliquid trader"):
 		return "trader.reason.hyperliquid_init_failed", "Hyperliquid account initialization failed; please confirm the private key, main wallet address, and Agent Wallet configuration are correct"
-	case strings.Contains(lower, "failed to initialize aster trader"):
-		return "trader.reason.aster_init_failed", "Aster account initialization failed; please confirm the Aster User, Signer, and private key are correct"
 	case strings.Contains(lower, "failed to get meta information"):
 		return "trader.reason.exchange_meta_unavailable", "The system cannot read account meta information from the exchange for now"
 	case strings.Contains(lower, "security check failed") && strings.Contains(lower, "agent wallet balance too high"):

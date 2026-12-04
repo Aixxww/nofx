@@ -19,7 +19,6 @@ import (
 	"nofx/planning/live"
 	"nofx/store"
 	"nofx/trader/binance"
-	"nofx/trader/bitget"
 	"nofx/trader/execution"
 	"nofx/trader/okx"
 )
@@ -88,9 +87,6 @@ func (s *Server) handlePlanningAccountClose(c *gin.Context) {
 		if ex.ExchangeType == "okx" {
 			return okx.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase)), nil
 		}
-		if ex.ExchangeType == "bitget" {
-			return bitget.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase)), nil
-		}
 		return binance.NewAccountTrader(ctx, string(ex.APIKey), string(ex.SecretKey), ex.UserID)
 	})
 	if err != nil {
@@ -133,8 +129,8 @@ func (s *Server) closeFuturesAccount(ctx context.Context, user string, in accoun
 	if err != nil {
 		return out, err
 	}
-	if in.ExchangeID == "" || (ex.ExchangeType != "binance" && ex.ExchangeType != "okx" && ex.ExchangeType != "bitget") || ex.Testnet {
-		return out, errors.New("Select a Binance, OKX or Bitget mainnet USDT futures account")
+	if in.ExchangeID == "" || (ex.ExchangeType != "binance" && ex.ExchangeType != "okx") || ex.Testnet {
+		return out, errors.New("Select a Binance or OKX mainnet USDT futures account")
 	}
 	key := accountKey(ex)
 	unlock := planning.LockAccount(key)

@@ -38,7 +38,7 @@ func (f *historyFixture) Candles(_ context.Context, q market.CandleQuery) ([]mar
 }
 
 func TestPlanningHistoryIgnoresViewportOnEveryVenue(t *testing.T) {
-	for _, venue := range []string{"binance", "hyperliquid", "okx", "bitget"} {
+	for _, venue := range []string{"binance", "hyperliquid", "okx"} {
 		for _, offset := range []int64{-3600, -120 * 86400, 86400} {
 			f := &historyFixture{pageSize: 200}
 			e := Engine{Charts: f}

@@ -9,14 +9,8 @@ import (
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader"
-	"nofx/trader/aster"
 	"nofx/trader/binance"
-	"nofx/trader/bitget"
-	"nofx/trader/bybit"
-	"nofx/trader/gate"
 	hyperliquidtrader "nofx/trader/hyperliquid"
-	"nofx/trader/kucoin"
-	"nofx/trader/lighter"
 	"nofx/trader/okx"
 
 	"github.com/gin-gonic/gin"
@@ -166,54 +160,14 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 			exchangeCfg.Testnet,
 			exchangeCfg.HyperliquidUnifiedAcct,
 		)
-	case "aster":
-		tempTrader, createErr = aster.NewAsterTrader(
-			exchangeCfg.AsterUser,
-			exchangeCfg.AsterSigner,
-			string(exchangeCfg.AsterPrivateKey),
-		)
-	case "bybit":
-		tempTrader = bybit.NewBybitTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-		)
 	case "okx":
 		tempTrader = okx.NewAccountTrader(
 			string(exchangeCfg.APIKey),
 			string(exchangeCfg.SecretKey),
 			string(exchangeCfg.Passphrase),
 		)
-	case "bitget":
-		tempTrader = bitget.NewAccountTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-			string(exchangeCfg.Passphrase),
-		)
-	case "gate":
-		tempTrader = gate.NewGateTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-		)
-	case "kucoin":
-		tempTrader = kucoin.NewKuCoinTrader(
-			string(exchangeCfg.APIKey),
-			string(exchangeCfg.SecretKey),
-			string(exchangeCfg.Passphrase),
-		)
-	case "lighter":
-		if exchangeCfg.LighterWalletAddr != "" && string(exchangeCfg.LighterAPIKeyPrivateKey) != "" {
-			// Lighter only supports mainnet
-			tempTrader, createErr = lighter.NewLighterTraderV2(
-				exchangeCfg.LighterWalletAddr,
-				string(exchangeCfg.LighterAPIKeyPrivateKey),
-				exchangeCfg.LighterAPIKeyIndex,
-				false, // Always use mainnet for Lighter
-			)
-		} else {
-			createErr = fmt.Errorf("Lighter requires wallet address and API Key private key")
-		}
 	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Unsupported exchange type"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Exchange %q is no longer supported (only binance, okx and hyperliquid are supported)", exchangeCfg.ExchangeType)})
 		return
 	}
 
@@ -288,20 +242,8 @@ func (s *Server) syncOrdersFromExchange(exchangeTrader trader.Trader, traderID, 
 		return t.SyncOrdersFromBinance(traderID, exchangeID, exchangeType, s.store)
 	case *hyperliquidtrader.HyperliquidTrader:
 		return t.SyncOrdersFromHyperliquid(traderID, exchangeID, exchangeType, s.store)
-	case *aster.AsterTrader:
-		return t.SyncOrdersFromAster(traderID, exchangeID, exchangeType, s.store)
-	case *bybit.BybitTrader:
-		return t.SyncOrdersFromBybit(traderID, exchangeID, exchangeType, s.store)
 	case *okx.OKXTrader:
 		return t.SyncOrdersFromOKX(traderID, exchangeID, exchangeType, s.store)
-	case *bitget.BitgetTrader:
-		return t.SyncOrdersFromBitget(traderID, exchangeID, exchangeType, s.store)
-	case *gate.GateTrader:
-		return t.SyncOrdersFromGate(traderID, exchangeID, exchangeType, s.store)
-	case *kucoin.KuCoinTrader:
-		return t.SyncOrdersFromKuCoin(traderID, exchangeID, exchangeType, s.store)
-	case *lighter.LighterTraderV2:
-		return t.SyncOrdersFromLighter(traderID, exchangeID, exchangeType, s.store)
 	default:
 		return fmt.Errorf("order sync is not available for exchange type %s", exchangeType)
 	}
@@ -325,11 +267,11 @@ func (s *Server) syncOrdersAfterManualClose(exchangeTrader trader.Trader, trader
 	return fmt.Errorf("manual close sync did not run")
 }
 
-// recordClosePositionOrder Record close position order to database (Lighter version - direct FILLED status)
+// recordClosePositionOrder records a close position order directly as FILLED for exchanges without order sync
 func (s *Server) recordClosePositionOrder(traderID, exchangeID, exchangeType, symbol, side string, quantity, exitPrice float64, result map[string]interface{}) {
 	// Skip for exchanges with OrderSync - let the background sync handle it to avoid duplicates
 	switch exchangeType {
-	case "binance", "lighter", "hyperliquid", "bybit", "okx", "bitget", "aster", "gate":
+	case "binance", "hyperliquid", "okx":
 		logger.Infof("  📝 Close order will be synced by OrderSync, skipping immediate record")
 		return
 	}
@@ -372,10 +314,10 @@ func (s *Server) recordClosePositionOrder(traderID, exchangeID, exchangeType, sy
 		exitPrice = quantity * 100 // Rough estimate if we don't have price
 	}
 
-	// Estimate fee (0.04% for Lighter taker)
+	// Estimate fee (0.04% taker)
 	fee := exitPrice * quantity * 0.0004
 
-	// Create order record - DIRECTLY as FILLED (Lighter market orders fill immediately)
+	// Create order record directly as FILLED
 	orderRecord := &store.TraderOrder{
 		TraderID:        traderID,
 		ExchangeID:      exchangeID,
@@ -440,12 +382,6 @@ func (s *Server) pollAndUpdateOrderStatus(orderRecordID int64, traderID, exchang
 
 	// Wait a bit for order to be filled
 	time.Sleep(500 * time.Millisecond)
-
-	// For Lighter, use GetTrades instead of GetOrderStatus (market orders are filled immediately)
-	if exchangeType == "lighter" {
-		s.pollLighterTradeHistory(orderRecordID, traderID, exchangeID, exchangeType, orderID, symbol, orderAction, tempTrader)
-		return
-	}
 
 	// For other exchanges, poll GetOrderStatus
 	for i := 0; i < 5; i++ {
@@ -517,14 +453,6 @@ func (s *Server) pollAndUpdateOrderStatus(orderRecordID int64, traderID, exchang
 	}
 
 	logger.Infof("  ⚠️ Failed to confirm order fill after polling, order may still be pending")
-}
-
-// pollLighterTradeHistory No longer used - Lighter orders are marked as FILLED immediately
-// Keeping this function stub for compatibility with other exchanges
-func (s *Server) pollLighterTradeHistory(orderRecordID int64, traderID, exchangeID, exchangeType, orderID, symbol, orderAction string, tempTrader trader.Trader) {
-	// For Lighter, orders are now recorded as FILLED immediately in recordClosePositionOrder
-	// This function is no longer called for Lighter exchange
-	logger.Infof("  ℹ️ pollLighterTradeHistory called but not needed (order already marked FILLED)")
 }
 
 // getSideFromAction Get order side (BUY/SELL) from order action

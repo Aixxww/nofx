@@ -61,7 +61,7 @@ func TestMarketRejectsInvalidContextAndUnsupportedExecution(t *testing.T) {
 }
 
 func TestNewVenuesSupportAllEntryStructures(t *testing.T) {
-	for _, venue := range []string{"okx", "bitget"} {
+	for _, venue := range []string{"okx"} {
 		for _, kind := range []string{"market", "limit", "ladder", "twap"} {
 			t.Run(venue+kind, func(t *testing.T) {
 				s, c, i, now := fixture()

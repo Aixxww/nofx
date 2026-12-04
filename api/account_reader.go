@@ -29,7 +29,7 @@ func (s *Server) accountReadConfig(user, traderID string, exchangeIDs ...string)
 		if err != nil || !ex.Enabled {
 			return nil, errors.New("Trading account is unavailable or disabled")
 		}
-		if (ex.ExchangeType == "binance" || ex.ExchangeType == "okx" || ex.ExchangeType == "bitget") && ex.Testnet {
+		if (ex.ExchangeType == "binance" || ex.ExchangeType == "okx") && ex.Testnet {
 			return nil, errors.New("Testnet account inspection is unsupported; mainnet fallback is disabled")
 		}
 		return ex, nil
@@ -46,7 +46,7 @@ func (s *Server) accountReadConfig(user, traderID string, exchangeIDs ...string)
 		if err != nil || !ex.Enabled {
 			return nil, errors.New("Trading account is unavailable or disabled")
 		}
-		if (ex.ExchangeType == "binance" || ex.ExchangeType == "okx" || ex.ExchangeType == "bitget") && ex.Testnet {
+		if (ex.ExchangeType == "binance" || ex.ExchangeType == "okx") && ex.Testnet {
 			return nil, errors.New("Testnet account inspection is unsupported; mainnet fallback is disabled")
 		}
 		return ex, nil

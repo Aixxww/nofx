@@ -109,7 +109,7 @@ func validateDepth(levels []BookLevel, price, quantity Decimal, descending bool)
 }
 
 func (s Snapshot) Validate(now time.Time) error {
-	if s.Venue != "binance" && s.Venue != "okx" && s.Venue != "bitget" && s.Venue != "hyperliquid" {
+	if s.Venue != "binance" && s.Venue != "okx" && s.Venue != "hyperliquid" {
 		return errors.New("unsupported venue")
 	}
 	if s.Symbol == "" || (s.Kind != "spot" && s.Kind != "perpetual") {

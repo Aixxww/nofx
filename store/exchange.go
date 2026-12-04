@@ -116,6 +116,12 @@ func (s *ExchangeStore) cleanupIncompleteExchangeConfigs() error {
 			string(exchange.LighterAPIKeyPrivateKey),
 		)
 		if len(missing) > 0 {
+			if !SupportedExchangeType(exchange.ExchangeType) {
+				// Legacy row for a removed exchange: keep it readable; trader
+				// start and broker resolution surface a clear
+				// "no longer supported" error instead.
+				continue
+			}
 			if err := s.db.Delete(&Exchange{}, "id = ? AND user_id = ?", exchange.ID, exchange.UserID).Error; err != nil {
 				return err
 			}
@@ -218,20 +224,10 @@ func getExchangeNameAndType(exchangeType string) (name string, typ string) {
 	switch exchangeType {
 	case "binance":
 		return "Binance Futures", "cex"
-	case "bybit":
-		return "Bybit Futures", "cex"
 	case "okx":
 		return "OKX Futures", "cex"
-	case "bitget":
-		return "Bitget Futures", "cex"
 	case "hyperliquid":
 		return "Hyperliquid", "dex"
-	case "aster":
-		return "Aster DEX", "dex"
-	case "lighter":
-		return "LIGHTER DEX", "dex"
-	case "indodax":
-		return "Indodax", "cex"
 	default:
 		return exchangeType + " Exchange", "cex"
 	}

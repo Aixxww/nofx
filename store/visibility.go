@@ -2,14 +2,27 @@ package store
 
 import "strings"
 
+// SupportedExchangeType reports whether an exchange type still has a live
+// trading adapter. Only binance, okx and hyperliquid remain; rows stored with
+// any other type are kept for DB compatibility but fail with a clear
+// "exchange_type" missing-field result so callers can surface
+// "exchange no longer supported" instead of crashing.
+func SupportedExchangeType(exchangeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(exchangeType)) {
+	case "binance", "okx", "hyperliquid":
+		return true
+	}
+	return false
+}
+
 func MissingRequiredExchangeCredentialFields(exchangeType, apiKey, secretKey, passphrase, hyperliquidWalletAddr, asterUser, asterSigner, asterPrivateKey, lighterWalletAddr, lighterAPIKeyPrivateKey string) []string {
 	switch strings.ToLower(strings.TrimSpace(exchangeType)) {
-	case "binance", "bybit", "gate", "indodax":
+	case "binance":
 		return missingNamedFields(
 			namedField{"api_key", apiKey},
 			namedField{"secret_key", secretKey},
 		)
-	case "okx", "bitget", "kucoin":
+	case "okx":
 		return missingNamedFields(
 			namedField{"api_key", apiKey},
 			namedField{"secret_key", secretKey},
@@ -19,17 +32,6 @@ func MissingRequiredExchangeCredentialFields(exchangeType, apiKey, secretKey, pa
 		return missingNamedFields(
 			namedField{"api_key", apiKey},
 			namedField{"hyperliquid_wallet_addr", hyperliquidWalletAddr},
-		)
-	case "aster":
-		return missingNamedFields(
-			namedField{"aster_user", asterUser},
-			namedField{"aster_signer", asterSigner},
-			namedField{"aster_private_key", asterPrivateKey},
-		)
-	case "lighter":
-		return missingNamedFields(
-			namedField{"lighter_wallet_addr", lighterWalletAddr},
-			namedField{"lighter_api_key_private_key", lighterAPIKeyPrivateKey},
 		)
 	default:
 		return []string{"exchange_type"}

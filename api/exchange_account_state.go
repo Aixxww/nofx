@@ -12,15 +12,8 @@ import (
 	"nofx/logger"
 	"nofx/store"
 	"nofx/trader"
-	"nofx/trader/aster"
 	"nofx/trader/binance"
-	"nofx/trader/bitget"
-	"nofx/trader/bybit"
-	"nofx/trader/gate"
 	hyperliquidtrader "nofx/trader/hyperliquid"
-	"nofx/trader/indodax"
-	"nofx/trader/kucoin"
-	"nofx/trader/lighter"
 	"nofx/trader/okx"
 
 	"github.com/gin-gonic/gin"
@@ -227,18 +220,8 @@ func buildExchangeProbeTrader(exchangeCfg *store.Exchange, userID string) (trade
 	switch exchangeCfg.ExchangeType {
 	case "binance":
 		return binance.NewAccountTrader(context.Background(), string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID)
-	case "bybit":
-		return bybit.NewBybitTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey)), nil
 	case "okx":
 		return okx.NewAccountTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), string(exchangeCfg.Passphrase)), nil
-	case "bitget":
-		return bitget.NewAccountTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), string(exchangeCfg.Passphrase)), nil
-	case "gate":
-		return gate.NewGateTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey)), nil
-	case "kucoin":
-		return kucoin.NewKuCoinTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), string(exchangeCfg.Passphrase)), nil
-	case "indodax":
-		return indodax.NewIndodaxTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey)), nil
 	case "hyperliquid":
 		return hyperliquidtrader.NewHyperliquidTrader(
 			string(exchangeCfg.APIKey),
@@ -246,21 +229,8 @@ func buildExchangeProbeTrader(exchangeCfg *store.Exchange, userID string) (trade
 			exchangeCfg.Testnet,
 			exchangeCfg.HyperliquidUnifiedAcct,
 		)
-	case "aster":
-		return aster.NewAsterTrader(
-			exchangeCfg.AsterUser,
-			exchangeCfg.AsterSigner,
-			string(exchangeCfg.AsterPrivateKey),
-		)
-	case "lighter":
-		return lighter.NewLighterTraderV2(
-			exchangeCfg.LighterWalletAddr,
-			string(exchangeCfg.LighterAPIKeyPrivateKey),
-			exchangeCfg.LighterAPIKeyIndex,
-			false,
-		)
 	default:
-		return nil, fmt.Errorf("unsupported exchange type: %s", exchangeCfg.ExchangeType)
+		return nil, fmt.Errorf("exchange %q is no longer supported (only binance, okx and hyperliquid are supported)", exchangeCfg.ExchangeType)
 	}
 }
 
@@ -312,7 +282,7 @@ func formatDisplayBalance(value float64, asset string) string {
 
 func accountAssetForExchange(exchangeType string) string {
 	switch exchangeType {
-	case "hyperliquid", "aster", "lighter":
+	case "hyperliquid":
 		return "USDC"
 	default:
 		return "USDT"
@@ -351,7 +321,7 @@ func classifyExchangeProbeError(err error) (status string, code string, message 
 	msg := strings.ToLower(rawMessage)
 
 	switch {
-	case strings.Contains(msg, "unsupported exchange type"):
+	case strings.Contains(msg, "no longer supported"):
 		return exchangeAccountStatusUnavailable, "UNSUPPORTED_EXCHANGE", "Unsupported exchange type"
 	case strings.Contains(msg, "requires ") || strings.Contains(msg, "missing") || strings.Contains(msg, "empty"):
 		return exchangeAccountStatusMissingCredentials, "MISSING_REQUIRED_FIELDS", "Exchange credentials are incomplete"

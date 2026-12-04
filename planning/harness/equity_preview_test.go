@@ -24,7 +24,7 @@ type previewDrafts struct {
 func (s *previewDrafts) Records() map[string]core.Record { return s.previous }
 
 func TestEquityPreviewPlansRepeatedlyOnEveryVenue(t *testing.T) {
-	for venue, symbol := range map[string]string{"hyperliquid": "BTC", "binance": "BTCUSDT", "okx": "BTC-USDT-SWAP", "bitget": "BTCUSDT"} {
+	for venue, symbol := range map[string]string{"hyperliquid": "BTC", "binance": "BTCUSDT", "okx": "BTC-USDT-SWAP"} {
 		t.Run(venue, func(t *testing.T) {
 			limits := core.Constraints{PlanningOnly: true, SizingPolicy: core.SizingAccountMargin, Leverage: 5, AvailableMargin: "0", Equity: "259.47", MaxRisk: "259.47", MaxNotional: "1200", MinRewardRisk: "0", FeeBPS: "10", SlippageBPS: "10"}
 			store := &previewDrafts{previous: map[string]core.Record{}}

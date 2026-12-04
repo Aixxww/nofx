@@ -156,8 +156,8 @@ func TestAccountCloseWaitsForScheduledAndUnknownEntries(t *testing.T) {
 	}
 }
 
-func TestAccountCloseSupportsOKXAndBitgetWithoutAutopilot(t *testing.T) {
-	for _, venue := range []string{"okx", "bitget"} {
+func TestAccountCloseSupportsOKXWithoutAutopilot(t *testing.T) {
+	for _, venue := range []string{"okx"} {
 		t.Run(venue, func(t *testing.T) {
 			s, f, in := closeFixture(t)
 			if e := s.store.GormDB().Model(&store.Exchange{}).Where("id = ?", "second").Update("exchange_type", venue).Error; e != nil {
@@ -189,7 +189,7 @@ func TestAccountCloseSupportsOKXAndBitgetWithoutAutopilot(t *testing.T) {
 }
 
 func TestAccountCloseAcceptsWeightedAverageWithoutRounding(t *testing.T) {
-	for _, venue := range []string{"binance", "okx", "bitget"} {
+	for _, venue := range []string{"binance", "okx"} {
 		t.Run(venue, func(t *testing.T) {
 			s, f, in := closeFixture(t)
 			s.store.GormDB().Model(&store.Exchange{}).Where("id = ?", "second").Update("exchange_type", venue)

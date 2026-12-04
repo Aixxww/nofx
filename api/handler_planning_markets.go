@@ -6,7 +6,7 @@ import (
 
 func (s *Server) handlePlanningMarkets(c *gin.Context) {
 	if !frontierVenue(c.Query("venue")) {
-		c.JSON(400, gin.H{"error": "Choose Binance, Hyperliquid, OKX or Bitget"})
+		c.JSON(400, gin.H{"error": "Choose Binance, Hyperliquid or OKX"})
 		return
 	}
 	p, err := s.planningService()

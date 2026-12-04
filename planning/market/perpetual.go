@@ -22,8 +22,6 @@ func (c *Client) SnapshotKind(ctx context.Context, venue, symbol, kind string) (
 		switch venue {
 		case "binance":
 			return c.binancePerpetual(ctx, symbol)
-		case "bitget":
-			return c.bitgetPerpetual(ctx, symbol)
 		case "okx":
 			return c.okxPerpetual(ctx, symbol)
 		case "hyperliquid":

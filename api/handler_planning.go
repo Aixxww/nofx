@@ -21,7 +21,6 @@ import (
 	"nofx/planning/plugins"
 	"nofx/store"
 	"nofx/trader/binance"
-	"nofx/trader/bitget"
 	"nofx/trader/hyperliquid"
 	"nofx/trader/okx"
 	"os"
@@ -134,14 +133,11 @@ func (s *Server) planningBroker(ctx context.Context, user, id string) (live.Brok
 			return nil, "", err
 		}
 		return cache(live.NOFXBroker{Trader: t}, key)
-	case "okx", "bitget":
+	case "okx":
 		if ex.APIKey == "" || ex.SecretKey == "" || ex.Passphrase == "" {
 			return nil, "", errors.New("Connect the exchange API key, secret and passphrase in NOFX first")
 		}
-		if ex.ExchangeType == "okx" {
-			return cache(live.NOFXBroker{Trader: okx.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase))}, key)
-		}
-		return cache(live.NOFXBroker{Trader: bitget.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase))}, key)
+		return cache(live.NOFXBroker{Trader: okx.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase))}, key)
 	case "hyperliquid":
 		if ex.APIKey == "" || ex.HyperliquidWalletAddr == "" || ex.Testnet {
 			return nil, "", errors.New("Complete Hyperliquid mainnet wallet and Agent authorization first")
@@ -152,7 +148,7 @@ func (s *Server) planningBroker(ctx context.Context, user, id string) (live.Brok
 		}
 		return cache(live.NOFXBroker{Trader: t}, key)
 	default:
-		return nil, "", errors.New("This exchange is not supported by Frontier; no exchange fallback is allowed")
+		return nil, "", fmt.Errorf("exchange %q is no longer supported (only binance, okx and hyperliquid are supported)", ex.ExchangeType)
 	}
 }
 func (s *Server) planningAccount(user, id string) (*store.Exchange, error) {
@@ -164,7 +160,7 @@ func (s *Server) planningAccount(user, id string) (*store.Exchange, error) {
 		return nil, errors.New("This endpoint supports live mainnet accounts only")
 	}
 	if !frontierVenue(ex.ExchangeType) {
-		return nil, errors.New("Frontier supports Binance, Hyperliquid, OKX and Bitget perpetual accounts")
+		return nil, errors.New("Frontier supports Binance, Hyperliquid and OKX perpetual accounts")
 	}
 	return ex, nil
 }
@@ -183,7 +179,7 @@ func (s *Server) planningWorkspace(user, id, venue string) (*store.Exchange, err
 		return ex, nil
 	}
 	if !frontierVenue(venue) {
-		return nil, errors.New("Select Binance, Hyperliquid, OKX or Bitget")
+		return nil, errors.New("Select Binance, Hyperliquid or OKX")
 	}
 	return &store.Exchange{UserID: user, ExchangeType: venue}, nil
 }
@@ -808,5 +804,5 @@ func (s *Server) planningAccountLimits(ctx context.Context, user, exchangeID, sy
 }
 
 func frontierVenue(venue string) bool {
-	return venue == "binance" || venue == "hyperliquid" || venue == "okx" || venue == "bitget"
+	return venue == "binance" || venue == "hyperliquid" || venue == "okx"
 }
