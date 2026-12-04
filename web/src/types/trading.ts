@@ -130,6 +130,31 @@ export interface TraderFullStats {
   max_drawdown_pct: number
 }
 
+// Post-hoc candidate scores from GET /api/signals/scores (P9b). Plan
+// aggregates grade candidates the LLM acted on (first-hit TP/SL, fee-net
+// R); horizon aggregates grade watch-only candidates at 24h. avg_fee_net_r
+// is absent when the group has no finalized plan rows — render as "—",
+// never as 0.
+export interface SignalScoreGroup {
+  key: string
+  plan_n: number
+  plan_wins: number
+  plan_win_rate: number // percentage, 0-100
+  avg_fee_net_r?: number
+  horizon_n: number // finalized 24h horizon rows
+  avg_fwd_pct?: number
+  avg_mfe_pct?: number
+  avg_mae_pct?: number
+}
+
+export interface SignalScoresResponse {
+  trader_id: string
+  days: number
+  tracking: number // rows still being tracked
+  by_source: SignalScoreGroup[]
+  by_symbol: SignalScoreGroup[]
+}
+
 // AI Trading related types
 export interface TraderInfo {
   trader_id: string

@@ -25,6 +25,7 @@ type DecisionRecordDB struct {
 	DecisionJSON        string    `gorm:"column:decision_json;default:''"`
 	RawResponse         string    `gorm:"column:raw_response;default:''"`
 	CandidateCoins      string    `gorm:"column:candidate_coins;default:''"`
+	CandidateSources    string    `gorm:"column:candidate_sources;default:''"` // JSON: symbol -> []source (P9b scorer tagging)
 	ExecutionLog        string    `gorm:"column:execution_log;default:''"`
 	Decisions           string    `gorm:"column:decisions;default:'[]'"`
 	Success             bool      `gorm:"default:false"`
@@ -53,6 +54,7 @@ type DecisionRecord struct {
 	DecisionJSON        string             `json:"decision_json"`
 	RawResponse         string             `json:"raw_response"` // Raw AI response for debugging
 	CandidateCoins      []string           `json:"candidate_coins"`
+	CandidateSources    map[string][]string `json:"candidate_sources,omitempty"`
 	ExecutionLog        []string           `json:"execution_log"`
 	Success             bool               `json:"success"`
 	ErrorMessage        string             `json:"error_message"`
@@ -151,6 +153,9 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		TotalTokens:         db.TotalTokens,
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
+	if db.CandidateSources != "" {
+		json.Unmarshal([]byte(db.CandidateSources), &record.CandidateSources)
+	}
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
 	json.Unmarshal([]byte(db.Decisions), &record.Decisions)
 	return record
@@ -166,6 +171,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 
 	// Serialize arrays to JSON
 	candidateCoinsJSON, _ := json.Marshal(record.CandidateCoins)
+	candidateSourcesJSON, _ := json.Marshal(record.CandidateSources)
 	executionLogJSON, _ := json.Marshal(record.ExecutionLog)
 	decisionsJSON, _ := json.Marshal(record.Decisions)
 
@@ -179,6 +185,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		DecisionJSON:        record.DecisionJSON,
 		RawResponse:         record.RawResponse,
 		CandidateCoins:      string(candidateCoinsJSON),
+		CandidateSources:    string(candidateSourcesJSON),
 		ExecutionLog:        string(executionLogJSON),
 		Decisions:           string(decisionsJSON),
 		Success:             record.Success,
@@ -194,6 +201,38 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 	}
 	record.ID = dbRecord.ID
 	return nil
+}
+
+// ListRecordsAfter returns decision records with ID greater than afterID,
+// oldest first. Used by the signal scorer (P9b) to seed score rows for new
+// decision cycles without rescanning history.
+func (s *DecisionStore) ListRecordsAfter(afterID int64, limit int) ([]*DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var dbRecords []*DecisionRecordDB
+	err := s.db.Where("id > ?", afterID).Order("id ASC").Limit(limit).Find(&dbRecords).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list decision records after %d: %w", afterID, err)
+	}
+	records := make([]*DecisionRecord, len(dbRecords))
+	for i, db := range dbRecords {
+		records[i] = db.toRecord()
+	}
+	return records, nil
+}
+
+// MaxRecordID returns the largest decision record ID (0 when empty).
+func (s *DecisionStore) MaxRecordID() (int64, error) {
+	var maxID *int64
+	err := s.db.Model(&DecisionRecordDB{}).Select("MAX(id)").Scan(&maxID).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to query max decision record id: %w", err)
+	}
+	if maxID == nil {
+		return 0, nil
+	}
+	return *maxID, nil
 }
 
 // GetLatestRecords gets the latest N records for specified trader (sorted by time in ascending order: old to new)

@@ -30,6 +30,7 @@ type Store struct {
 	grid     *GridStore
 	market   *MarketDataStore
 	lifecycle *PositionLifecycleStore
+	signalScore *SignalScoreStore
 
 	mu sync.RWMutex
 }
@@ -163,6 +164,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.Lifecycle().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize position lifecycle tables: %w", err)
+	}
+	if err := s.SignalScore().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize signal score tables: %w", err)
 	}
 	return nil
 }
@@ -305,6 +309,16 @@ func (s *Store) Lifecycle() *PositionLifecycleStore {
 		s.lifecycle = NewPositionLifecycleStore(s.gdb)
 	}
 	return s.lifecycle
+}
+
+// SignalScore gets signal score storage (P9b)
+func (s *Store) SignalScore() *SignalScoreStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signalScore == nil {
+		s.signalScore = NewSignalScoreStore(s.gdb)
+	}
+	return s.signalScore
 }
 
 // Close closes database connection

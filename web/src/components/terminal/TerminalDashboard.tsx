@@ -34,6 +34,7 @@ const CRYPTO_MAJORS = new Set([
 // fixed height for the three row-1 panels so the row stays balanced at any width
 const ROW1_H = 500
 import { FlowMarkets } from './FlowMarkets'
+import { SignalScoreRows } from './SignalScores'
 import './terminal.css'
 
 interface TerminalDashboardProps {
@@ -199,6 +200,11 @@ export function TerminalDashboard({
     // paid x402 endpoint — poll slowly (5m) to conserve claw402 funds
     { refreshInterval: 300000, shouldRetryOnError: false }
   )
+  const { data: realScores } = useSWR(
+    traderId ? ['signal-scores', traderId] : null,
+    () => api.getSignalScores(traderId!, 30, true),
+    { refreshInterval: 60000, shouldRetryOnError: false }
+  )
 
   // Demo / showcase mode for product walkthroughs. Toggle with Shift+D (or the
   // discreet corner dot). Generates a fast, profitable-looking US-equity dataset
@@ -228,6 +234,7 @@ export function TerminalDashboard({
   const config = on ? (sim!.config as unknown as typeof realConfig) : realConfig
   const flow = on ? sim!.flow : realFlow
   const signalRank = on ? sim!.signalRank : realSignalRank
+  const scores = on ? undefined : realScores
 
   const latest = decisions && decisions.length > 0 ? decisions[0] : undefined
   const candidateCoins = latest?.candidate_coins ?? []
@@ -760,6 +767,30 @@ export function TerminalDashboard({
             <EdgeProfile positions={history?.positions} />
           </div>
         </div>
+
+        {/* post-hoc candidate scores (P9b) — plan grading + 24h watch metrics */}
+        {scores && (scores.by_source.length > 0 || scores.by_symbol.length > 0 || scores.tracking > 0) && (
+          <>
+            <div className="tm-rule" />
+            <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)' }}>
+              <div style={{ ...sc, borderRight: cellBorder }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                  <span className="tm-px" style={{ fontSize: 11 }}>Signal scores</span>
+                  <span className="tm-sc">Candidate grading · by source · {scores.days}d</span>
+                  <span className="tm-sc" style={{ marginLeft: 'auto' }}>{scores.tracking} tracking</span>
+                </div>
+                <SignalScoreRows groups={scores.by_source} />
+              </div>
+              <div style={sc}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
+                  <span className="tm-px" style={{ fontSize: 11 }}>By symbol</span>
+                  <span className="tm-sc">Plans: first-hit TP/SL · fee-net R · watch: 24h fwd/MFE/MAE</span>
+                </div>
+                <SignalScoreRows groups={scores.by_symbol.slice(0, 8)} renderKey={baseLabel} />
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

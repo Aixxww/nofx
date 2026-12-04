@@ -430,6 +430,10 @@ Returns: {"total_trades":<int>,"winning_trades":<int>,"win_rate":<float>,"total_
 				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>
 Returns: {"total_trades","win_trades","loss_trades","win_rate","profit_factor","sharpe_ratio","total_pnl","total_fee","avg_win","avg_loss","max_drawdown_pct"}`,
 				s.handleStatisticsFull)
+			s.routeWithSchema(protected, "GET", "/signals/scores", "Post-hoc candidate scoreboard (plan fee-net R + horizon metrics, by source and symbol)",
+				`Query: ?trader_id=<EXACT trader_id from GET /api/my-traders>&days=<1..90, default 30>
+Returns: {"trader_id","days","tracking","by_source":[...],"by_symbol":[...]}`,
+				s.handleSignalScores)
 
 		}
 	}

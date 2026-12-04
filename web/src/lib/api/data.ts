@@ -5,6 +5,7 @@ import type {
   DecisionRecord,
   Statistics,
   TraderFullStats,
+  SignalScoresResponse,
   CompetitionData,
   PositionHistoryResponse,
 } from '../../types'
@@ -526,6 +527,19 @@ export const dataApi = {
       : `${API_BASE}/statistics/full`
     const result = await httpClient.request<TraderFullStats>(url, { silent })
     if (!result.success) throw new Error('Failed to fetch full statistics')
+    return result.data!
+  },
+
+  // Post-hoc candidate scoreboard (P9b): per-source / per-symbol plan
+  // win rate + avg fee-net R and 24h forward metrics.
+  async getSignalScores(
+    traderId: string,
+    days = 30,
+    silent?: boolean
+  ): Promise<SignalScoresResponse> {
+    const url = `${API_BASE}/signals/scores?trader_id=${traderId}&days=${days}`
+    const result = await httpClient.request<SignalScoresResponse>(url, { silent })
+    if (!result.success) throw new Error('Failed to fetch signal scores')
     return result.data!
   },
 

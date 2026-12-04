@@ -106,6 +106,14 @@ func (at *AutoTrader) runCycle() error {
 	logger.Info(strings.Repeat("=", 70))
 	for _, coin := range ctx.CandidateCoins {
 		record.CandidateCoins = append(record.CandidateCoins, coin.Symbol)
+		// Persist which coin source(s) produced each candidate so the
+		// post-hoc scorer (P9b) can grade performance per source.
+		if len(coin.Sources) > 0 {
+			if record.CandidateSources == nil {
+				record.CandidateSources = make(map[string][]string)
+			}
+			record.CandidateSources[coin.Symbol] = coin.Sources
+		}
 	}
 
 	at.logInfof("📊 Account equity: %.2f USDT | Available: %.2f USDT | Positions: %d",

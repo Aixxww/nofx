@@ -168,3 +168,35 @@ func (s *MarketDataStore) PruneMarketData(before time.Time) error {
 	}
 	return nil
 }
+
+// SnapshotSeries returns one symbol's snapshot rows with CapturedAt in
+// [from, to], oldest first — the 5-minute point-sample price path the
+// signal scorer (P9b) walks. Empty when the symbol has no coverage.
+func (s *MarketDataStore) SnapshotSeries(symbol string, from, to time.Time) ([]MarketSnapshot, error) {
+	var rows []MarketSnapshot
+	err := s.db.Where("symbol = ? AND captured_at >= ? AND captured_at <= ?", symbol, from, to).
+		Order("captured_at ASC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to load snapshot series for %s: %w", symbol, err)
+	}
+	return rows, nil
+}
+
+// SnapshotPriceNear returns the symbol's LastPrice from the snapshot batch
+// closest to t (at-or-before preferred, then earliest after), provided it
+// is within maxGap of t. ok=false when no batch qualifies — the caller
+// decides whether to fall back to another price source.
+func (s *MarketDataStore) SnapshotPriceNear(symbol string, t time.Time, maxGap time.Duration) (price float64, at time.Time, ok bool) {
+	var row MarketSnapshot
+	err := s.db.Where("symbol = ? AND captured_at <= ?", symbol, t).
+		Order("captured_at DESC").Limit(1).First(&row).Error
+	if err == nil && t.Sub(row.CapturedAt) <= maxGap && row.LastPrice > 0 {
+		return row.LastPrice, row.CapturedAt, true
+	}
+	err = s.db.Where("symbol = ? AND captured_at > ?", symbol, t).
+		Order("captured_at ASC").Limit(1).First(&row).Error
+	if err == nil && row.CapturedAt.Sub(t) <= maxGap && row.LastPrice > 0 {
+		return row.LastPrice, row.CapturedAt, true
+	}
+	return 0, time.Time{}, false
+}

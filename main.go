@@ -11,6 +11,7 @@ import (
 	_ "nofx/mcp/provider"
 	"nofx/provider/localdata"
 	"nofx/store"
+	"nofx/tracker"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -96,6 +97,14 @@ func main() {
 	go localdata.NewService(st.MarketData(), localdata.DefaultServiceConfig).Run(marketCtx)
 	logger.Info("📊 Local market data service started (Binance public snapshots, 5m cadence)")
 
+	// Signal scorer (P9b): grades every decision cycle's candidates
+	// after the fact against the local snapshot path (plan first-hit /
+	// fee-net R for acted candidates, fixed-horizon metrics for
+	// watch-only ones), grouped by coin source and symbol.
+	scorerCtx, stopScorer := context.WithCancel(context.Background())
+	go tracker.NewService(st, tracker.DefaultConfig).Run(scorerCtx)
+	logger.Info("🎯 Signal scorer service started (post-hoc candidate grading)")
+
 	// Set JWT secret
 	auth.SetJWTSecret(cfg.JWTSecret)
 	logger.Info("🔑 JWT secret configured")
@@ -161,6 +170,9 @@ func main() {
 
 	stopMarketData()
 	logger.Info("✅ Local market data service stopped")
+
+	stopScorer()
+	logger.Info("✅ Signal scorer service stopped")
 
 	if err := server.Shutdown(); err != nil {
 		logger.Warnf("⚠️ HTTP server shutdown error: %v", err)
