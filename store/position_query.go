@@ -235,7 +235,15 @@ type SymbolStats struct {
 	TotalTrades int     `json:"total_trades"`
 	WinTrades   int     `json:"win_trades"`
 	WinRate     float64 `json:"win_rate"`
-	TotalPnL    float64 `json:"total_pnl"`
+	// TotalPnL is the gross realized PnL: the sum of TraderPosition
+	// .RealizedPnL, which is price PnL with commissions tracked
+	// separately in TraderPosition.Fee (entry + exit fills).
+	TotalPnL float64 `json:"total_pnl"`
+	// TotalFee is the summed commission accumulated on the symbol's
+	// closed positions (quote-currency terms, as recorded).
+	TotalFee float64 `json:"total_fee"`
+	// NetPnL is TotalPnL after fees: NetPnL = TotalPnL - TotalFee.
+	NetPnL      float64 `json:"net_pnl"`
 	AvgPnL      float64 `json:"avg_pnl"`
 	AvgHoldMins float64 `json:"avg_hold_mins"`
 }
@@ -266,6 +274,7 @@ func (s *PositionStore) GetSymbolStatsByTraderFilters(traderIDs []string, trader
 		s := symbolMap[pos.Symbol]
 		s.TotalTrades++
 		s.TotalPnL += pos.RealizedPnL
+		s.TotalFee += pos.Fee
 		if pos.RealizedPnL > 0 {
 			s.WinTrades++
 		}
@@ -278,6 +287,7 @@ func (s *PositionStore) GetSymbolStatsByTraderFilters(traderIDs []string, trader
 
 	var stats []SymbolStats
 	for symbol, s := range symbolMap {
+		s.NetPnL = s.TotalPnL - s.TotalFee
 		if s.TotalTrades > 0 {
 			s.WinRate = float64(s.WinTrades) / float64(s.TotalTrades) * 100
 			s.AvgPnL = s.TotalPnL / float64(s.TotalTrades)
