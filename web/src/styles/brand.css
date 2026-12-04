@@ -1532,3 +1532,179 @@ html {
 .nofx-shell .config-next small {
   color: var(--muted);
 }
+
+/* Theme toggle (header + auth pages) */
+.nofx-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nofx-theme-toggle:hover {
+  color: var(--ink);
+  background: var(--brand-soft);
+}
+
+/*
+  Dark theme overrides for the brand layer. Token values mirror the .dark
+  block in index.css — keep them in sync. Literal light surfaces from the
+  rules above are re-pointed at the flipped tokens; dark text literals on
+  those surfaces are lifted to readable dark-mode grays.
+*/
+.dark {
+  --brand: #4d74e8;
+  --brand-hover: #6489f5;
+  --brand-soft: rgba(77, 116, 232, 0.16);
+  --surface: #161e2b;
+  --canvas: #0e131c;
+  --ink: #e8edf5;
+  --muted: #93a1b5;
+  --line: rgba(232, 237, 245, 0.13);
+  --header-bg: #0e131c;
+  --glass-border: rgba(232, 237, 245, 0.13);
+  --panel-border: rgba(232, 237, 245, 0.13);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 18px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 16px 56px rgba(0, 0, 0, 0.55);
+}
+.dark ::selection {
+  background: rgba(77, 116, 232, 0.35);
+}
+.dark button:focus-visible,
+.dark a:focus-visible,
+.dark summary:focus-visible {
+  outline-color: #6489f5;
+}
+.dark input:focus-visible,
+.dark select:focus-visible,
+.dark textarea:focus-visible {
+  outline-color: #4d74e8;
+}
+.dark .nofx-toast {
+  background: var(--surface) !important;
+}
+.dark .nofx-toast[data-type='error'] {
+  border-color: rgba(229, 96, 90, 0.45) !important;
+}
+.dark .nofx-toast[data-type='info'] {
+  border-color: rgba(77, 116, 232, 0.45) !important;
+}
+.dark .nofx-brand {
+  color: #e8edf5;
+}
+.dark .nofx-navigation {
+  background: var(--surface);
+}
+.dark .nofx-nav-link {
+  color: #a7b3c4;
+}
+.dark .nofx-nav-link:hover {
+  background: #1d2738;
+  color: var(--ink);
+}
+.dark .nofx-user-button {
+  color: #93a1b5;
+}
+.dark .nofx-user-avatar {
+  background: #1d2738;
+  color: #a7b3c4;
+}
+.dark .nofx-user-menu {
+  background: var(--surface);
+}
+.dark .nofx-user-menu > button,
+.dark .nofx-user-menu > a {
+  color: #b6c1d1;
+}
+.dark .nofx-nav-links.is-open {
+  background: var(--surface);
+}
+.dark .nofx-shell .stat-card:hover {
+  border-color: rgba(77, 116, 232, 0.45);
+}
+.dark .nofx-shell .planning-page {
+  --panel-bg: #161e2b;
+}
+.dark .nofx-shell .planning-toolbar {
+  background: var(--surface);
+}
+.dark .nofx-shell .planning-toolbar form input {
+  background: var(--canvas);
+}
+.dark .nofx-shell .planning-toolbar select {
+  color: #dbe3ee;
+}
+.dark .nofx-shell .frontier-markets,
+.dark .nofx-shell .frontier-plan-deck,
+.dark .nofx-shell .frontier-plan-deck .planning-structures article,
+.dark .nofx-shell .planning-modal,
+.dark .nofx-shell .frontier-setup-dialog {
+  background: var(--surface);
+}
+.dark .nofx-shell .frontier-market-shortcuts button,
+.dark .nofx-shell .planning-ai500-symbols button {
+  border-color: var(--line);
+}
+.dark .nofx-shell .frontier-market-shortcuts button[aria-pressed='true'],
+.dark .nofx-shell .planning-ai500-symbols button[aria-pressed='true'] {
+  border-color: rgba(77, 116, 232, 0.6);
+}
+.dark .nofx-shell .planning-market b {
+  color: #c3cedd;
+}
+.dark .nofx-shell .frontier-funding {
+  border-color: var(--line);
+}
+.dark .nofx-shell .frontier-funding-equation strong {
+  color: #dbe3ee;
+}
+.dark .nofx-shell .frontier-model-settings summary {
+  color: #a7b3c4;
+}
+.dark .nofx-shell .frontier-starters button {
+  border-color: var(--line);
+}
+.dark .nofx-shell .planning-assistant .planning-composer {
+  border-color: var(--line);
+}
+.dark .nofx-shell .planning-message.user {
+  border-color: rgba(77, 116, 232, 0.4);
+  color: #b9ccf5;
+}
+.dark .nofx-shell .config-connection,
+.dark .nofx-shell .config-card > footer {
+  background: var(--surface);
+}
+.dark .nofx-shell .config-sidebar > button b {
+  color: #9db4dd;
+}
+.dark .nofx-shell .config-add,
+.dark .nofx-shell .config-next {
+  border-color: var(--line);
+}
+.dark .nofx-shell .config-next {
+  background: var(--brand-soft);
+}
+.dark .nofx-shell .config-status.positive {
+  color: #3fb27f;
+}
+.dark .ai-wallet-setup .ai-wallet-welcome,
+.dark .nofx-shell .config-next {
+  border-color: var(--line);
+}
+.dark .nofx-shell .nofx-dashboard-body {
+  background: var(--surface);
+}
+.dark .nofx-site-footer {
+  background: var(--surface);
+}
+.dark .nofx-auth input {
+  background: var(--surface);
+}

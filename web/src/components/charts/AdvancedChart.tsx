@@ -12,6 +12,7 @@ import {
 } from 'lightweight-charts'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { httpClient } from '../../lib/httpClient'
+import { chartThemeColors, onThemeChange } from '../../lib/chartTheme'
 import { t } from '../../i18n/translations'
 import {
   calculateSMA,
@@ -352,22 +353,23 @@ export function AdvancedChart({
   useEffect(() => {
     if (!chartContainerRef.current) return
 
+    const theme = chartThemeColors()
     const chart = createChart(chartContainerRef.current, {
       width: chartContainerRef.current.clientWidth || 800,
       height: chartContainerRef.current.clientHeight || height,
       layout: {
-        background: { color: '#f6f8fc' },
-        textColor: '#192434',
+        background: { color: theme.background },
+        textColor: theme.textColor,
         fontSize: 12,
       },
       grid: {
         vertLines: {
-          color: 'rgba(25,36,52, 0.08)',
+          color: theme.gridColor,
           style: 1,
           visible: true,
         },
         horzLines: {
-          color: 'rgba(25,36,52, 0.08)',
+          color: theme.gridColor,
           style: 1,
           visible: true,
         },
@@ -430,13 +432,26 @@ export function AdvancedChart({
     })
 
     chartRef.current = chart
+    const unsubscribeTheme = onThemeChange(() => {
+      const next = chartThemeColors()
+      chart.applyOptions({
+        layout: {
+          background: { color: next.background },
+          textColor: next.textColor,
+        },
+        grid: {
+          vertLines: { color: next.gridColor },
+          horzLines: { color: next.gridColor },
+        },
+      })
+    })
 
     // Create candlestick series
     const candlestickSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#2E8B57',
-      downColor: '#D6433A',
-      borderUpColor: '#2E8B57',
-      borderDownColor: '#D6433A',
+      upColor: theme.upColor,
+      downColor: theme.downColor,
+      borderUpColor: theme.upColor,
+      borderDownColor: theme.downColor,
       wickUpColor: '#2E8B57',
       wickDownColor: '#D6433A',
     })
@@ -497,6 +512,7 @@ export function AdvancedChart({
     })
 
     return () => {
+      unsubscribeTheme()
       resizeObserver.disconnect()
       chart.remove()
     }

@@ -266,7 +266,7 @@ export function CompetitionPage() {
                         <div>
                           <div
                             className="font-bold text-sm"
-                            style={{ color: '#192434' }}
+                            style={{ color: 'var(--text-primary)' }}
                           >
                             {trader.trader_name}
                           </div>
@@ -284,12 +284,12 @@ export function CompetitionPage() {
                       <div className="flex items-center gap-2 md:gap-3 flex-wrap md:flex-nowrap">
                         {/* Total Equity */}
                         <div className="text-right">
-                          <div className="text-xs" style={{ color: '#707e92' }}>
+                          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                             {t('equity', language)}
                           </div>
                           <div
                             className="text-xs md:text-sm font-bold mono"
-                            style={{ color: '#192434' }}
+                            style={{ color: 'var(--text-primary)' }}
                           >
                             {trader.total_equity?.toFixed(2) || '0.00'}
                           </div>
@@ -297,7 +297,7 @@ export function CompetitionPage() {
 
                         {/* P&L */}
                         <div className="text-right min-w-[70px] md:min-w-[90px]">
-                          <div className="text-xs" style={{ color: '#707e92' }}>
+                          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                             {t('pnl', language)}
                           </div>
                           <div
@@ -314,7 +314,7 @@ export function CompetitionPage() {
                           </div>
                           <div
                             className="text-xs mono"
-                            style={{ color: '#707e92' }}
+                            style={{ color: 'var(--text-tertiary)' }}
                           >
                             {(trader.total_pnl ?? 0) >= 0 ? '+' : ''}
                             {trader.total_pnl?.toFixed(2) || '0.00'}
@@ -323,16 +323,16 @@ export function CompetitionPage() {
 
                         {/* Positions */}
                         <div className="text-right">
-                          <div className="text-xs" style={{ color: '#707e92' }}>
+                          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                             {t('pos', language)}
                           </div>
                           <div
                             className="text-xs md:text-sm font-bold mono"
-                            style={{ color: '#192434' }}
+                            style={{ color: 'var(--text-primary)' }}
                           >
                             {trader.position_count}
                           </div>
-                          <div className="text-xs" style={{ color: '#707e92' }}>
+                          <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
                             {trader.margin_used_pct.toFixed(1)}%
                           </div>
                         </div>
@@ -404,8 +404,8 @@ export function CompetitionPage() {
                           boxShadow: 'none',
                         }
                         : {
-                          background: '#ffffff',
-                          border: '1px solid rgba(25,36,52,0.14)',
+                          background: 'var(--panel-bg)',
+                          border: '1px solid var(--panel-border)',
                           boxShadow: 'none',
                         }
                     }
@@ -460,7 +460,7 @@ export function CompetitionPage() {
                       {!hasValidData && (
                         <div
                           className="text-xs font-semibold"
-                          style={{ color: '#707e92' }}
+                          style={{ color: 'var(--text-tertiary)' }}
                         >
                           —
                         </div>

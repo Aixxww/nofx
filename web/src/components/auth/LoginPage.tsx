@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { DeepVoidBackground } from '../common/DeepVoidBackground'
+import { ThemeToggle } from '../common/ThemeToggle'
 
 export function LoginPage() {
   const { language } = useLanguage()
@@ -154,6 +155,9 @@ export function LoginPage() {
 
         {/* ───────── RIGHT: form panel ───────── */}
         <section className="flex items-center justify-center p-6 sm:p-12 relative">
+          <div className="absolute right-5 top-5 sm:right-8 sm:top-8">
+            <ThemeToggle />
+          </div>
           <div className="w-full max-w-sm">
             {/* Mobile brand */}
             <div className="lg:hidden flex flex-col items-center gap-3 mb-10">

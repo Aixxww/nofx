@@ -63,11 +63,11 @@ export function TradersList({
       <div className="flex items-center justify-between mb-4 md:mb-5">
         <h2
           className="text-lg md:text-xl font-bold flex items-center gap-2"
-          style={{ color: '#192434' }}
+          style={{ color: 'var(--text-primary)' }}
         >
           <Users
             className="w-5 h-5 md:w-6 md:h-6"
-            style={{ color: '#295be8' }}
+            style={{ color: 'var(--color-nofx-gold)' }}
           />
           {t('currentTraders', language)}
         </h2>
@@ -114,7 +114,7 @@ function TradersLoadingSkeleton() {
         <div
           key={i}
           className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm gap-3 md:gap-4 animate-pulse"
-          style={{ background: '#ffffff', border: '1px solid rgba(25,36,52,0.14)' }}
+          style={{ background: 'var(--panel-bg)', border: '1px solid var(--panel-border)' }}
         >
           <div className="flex items-center gap-3 md:gap-4">
             <div className="w-10 h-10 md:w-12 md:h-12 rounded-full skeleton"></div>
@@ -146,7 +146,7 @@ function TradersEmptyState({
   return (
     <div
       className="text-center py-12 md:py-16"
-      style={{ color: '#707e92' }}
+      style={{ color: 'var(--text-tertiary)' }}
     >
       <Bot className="w-16 h-16 md:w-24 md:h-24 mx-auto mb-3 md:mb-4 opacity-50" />
       <div className="text-base md:text-lg font-semibold mb-2">
@@ -208,7 +208,7 @@ function TraderRow({
   return (
     <div
       className="flex flex-col md:flex-row md:items-center justify-between p-3 md:p-4 rounded-sm transition-all hover:-translate-y-px gap-3 md:gap-4"
-      style={{ background: '#ffffff', border: '1px solid rgba(25,36,52,0.14)' }}
+      style={{ background: 'var(--panel-bg)', border: '1px solid var(--panel-border)' }}
     >
       <div className="flex items-center gap-3 md:gap-4">
         <div className="shrink-0">
@@ -226,7 +226,7 @@ function TraderRow({
         <div className="min-w-0">
           <div
             className="font-bold text-base md:text-lg truncate"
-            style={{ color: '#192434' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {trader.trader_name}
           </div>
@@ -256,7 +256,7 @@ function TraderRow({
               border: '1px solid rgba(41,91,232, 0.2)',
             }}
           >
-            <span className="text-xs font-mono" style={{ color: '#295be8' }}>
+            <span className="text-xs font-mono" style={{ color: 'var(--color-nofx-gold)' }}>
               {isVisible ? walletAddr : truncateAddress(walletAddr)}
             </span>
             <button
@@ -269,9 +269,9 @@ function TraderRow({
               title={isVisible ? (language === 'zh' ? 'Hide' : 'Hide') : (language === 'zh' ? 'Show' : 'Show')}
             >
               {isVisible ? (
-                <EyeOff className="w-3 h-3" style={{ color: '#707e92' }} />
+                <EyeOff className="w-3 h-3" style={{ color: 'var(--text-tertiary)' }} />
               ) : (
-                <Eye className="w-3 h-3" style={{ color: '#707e92' }} />
+                <Eye className="w-3 h-3" style={{ color: 'var(--text-tertiary)' }} />
               )}
             </button>
             <button
@@ -286,7 +286,7 @@ function TraderRow({
               {isCopied ? (
                 <Check className="w-3 h-3" style={{ color: '#2E8B57' }} />
               ) : (
-                <Copy className="w-3 h-3" style={{ color: '#707e92' }} />
+                <Copy className="w-3 h-3" style={{ color: 'var(--text-tertiary)' }} />
               )}
             </button>
           </div>
@@ -330,7 +330,7 @@ function TraderRow({
             className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 flex items-center gap-1 whitespace-nowrap"
             style={{
               background: 'rgba(41,91,232, 0.1)',
-              color: '#295be8',
+              color: 'var(--color-nofx-gold)',
             }}
           >
             <BarChart3 className="w-3 h-3 md:w-4 md:h-4" />
@@ -388,7 +388,7 @@ function TraderRow({
                 }
                 : {
                   background: 'rgba(138, 132, 120, 0.1)',
-                  color: '#707e92',
+                  color: 'var(--text-tertiary)',
                 }
             }
             title={trader.show_in_competition !== false ? 'Shown in arena' : 'Hidden from arena'}

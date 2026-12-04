@@ -87,13 +87,13 @@ export function GridRiskPanel({
   }
 
   const cardStyle = {
-    background: '#ffffff',
-    border: '1px solid rgba(25,36,52,0.14)',
+    background: 'var(--panel-bg)',
+    border: '1px solid var(--panel-border)',
   }
 
   if (loading) {
     return (
-      <div className="p-3 text-center text-xs" style={{ color: '#707e92' }}>
+      <div className="p-3 text-center text-xs" style={{ color: 'var(--text-tertiary)' }}>
         {ts(gridRisk.loading, language)}
       </div>
     )
@@ -109,7 +109,7 @@ export function GridRiskPanel({
 
   if (!riskInfo) {
     return (
-      <div className="p-3 text-center text-xs" style={{ color: '#707e92' }}>
+      <div className="p-3 text-center text-xs" style={{ color: 'var(--text-tertiary)' }}>
         {ts(gridRisk.noData, language)}
       </div>
     )
@@ -123,8 +123,8 @@ export function GridRiskPanel({
         onClick={() => setExpanded(!expanded)}
       >
         <div className="flex items-center gap-2">
-          <Shield className="w-4 h-4" style={{ color: '#295be8' }} />
-          <span className="font-medium text-sm" style={{ color: '#192434' }}>
+          <Shield className="w-4 h-4" style={{ color: 'var(--color-nofx-gold)' }} />
+          <span className="font-medium text-sm" style={{ color: 'var(--text-primary)' }}>
             {ts(gridRisk.gridRisk, language)}
           </span>
         </div>
@@ -137,7 +137,7 @@ export function GridRiskPanel({
             >
               {ts(gridRisk[(riskInfo.regime_level || 'standard') as keyof typeof gridRisk], language)}
             </span>
-            <span className="font-mono" style={{ color: '#192434' }}>
+            <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
               {riskInfo.effective_leverage.toFixed(1)}x
             </span>
             <span
@@ -148,9 +148,9 @@ export function GridRiskPanel({
             </span>
           </div>
           {expanded ? (
-            <ChevronUp className="w-4 h-4" style={{ color: '#707e92' }} />
+            <ChevronUp className="w-4 h-4" style={{ color: 'var(--text-tertiary)' }} />
           ) : (
-            <ChevronDown className="w-4 h-4" style={{ color: '#707e92' }} />
+            <ChevronDown className="w-4 h-4" style={{ color: 'var(--text-tertiary)' }} />
           )}
         </div>
       </div>
@@ -161,22 +161,22 @@ export function GridRiskPanel({
           {/* Row 1: Leverage & Position */}
           <div className="grid grid-cols-2 gap-3">
             {/* Leverage */}
-            <div className="p-2 rounded-sm" style={{ background: '#edf1f7' }}>
+            <div className="p-2 rounded-sm" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
               <div className="flex items-center gap-1 mb-2">
-                <TrendingUp className="w-3 h-3" style={{ color: '#295be8' }} />
-                <span className="text-xs font-medium" style={{ color: '#707e92' }}>{ts(gridRisk.leverageInfo, language)}</span>
+                <TrendingUp className="w-3 h-3" style={{ color: 'var(--color-nofx-gold)' }} />
+                <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.leverageInfo, language)}</span>
               </div>
               <div className="grid grid-cols-3 gap-1 text-xs">
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.currentLeverage, language)}</div>
-                  <div className="font-mono" style={{ color: '#192434' }}>{riskInfo.current_leverage}x</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.currentLeverage, language)}</div>
+                  <div className="font-mono" style={{ color: 'var(--text-primary)' }}>{riskInfo.current_leverage}x</div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.effectiveLeverage, language)}</div>
-                  <div className="font-mono" style={{ color: '#295be8' }}>{riskInfo.effective_leverage.toFixed(2)}x</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.effectiveLeverage, language)}</div>
+                  <div className="font-mono" style={{ color: 'var(--color-nofx-gold)' }}>{riskInfo.effective_leverage.toFixed(2)}x</div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.recommendedLeverage, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.recommendedLeverage, language)}</div>
                   <div
                     className="font-mono"
                     style={{ color: riskInfo.current_leverage > riskInfo.recommended_leverage ? '#D6433A' : '#2E8B57' }}
@@ -188,29 +188,29 @@ export function GridRiskPanel({
             </div>
 
             {/* Position */}
-            <div className="p-2 rounded-sm" style={{ background: '#edf1f7' }}>
+            <div className="p-2 rounded-sm" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
               <div className="flex items-center gap-1 mb-2">
-                <Activity className="w-3 h-3" style={{ color: '#295be8' }} />
-                <span className="text-xs font-medium" style={{ color: '#707e92' }}>{ts(gridRisk.positionInfo, language)}</span>
+                <Activity className="w-3 h-3" style={{ color: 'var(--color-nofx-gold)' }} />
+                <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.positionInfo, language)}</span>
               </div>
               <div className="grid grid-cols-3 gap-1 text-xs">
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.currentPosition, language)}</div>
-                  <div className="font-mono" style={{ color: '#192434' }}>{formatUSD(riskInfo.current_position)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.currentPosition, language)}</div>
+                  <div className="font-mono" style={{ color: 'var(--text-primary)' }}>{formatUSD(riskInfo.current_position)}</div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.maxPosition, language)}</div>
-                  <div className="font-mono" style={{ color: '#192434' }}>{formatUSD(riskInfo.max_position)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.maxPosition, language)}</div>
+                  <div className="font-mono" style={{ color: 'var(--text-primary)' }}>{formatUSD(riskInfo.max_position)}</div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.positionPercent, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.positionPercent, language)}</div>
                   <div className="font-mono" style={{ color: getPositionColor(riskInfo.position_percent) }}>
                     {riskInfo.position_percent.toFixed(1)}%
                   </div>
                 </div>
               </div>
               {/* Mini progress bar */}
-              <div className="h-1 mt-2 rounded-full overflow-hidden" style={{ background: '#edf1f7' }}>
+              <div className="h-1 mt-2 rounded-full overflow-hidden" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
                 <div
                   className="h-full rounded-full"
                   style={{ width: `${Math.min(riskInfo.position_percent, 100)}%`, background: getPositionColor(riskInfo.position_percent) }}
@@ -222,30 +222,30 @@ export function GridRiskPanel({
           {/* Row 2: Market State & Liquidation */}
           <div className="grid grid-cols-2 gap-3">
             {/* Market State */}
-            <div className="p-2 rounded-sm" style={{ background: '#edf1f7' }}>
+            <div className="p-2 rounded-sm" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
               <div className="flex items-center gap-1 mb-2">
-                <Shield className="w-3 h-3" style={{ color: '#295be8' }} />
-                <span className="text-xs font-medium" style={{ color: '#707e92' }}>{ts(gridRisk.marketState, language)}</span>
+                <Shield className="w-3 h-3" style={{ color: 'var(--color-nofx-gold)' }} />
+                <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.marketState, language)}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.regimeLevel, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.regimeLevel, language)}</div>
                   <div className="font-medium" style={{ color: getRegimeColor(riskInfo.regime_level) }}>
                     {ts(gridRisk[(riskInfo.regime_level || 'standard') as keyof typeof gridRisk], language)}
                   </div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.currentPrice, language)}</div>
-                  <div className="font-mono" style={{ color: '#192434' }}>{formatPrice(riskInfo.current_price)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.currentPrice, language)}</div>
+                  <div className="font-mono" style={{ color: 'var(--text-primary)' }}>{formatPrice(riskInfo.current_price)}</div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.breakoutLevel, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.breakoutLevel, language)}</div>
                   <div className="font-medium" style={{ color: getBreakoutColor(riskInfo.breakout_level) }}>
                     {ts(gridRisk[(riskInfo.breakout_level || 'none') as keyof typeof gridRisk], language)}
                   </div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.breakoutDirection, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.breakoutDirection, language)}</div>
                   <div
                     className="font-medium"
                     style={{ color: riskInfo.breakout_direction === 'up' ? '#2E8B57' : riskInfo.breakout_direction === 'down' ? '#D6433A' : '#707e92' }}
@@ -257,20 +257,20 @@ export function GridRiskPanel({
             </div>
 
             {/* Liquidation */}
-            <div className="p-2 rounded-sm" style={{ background: '#edf1f7' }}>
+            <div className="p-2 rounded-sm" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
               <div className="flex items-center gap-1 mb-2">
                 <AlertTriangle className="w-3 h-3" style={{ color: '#D6433A' }} />
-                <span className="text-xs font-medium" style={{ color: '#707e92' }}>{ts(gridRisk.liquidationInfo, language)}</span>
+                <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.liquidationInfo, language)}</span>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.liquidationPrice, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.liquidationPrice, language)}</div>
                   <div className="font-mono" style={{ color: '#D6433A' }}>
                     {riskInfo.liquidation_price > 0 ? formatPrice(riskInfo.liquidation_price) : '-'}
                   </div>
                 </div>
                 <div>
-                  <div style={{ color: '#707e92' }}>{ts(gridRisk.liquidationDistance, language)}</div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.liquidationDistance, language)}</div>
                   <div className="font-mono" style={{ color: '#D6433A' }}>
                     {riskInfo.liquidation_distance > 0 ? `${riskInfo.liquidation_distance.toFixed(1)}%` : '-'}
                   </div>
@@ -280,27 +280,27 @@ export function GridRiskPanel({
           </div>
 
           {/* Row 3: Box State */}
-          <div className="p-2 rounded-sm" style={{ background: '#edf1f7' }}>
+          <div className="p-2 rounded-sm" style={{ background: 'var(--color-nofx-bg-deeper)' }}>
             <div className="flex items-center gap-1 mb-2">
-              <Box className="w-3 h-3" style={{ color: '#295be8' }} />
-              <span className="text-xs font-medium" style={{ color: '#707e92' }}>{ts(gridRisk.boxState, language)}</span>
+              <Box className="w-3 h-3" style={{ color: 'var(--color-nofx-gold)' }} />
+              <span className="text-xs font-medium" style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.boxState, language)}</span>
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div className="flex justify-between">
-                <span style={{ color: '#707e92' }}>{ts(gridRisk.shortBox, language)}</span>
-                <span className="font-mono" style={{ color: '#192434' }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.shortBox, language)}</span>
+                <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
                   {formatPrice(riskInfo.short_box_lower)} - {formatPrice(riskInfo.short_box_upper)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span style={{ color: '#707e92' }}>{ts(gridRisk.midBox, language)}</span>
-                <span className="font-mono" style={{ color: '#192434' }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.midBox, language)}</span>
+                <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
                   {formatPrice(riskInfo.mid_box_lower)} - {formatPrice(riskInfo.mid_box_upper)}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span style={{ color: '#707e92' }}>{ts(gridRisk.longBox, language)}</span>
-                <span className="font-mono" style={{ color: '#192434' }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>{ts(gridRisk.longBox, language)}</span>
+                <span className="font-mono" style={{ color: 'var(--text-primary)' }}>
                   {formatPrice(riskInfo.long_box_lower)} - {formatPrice(riskInfo.long_box_upper)}
                 </span>
               </div>

@@ -143,3 +143,21 @@
     font-size: 13px;
   }
 }
+
+/* Dark theme: same token names, deep neutral surfaces, lifted semantics.
+   Selector outranks the light .nofx-shell .nofx-terminal block in
+   brand.css whenever <html> carries .dark. */
+html.dark .nofx-terminal {
+  --tm-paper: #0e131c;
+  --tm-panel: #161e2b;
+  --tm-ink: #e8edf5;
+  --tm-ink-2: #a7b3c4;
+  --tm-muted: #8b99ae;
+  --tm-hair: rgba(232, 237, 245, 0.13);
+  --tm-rule: rgba(232, 237, 245, 0.28);
+  --tm-head: #dbe3ee;
+  --tm-red: #4d74e8;
+  --tm-red-soft: rgba(77, 116, 232, 0.16);
+  --tm-up: #3fb27f;
+  --tm-dn: #e5605a;
+}

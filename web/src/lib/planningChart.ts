@@ -21,6 +21,7 @@ import type {
   Plan,
   PlanningChart,
 } from './planning'
+import { chartThemeColors, onThemeChange } from './chartTheme'
 
 // Planning chart rendered with the open-source lightweight-charts library.
 // This module replaces the former TradingView charting_library integration
@@ -343,6 +344,31 @@ export class WorkspaceChart implements PlanningChart {
   private readyTimer: ReturnType<typeof setTimeout> | undefined
   private ageTimer: ReturnType<typeof setInterval> | undefined
   private comparisonViewportTimer: ReturnType<typeof setTimeout> | undefined
+  private unsubscribeTheme: (() => void) | null = null
+
+  /** Re-apply layout/grid/candle colors after a theme switch. */
+  private applyThemeColors() {
+    if (!this.chart || this.disposed) return
+    const theme = chartThemeColors()
+    this.chart.applyOptions({
+      layout: {
+        background: { color: theme.background },
+        textColor: theme.textColor,
+      },
+      grid: {
+        vertLines: { color: theme.gridColor },
+        horzLines: { color: theme.gridColor },
+      },
+    })
+    this.candleSeries?.applyOptions({
+      upColor: theme.upColor,
+      downColor: theme.downColor,
+      borderUpColor: theme.upColor,
+      borderDownColor: theme.downColor,
+      wickUpColor: theme.upColor,
+      wickDownColor: theme.downColor,
+    })
+  }
   private comparisonViewportKey = ''
   private loadGeneration = 0
 
@@ -391,25 +417,27 @@ export class WorkspaceChart implements PlanningChart {
       this.readyResolve()
     }, 20000)
 
+    const theme = chartThemeColors()
     this.chart = createChart(container, {
       autoSize: true,
       layout: {
-        background: { color: '#FFFFFF' },
-        textColor: '#7a8275',
+        background: { color: theme.background },
+        textColor: theme.textColor,
       },
       grid: {
-        vertLines: { color: '#eef0eb' },
-        horzLines: { color: '#eef0eb' },
+        vertLines: { color: theme.gridColor },
+        horzLines: { color: theme.gridColor },
       },
       timeScale: { timeVisible: true, secondsVisible: false },
     })
+    this.unsubscribeTheme = onThemeChange(() => this.applyThemeColors())
     this.candleSeries = this.chart.addSeries(CandlestickSeries, {
-      upColor: '#2E8B57',
-      downColor: '#D6433A',
-      borderUpColor: '#2E8B57',
-      borderDownColor: '#D6433A',
-      wickUpColor: '#2E8B57',
-      wickDownColor: '#D6433A',
+      upColor: theme.upColor,
+      downColor: theme.downColor,
+      borderUpColor: theme.upColor,
+      borderDownColor: theme.downColor,
+      wickUpColor: theme.upColor,
+      wickDownColor: theme.downColor,
     })
     this.volumeSeries = this.chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
@@ -1496,6 +1524,8 @@ export class WorkspaceChart implements PlanningChart {
 
   dispose(): void {
     this.disposed = true
+    this.unsubscribeTheme?.()
+    this.unsubscribeTheme = null
     if (this.ageTimer) clearInterval(this.ageTimer)
     clearTimeout(this.readyTimer)
     clearTimeout(this.comparisonViewportTimer)

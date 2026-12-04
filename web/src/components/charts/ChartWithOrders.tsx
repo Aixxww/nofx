@@ -10,6 +10,7 @@ import {
 } from 'lightweight-charts'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { httpClient } from '../../lib/httpClient'
+import { chartThemeColors, onThemeChange } from '../../lib/chartTheme'
 import { t } from '../../i18n/translations'
 
 // Order marker interface
@@ -206,16 +207,17 @@ export function ChartWithOrders({
 
     try {
       // Create chart
+      const theme = chartThemeColors()
       const chart = createChart(chartContainerRef.current, {
       width: chartContainerRef.current.clientWidth,
       height: height,
       layout: {
-        background: { color: '#f6f8fc' },
-        textColor: '#192434',
+        background: { color: theme.background },
+        textColor: theme.textColor,
       },
       grid: {
-        vertLines: { color: 'rgba(25,36,52, 0.08)' },
-        horzLines: { color: 'rgba(25,36,52, 0.08)' },
+        vertLines: { color: theme.gridColor },
+        horzLines: { color: theme.gridColor },
       },
       crosshair: {
         mode: 1, // Normal crosshair
@@ -243,15 +245,28 @@ export function ChartWithOrders({
     })
 
     chartRef.current = chart
+    const unsubscribeTheme = onThemeChange(() => {
+      const next = chartThemeColors()
+      chart.applyOptions({
+        layout: {
+          background: { color: next.background },
+          textColor: next.textColor,
+        },
+        grid: {
+          vertLines: { color: next.gridColor },
+          horzLines: { color: next.gridColor },
+        },
+      })
+    })
 
     // Create candlestick series (using v5 API)
     const candlestickSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#2E8B57',
-      downColor: '#D6433A',
-      borderUpColor: '#2E8B57',
-      borderDownColor: '#D6433A',
-      wickUpColor: '#2E8B57',
-      wickDownColor: '#D6433A',
+      upColor: theme.upColor,
+      downColor: theme.downColor,
+      borderUpColor: theme.upColor,
+      borderDownColor: theme.downColor,
+      wickUpColor: theme.upColor,
+      wickDownColor: theme.downColor,
     })
 
     candlestickSeriesRef.current = candlestickSeries as any
@@ -293,6 +308,7 @@ export function ChartWithOrders({
       })
 
       return () => {
+        unsubscribeTheme()
         window.removeEventListener('resize', handleResize)
         chart.remove()
       }
@@ -431,17 +447,17 @@ export function ChartWithOrders({
   }, [symbol, interval, traderID, language])
 
   return (
-    <div className="relative" style={{ background: '#f6f8fc', borderRadius: '8px', overflow: 'hidden' }}>
+    <div className="relative" style={{ background: 'var(--background)', borderRadius: '8px', overflow: 'hidden' }}>
       {/* Title bar */}
-      <div className="flex items-center justify-between p-4" style={{ borderBottom: '1px solid rgba(25,36,52, 0.14)' }}>
+      <div className="flex items-center justify-between p-4" style={{ borderBottom: '1px solid var(--panel-border)' }}>
         <div className="flex items-center gap-3">
           <span className="text-xl">📈</span>
-          <h3 className="text-lg font-bold" style={{ color: '#192434' }}>
+          <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
             {symbol} {interval}
           </h3>
         </div>
         {loading && (
-          <div className="text-sm" style={{ color: '#707e92' }}>
+          <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
             {t('chartWithOrders.loading', language)}
           </div>
         )}
@@ -463,7 +479,7 @@ export function ChartWithOrders({
               background: 'rgba(255,255,255, 0.95)',
               border: '1px solid rgba(41,91,232, 0.3)',
               borderRadius: '6px',
-              color: '#192434',
+              color: 'var(--text-primary)',
               fontSize: '12px',
               fontFamily: 'monospace',
               pointerEvents: 'none',
@@ -472,7 +488,7 @@ export function ChartWithOrders({
               boxShadow: '0 4px 12px rgba(25,36,52, 0.15)',
             }}
           >
-            <div style={{ marginBottom: '6px', color: '#295be8', fontWeight: 'bold', fontSize: '11px' }}>
+            <div style={{ marginBottom: '6px', color: 'var(--color-nofx-gold)', fontWeight: 'bold', fontSize: '11px' }}>
               {new Date((tooltipData.time as number) * 1000).toLocaleString(language === 'zh' ? 'zh-CN' : 'en-US', {
                 month: 'short',
                 day: 'numeric',
@@ -481,16 +497,16 @@ export function ChartWithOrders({
               })}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 12px', fontSize: '11px' }}>
-              <span style={{ color: '#707e92' }}>O:</span>
-              <span style={{ color: '#192434', fontWeight: '500' }}>{tooltipData.open?.toFixed(2)}</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>O:</span>
+              <span style={{ color: 'var(--text-primary)', fontWeight: '500' }}>{tooltipData.open?.toFixed(2)}</span>
 
-              <span style={{ color: '#707e92' }}>H:</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>H:</span>
               <span style={{ color: '#2E8B57', fontWeight: '500' }}>{tooltipData.high?.toFixed(2)}</span>
 
-              <span style={{ color: '#707e92' }}>L:</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>L:</span>
               <span style={{ color: '#D6433A', fontWeight: '500' }}>{tooltipData.low?.toFixed(2)}</span>
 
-              <span style={{ color: '#707e92' }}>C:</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>C:</span>
               <span style={{
                 color: tooltipData.close >= tooltipData.open ? '#2E8B57' : '#D6433A',
                 fontWeight: 'bold'
@@ -516,7 +532,7 @@ export function ChartWithOrders({
       )}
 
       {/* Legend */}
-      <div className="flex items-center gap-4 p-4 text-xs" style={{ borderTop: '1px solid rgba(25,36,52, 0.14)', color: '#707e92' }}>
+      <div className="flex items-center gap-4 p-4 text-xs" style={{ borderTop: '1px solid rgba(25,36,52, 0.14)', color: 'var(--text-tertiary)' }}>
         <div className="flex items-center gap-2">
           <span className="font-bold" style={{ color: '#2E8B57' }}>B</span>
           <span>{t('chartWithOrders.buy', language)}</span>

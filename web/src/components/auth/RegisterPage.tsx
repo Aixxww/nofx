@@ -8,6 +8,7 @@ import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { getSystemConfig } from '../../lib/config'
 import { BrandLogo } from '../common/BrandLogo'
+import { ThemeToggle } from '../common/ThemeToggle'
 import { DeepVoidBackground } from '../common/DeepVoidBackground'
 import { RegistrationDisabled } from './RegistrationDisabled'
 import { WhitelistFullPage } from '../common/WhitelistFullPage'
@@ -130,6 +131,7 @@ export function RegisterPage() {
               Back to home
             </span>
           </button>
+          <ThemeToggle />
         </div>
 
         <div className="mb-8 text-center">

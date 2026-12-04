@@ -5,6 +5,8 @@ layer(base);
 
 @import 'tailwindcss';
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-nofx-gold: #295be8;
   --color-nofx-gold-dim: rgba(41,91,232, 0.1);
@@ -178,6 +180,120 @@ html {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/*
+  Dark theme: deep neutral surfaces, the same cobalt accent family
+  (brightened one step for dark contrast), trading green/red lifted for
+  dark backgrounds. Activated by the .dark class on <html> (ThemeContext);
+  every token below mirrors a :root / @theme token above so utilities and
+  var() consumers flip together. Keep the two palettes in sync.
+*/
+.dark {
+  --color-nofx-gold: #4d74e8;
+  --color-nofx-gold-dim: rgba(77, 116, 232, 0.16);
+  --color-nofx-gold-glow: rgba(77, 116, 232, 0.35);
+  --color-nofx-gold-highlight: #6489f5;
+
+  --color-nofx-bg: #0e131c;
+  --color-nofx-bg-deeper: #0a0e15;
+  --color-nofx-bg-lighter: #161e2b;
+
+  --color-nofx-accent: #4d74e8;
+
+  --color-nofx-text: #e8edf5;
+  --color-nofx-text-main: #e8edf5;
+  --color-nofx-text-muted: #93a1b5;
+
+  --color-nofx-success: #3fb27f;
+  --color-nofx-danger: #e5605a;
+
+  --color-gray-200: rgba(232, 237, 245, 0.13);
+
+  --nofx-gold: #4d74e8;
+  --nofx-bg: #0e131c;
+  --nofx-accent: #4d74e8;
+  --nofx-glass: rgba(14, 19, 28, 0.85);
+  --nofx-border: rgba(232, 237, 245, 0.14);
+
+  --background: #0e131c;
+  --header-bg: rgba(14, 19, 28, 0.85);
+
+  --glass-bg: rgba(22, 30, 43, 0.7);
+  --glass-border: rgba(232, 237, 245, 0.12);
+
+  --panel-bg: #161e2b;
+  --panel-bg-hover: #1d2738;
+  --panel-border: rgba(232, 237, 245, 0.13);
+  --panel-border-hover: rgba(77, 116, 232, 0.55);
+
+  --foreground: #e8edf5;
+  --text-primary: #e8edf5;
+  --text-secondary: #a7b3c4;
+  --text-tertiary: #8b99ae;
+  --text-disabled: #5d6b80;
+
+  --binance-green: #3fb27f;
+  --binance-green-bg: rgba(63, 178, 127, 0.14);
+  --binance-green-border: rgba(63, 178, 127, 0.4);
+  --binance-red: #e5605a;
+  --binance-red-bg: rgba(229, 96, 90, 0.14);
+  --binance-red-border: rgba(229, 96, 90, 0.4);
+  --binance-yellow: #4d74e8;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 6px 24px rgba(0, 0, 0, 0.5);
+
+  color-scheme: dark;
+  color: var(--foreground);
+  background-color: var(--background);
+}
+
+.dark ::selection {
+  color: #e8edf5;
+}
+
+/*
+  Components across the app use Tailwind arbitrary values with the light
+  theme's ink color for hairlines (border-[rgba(25,36,52,α)]). On dark
+  surfaces that ink is nearly invisible, so remap the generated utility
+  classes to the dark hairline color at matching strengths.
+*/
+.dark .border-\[rgba\(25\,36\,52\,0\.1\)\],
+.dark .border-\[rgba\(25\,36\,52\,0\.10\)\],
+.dark .border-\[rgba\(25\,36\,52\,0\.12\)\],
+.dark .border-\[rgba\(25\,36\,52\,0\.14\)\] {
+  border-color: rgba(232, 237, 245, 0.13);
+}
+.dark .border-\[rgba\(25\,36\,52\,0\.24\)\] {
+  border-color: rgba(232, 237, 245, 0.22);
+}
+.dark .border-\[rgba\(25\,36\,52\,0\.28\)\] {
+  border-color: rgba(232, 237, 245, 0.26);
+}
+.dark .border-\[rgba\(25\,36\,52\,0\.3\)\] {
+  border-color: rgba(232, 237, 245, 0.3);
+}
+.dark .hover\:border-\[rgba\(25\,36\,52\,0\.24\)\]:hover {
+  border-color: rgba(232, 237, 245, 0.22);
+}
+.dark .divide-\[rgba\(25\,36\,52\,0\.10\)\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(232, 237, 245, 0.13);
+}
+.dark .ring-\[rgba\(25\,36\,52\,0\.08\)\] {
+  --tw-ring-color: rgba(232, 237, 245, 0.1);
+}
+.dark .bg-\[rgba\(25\,36\,52\,0\.06\)\],
+.dark .hover\:bg-\[rgba\(25\,36\,52\,0\.06\)\]:hover {
+  background-color: rgba(232, 237, 245, 0.06);
+}
+.dark .bg-\[rgba\(25\,36\,52\,0\.25\)\] {
+  background-color: rgba(232, 237, 245, 0.25);
+}
+/* The 0.45 class is the alert-dialog scrim: keep it a dark veil in dark mode. */
+.dark .bg-\[rgba\(25\,36\,52\,0\.45\)\] {
+  background-color: rgba(0, 0, 0, 0.6);
 }
 
 /* CRT & Tech Effects */
@@ -458,6 +574,61 @@ body {
 
 .nofx-toast .sonner-close-button:hover {
   color: #192434 !important;
+}
+
+/* Dark toasts: same structure as the cream set, on deep neutral surfaces. */
+.dark .nofx-toast {
+  background: #161e2b !important;
+  border-color: rgba(232, 237, 245, 0.16) !important;
+  color: #e8edf5 !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55) !important;
+}
+
+.dark .nofx-toast .sonner-title {
+  color: #e8edf5 !important;
+}
+
+.dark .nofx-toast .sonner-description {
+  color: #a7b3c4 !important;
+}
+
+.dark .nofx-toast[data-type='success'] {
+  border-color: #3fb27f !important;
+  border-left-color: #3fb27f !important;
+}
+
+.dark .nofx-toast[data-type='success'] .sonner-title {
+  color: #3fb27f !important;
+}
+
+.dark .nofx-toast[data-type='error'] {
+  border-color: #4d74e8 !important;
+  border-left-color: #4d74e8 !important;
+}
+
+.dark .nofx-toast[data-type='error'] .sonner-title {
+  color: #e5605a !important;
+}
+
+.dark .nofx-toast[data-type='warning'],
+.dark .nofx-toast[data-type='info'] {
+  border-color: #d99a26 !important;
+  border-left-color: #d99a26 !important;
+}
+
+.dark .nofx-toast[data-type='warning'] .sonner-title,
+.dark .nofx-toast[data-type='info'] .sonner-title {
+  color: #d99a26 !important;
+}
+
+.dark .nofx-toast .sonner-close-button {
+  background: #161e2b !important;
+  border-color: rgba(232, 237, 245, 0.16) !important;
+  color: #a7b3c4 !important;
+}
+
+.dark .nofx-toast .sonner-close-button:hover {
+  color: #e8edf5 !important;
 }
 
 /* Monospace numbers — use for prices, balances, timestamps, code */

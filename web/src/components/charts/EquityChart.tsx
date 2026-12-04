@@ -66,7 +66,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
     return (
       <div className={embedded ? 'p-6' : 'binance-card p-6'}>
         {!embedded && (
-          <h3 className="text-lg font-semibold mb-6" style={{ color: '#192434' }}>
+          <h3 className="text-lg font-semibold mb-6" style={{ color: 'var(--text-primary)' }}>
             {t('accountEquityCurve', language)}
           </h3>
         )}
@@ -92,7 +92,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             <div className="font-semibold" style={{ color: '#D6433A' }}>
               {t('loadingError', language)}
             </div>
-            <div className="text-sm" style={{ color: '#707e92' }}>
+            <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>
               {error.message}
             </div>
           </div>
@@ -108,11 +108,11 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
     return (
       <div className={embedded ? 'p-6' : 'binance-card p-6'}>
         {!embedded && (
-          <h3 className="text-lg font-semibold mb-6" style={{ color: '#192434' }}>
+          <h3 className="text-lg font-semibold mb-6" style={{ color: 'var(--text-primary)' }}>
             {t('accountEquityCurve', language)}
           </h3>
         )}
-        <div className="text-center py-16" style={{ color: '#707e92' }}>
+        <div className="text-center py-16" style={{ color: 'var(--text-tertiary)' }}>
           <div className="mb-4 flex justify-center opacity-50">
             <BarChart3 className="w-16 h-16" />
           </div>
@@ -189,12 +189,12 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
       return (
         <div
           className="rounded-sm p-3 shadow-xl"
-          style={{ background: '#ffffff', border: '1px solid rgba(25,36,52, 0.14)' }}
+          style={{ background: 'var(--panel-bg)', border: '1px solid var(--panel-border)' }}
         >
-          <div className="text-xs mb-1" style={{ color: '#707e92' }}>
+          <div className="text-xs mb-1" style={{ color: 'var(--text-tertiary)' }}>
             Cycle #{data.cycle != null ? data.cycle : '—'}
           </div>
-          <div className="font-bold mono" style={{ color: '#192434' }}>
+          <div className="font-bold mono" style={{ color: 'var(--text-primary)' }}>
             {data.raw_equity.toFixed(2)} USDT
           </div>
           <div
@@ -219,7 +219,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
           {!embedded && (
             <h3
               className="text-base sm:text-lg font-bold mb-2"
-              style={{ color: '#192434' }}
+              style={{ color: 'var(--text-primary)' }}
             >
               {t('accountEquityCurve', language)}
             </h3>
@@ -227,12 +227,12 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
           <div className="flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-4">
             <span
               className="text-2xl sm:text-3xl font-bold mono"
-              style={{ color: '#192434' }}
+              style={{ color: 'var(--text-primary)' }}
             >
               {account?.total_equity.toFixed(2) || '0.00'}
               <span
                 className="text-base sm:text-lg ml-1"
-                style={{ color: '#707e92' }}
+                style={{ color: 'var(--text-tertiary)' }}
               >
                 USDT
               </span>
@@ -262,7 +262,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
               </span>
               <span
                 className="text-xs sm:text-sm mono"
-                style={{ color: '#707e92' }}
+                style={{ color: 'var(--text-tertiary)' }}
               >
                 ({isProfit ? '+' : ''}
                 {currentValue.raw_pnl.toFixed(2)} USDT)
@@ -274,7 +274,7 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         {/* Display Mode Toggle */}
         <div
           className="flex gap-0.5 sm:gap-1 rounded-sm p-0.5 sm:p-1 self-start sm:self-auto"
-          style={{ background: '#edf1f7', border: '1px solid rgba(25,36,52, 0.14)' }}
+          style={{ background: 'var(--color-nofx-bg-deeper)', border: '1px solid var(--panel-border)' }}
         >
           <button
             onClick={() => setDisplayMode('dollar')}
@@ -282,10 +282,10 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             style={
               displayMode === 'dollar'
                 ? {
-                    background: '#295be8',
+                    background: 'var(--color-nofx-gold)',
                     color: '#f6f8fc',
                   }
-                : { background: 'transparent', color: '#707e92' }
+                : { background: 'transparent', color: 'var(--text-tertiary)' }
             }
           >
             <DollarSign className="w-4 h-4" /> USDT
@@ -296,10 +296,10 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
             style={
               displayMode === 'percent'
                 ? {
-                    background: '#295be8',
+                    background: 'var(--color-nofx-gold)',
                     color: '#f6f8fc',
                   }
-                : { background: 'transparent', color: '#707e92' }
+                : { background: 'transparent', color: 'var(--text-tertiary)' }
             }
           >
             <Percent className="w-4 h-4" />
@@ -406,13 +406,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         >
           <div
             className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
+            style={{ color: 'var(--text-tertiary)' }}
           >
             {t('initialBalance', language)}
           </div>
           <div
             className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {initialBalance.toFixed(2)} USDT
           </div>
@@ -423,13 +423,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         >
           <div
             className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
+            style={{ color: 'var(--text-tertiary)' }}
           >
             {t('currentEquity', language)}
           </div>
           <div
             className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {currentValue.raw_equity.toFixed(2)} USDT
           </div>
@@ -440,13 +440,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         >
           <div
             className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
+            style={{ color: 'var(--text-tertiary)' }}
           >
             {t('historicalCycles', language)}
           </div>
           <div
             className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {validHistory.length} {t('cycles', language)}
           </div>
@@ -457,13 +457,13 @@ export function EquityChart({ traderId, embedded = false }: EquityChartProps) {
         >
           <div
             className="text-xs mb-1 uppercase tracking-wider"
-            style={{ color: '#707e92' }}
+            style={{ color: 'var(--text-tertiary)' }}
           >
             {t('displayRange', language)}
           </div>
           <div
             className="text-xs sm:text-sm font-bold mono"
-            style={{ color: '#192434' }}
+            style={{ color: 'var(--text-primary)' }}
           >
             {validHistory.length > MAX_DISPLAY_POINTS
               ? `${t('recent', language)} ${MAX_DISPLAY_POINTS}`
