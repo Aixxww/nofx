@@ -241,51 +241,8 @@ export const translations = {
     enterHyperliquidMainWalletAddress: 'Enter Main wallet address',
     hyperliquidMainWalletAddressDesc:
       'Main wallet address that holds your trading funds (never expose its private key)',
-    // Aster API Pro Configuration
-    asterApiProTitle: 'Aster API Pro Wallet Configuration',
-    asterApiProDesc:
-      'Use API Pro wallet for secure trading: API wallet signs transactions, main wallet holds funds (never expose main wallet private key)',
-    asterUserDesc:
-      'Main wallet address - The EVM wallet address you use to log in to Aster (Note: Only EVM wallets are supported)',
-    asterSignerDesc:
-      'API Pro wallet address (0x...) - Generate from https://www.asterdex.com/en/api-wallet',
-    asterPrivateKeyDesc:
-      'API Pro wallet private key - Get from https://www.asterdex.com/en/api-wallet (only used locally for signing, never transmitted)',
-    asterUsdtWarning:
-      'Important: Aster only tracks USDT balance. Please ensure you use USDT as margin currency to avoid P&L calculation errors caused by price fluctuations of other assets (BNB, ETH, etc.)',
-    asterUserLabel: 'Main Wallet Address',
-    asterSignerLabel: 'API Pro Wallet Address',
-    asterPrivateKeyLabel: 'API Pro Wallet Private Key',
-    enterAsterUser: 'Enter main wallet address (0x...)',
-    enterAsterSigner: 'Enter API Pro wallet address (0x...)',
-    enterAsterPrivateKey: 'Enter API Pro wallet private key',
-
-    // LIGHTER Configuration
-    lighterWalletAddress: 'L1 Wallet Address',
-    lighterPrivateKey: 'L1 Private Key',
-    lighterApiKeyPrivateKey: 'API Key Private Key',
-    enterLighterWalletAddress: 'Enter Ethereum wallet address (0x...)',
-    enterLighterPrivateKey: 'Enter L1 private key (32 bytes)',
-    enterLighterApiKeyPrivateKey:
-      'Enter API Key private key (40 bytes, optional)',
-    lighterWalletAddressDesc:
-      'Your Ethereum wallet address for account identification',
-    lighterPrivateKeyDesc:
-      'L1 private key for account identification (32-byte ECDSA key)',
-    lighterApiKeyPrivateKeyDesc:
-      'API Key private key for transaction signing (40-byte Poseidon2 key)',
-    lighterApiKeyOptionalNote:
-      'Without API Key, system will use limited V1 mode',
-    lighterV1Description:
-      'Basic Mode - Limited functionality, testing framework only',
-    lighterV2Description:
-      'Full Mode - Supports Poseidon2 signing and real trading',
-    lighterPrivateKeyImported: 'LIGHTER private key imported',
-
     // Exchange names
     hyperliquidExchangeName: 'Hyperliquid',
-    asterExchangeName: 'Aster DEX',
-
     // Secure input
     secureInputButton: 'Secure Input',
     secureInputReenter: 'Re-enter Securely',
@@ -500,9 +457,7 @@ export const translations = {
     loginNow: 'Sign in now',
     forgotPassword: 'Forgot password?',
     forgotAccount: 'Forgot account?',
-    forgotAccountConfirm:
-      '⚠️ This will permanently delete EVERYTHING: users, traders, strategies, AI model API keys, exchange API keys, and your CLAW402 wallet. Export anything you need to keep (especially wallet private keys) BEFORE continuing. Re-registration will NOT restore them. Continue?',
-    forgotAccountSuccess:
+      forgotAccountSuccess:
       'Account reset successful! You can now register a new account.',
     rememberMe: 'Remember me',
     resetPassword: 'Reset Password',
@@ -556,10 +511,6 @@ export const translations = {
     githubStarsInDays: '2.5K+ GitHub Stars in 3 days',
     heroTitle1: 'Read the Market.',
     heroTitle2: 'Write the Trade.',
-    heroDescription:
-      'NOFX is the future standard for AI trading — an open, community-driven agentic trading OS. Supporting Binance, Aster DEX and other exchanges, self-hosted, multi-agent competition, let AI automatically make decisions, execute and optimize trades for you.',
-    poweredBy: 'Powered by Aster DEX and Binance.',
-
     // Landing Page CTA
     readyToDefine: 'Ready to define the future of AI trading?',
     startWithCrypto:
@@ -637,18 +588,11 @@ export const translations = {
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
-    // Footer Section
-    futureStandardAI: 'The future standard of AI trading',
-    links: 'Links',
-    resources: 'Resources',
-    documentation: 'Documentation',
+  links: 'Links',
+      documentation: 'Documentation',
     supporters: 'Supporters',
     strategicInvestment: '(Strategic Investment)',
 
-    // Login Modal
-    accessNofxPlatform: 'Access NOFX Platform',
-    loginRegisterPrompt:
-      'Please login or register to access the full AI trading platform',
     registerNewAccount: 'Register New Account',
 
     // Candidate Coins Warnings
@@ -1044,49 +988,20 @@ export const translations = {
       selectModel: 'Select Model',
       configure: 'Configure',
       configureApi: 'Configure API',
-      configureWallet: 'Configure Wallet',
-      chooseProvider: 'Choose Your AI Provider',
-      claw402EntryDesc:
-        'Recommended default path. Use Base USDC pay-per-call instead of managing API keys.',
-      otherApiEntry: 'Other API Providers',
+          chooseProvider: 'Choose Your AI Provider',
+          otherApiEntry: 'Other API Providers',
       otherApiEntryDesc:
         'Use your own API key for OpenAI, Claude, Gemini, DeepSeek, and more.',
-      payPerCall: 'Pay-as-you-go USDC · All AI Models · No API Key',
-      recommended: 'Best',
-      allModelsClaw: 'Pay-as-you-go with USDC — supports all major AI models',
-      selectAiModel: 'Choose AI Model',
-      allModelsUnified:
-        'All models unified via Claw402. Switch anytime after setup.',
-      setupWallet: 'Setup Wallet',
-      walletInfo: 'Claw402 uses USDC on Base chain. You need an EVM wallet.',
-      exportKey: 'Export private key from MetaMask, Rabby, etc.',
-      dedicatedWallet:
-        'Recommended: create a dedicated wallet with a small USDC balance',
-      walletPrivateKey: 'Wallet Private Key (Base Chain EVM)',
-      privateKeyNote:
-        'Private key is only used locally for signing. Never uploaded. No ETH or gas needed.',
-      howToFundUsdc: 'How to Fund USDC',
-      fundStep1:
-        'Withdraw USDC from exchange (Binance/OKX/Coinbase) to your wallet',
-      fundStep2: 'Select Base network (very low fees)',
-      fundStep3: '$5-10 USDC lasts a long time (~$0.003/call)',
-      back: 'Back',
+          recommended: 'Best',
+          selectAiModel: 'Choose AI Model',
+                                                  back: 'Back',
       startTrading: 'Start Trading',
       modelsConfigured: 'Models with gold badge are already configured',
       getStarted: 'Get Started',
       getApiKey: 'Get API Key',
-      walletPrivateKeyLabel: 'Wallet Private Key *',
-      selectModelLabel: 'Select Model',
+          selectModelLabel: 'Select Model',
       validating: 'Validating...',
-      walletAddress: 'Wallet Address',
-      usdcBalance: 'Base USDC Balance',
-      claw402Connected: 'claw402 Connected',
-      claw402Unreachable: 'claw402 Unreachable',
-      depositUsdc: 'Deposit USDC to this address on Base chain',
-      invalidKeyPrefix: 'Please add 0x at the beginning',
-      invalidKeyLength: 'Should be 66 characters, currently',
-      invalidKeyChars: 'Contains invalid characters',
-      testConnection: 'Test Connection',
+                                      testConnection: 'Test Connection',
       testingConnection: 'Testing...',
     },
 
@@ -1104,9 +1019,7 @@ export const translations = {
       pleaseEnterAccountName: 'Please enter account name',
       useBinanceFuturesApi: 'Use "Spot & Futures Trading" API',
       viewTutorial: 'View Tutorial',
-      lighterApiKeySetup: 'Lighter API Key Setup',
-      lighterApiKeyDesc: 'Generate an API Key on Lighter website',
-      apiKeyIndex: 'API Key Index',
+              apiKeyIndex: 'API Key Index',
       apiKeyIndexTooltip: 'API Key index starts from 0',
       back: 'Back',
     },
@@ -1365,46 +1278,8 @@ export const translations = {
     enterHyperliquidMainWalletAddress: '输入主钱包地址',
     hyperliquidMainWalletAddressDesc:
       '持有交易资金的主钱包地址（永不暴露其私钥）',
-    // Aster API Pro 配置
-    asterApiProTitle: 'Aster API Pro 代理钱包配置',
-    asterApiProDesc:
-      '使用 API Pro 代理钱包安全交易：代理钱包用于签名交易，主钱包持有资金（永不暴露主钱包私钥）',
-    asterUserDesc:
-      '主钱包地址 - 您用于登录 Aster 的 EVM 钱包地址（仅支持 EVM 钱包）',
-    asterSignerDesc:
-      'API Pro 代理钱包地址 (0x...) - 从 https://www.asterdex.com/zh-CN/api-wallet 生成',
-    asterPrivateKeyDesc:
-      'API Pro 代理钱包私钥 - 从 https://www.asterdex.com/zh-CN/api-wallet 获取（仅在本地用于签名，不会被传输）',
-    asterUsdtWarning:
-      '重要提示：Aster 仅统计 USDT 余额。请确保您使用 USDT 作为保证金币种，避免其他资产（BNB、ETH等）的价格波动导致盈亏统计错误',
-    asterUserLabel: '主钱包地址',
-    asterSignerLabel: 'API Pro 代理钱包地址',
-    asterPrivateKeyLabel: 'API Pro 代理钱包私钥',
-    enterAsterUser: '输入主钱包地址 (0x...)',
-    enterAsterSigner: '输入 API Pro 代理钱包地址 (0x...)',
-    enterAsterPrivateKey: '输入 API Pro 代理钱包私钥',
-
-    // LIGHTER 配置
-    lighterWalletAddress: 'L1 錢包地址',
-    lighterPrivateKey: 'L1 私鑰',
-    lighterApiKeyPrivateKey: 'API Key 私鑰',
-    enterLighterWalletAddress: '請輸入以太坊錢包地址（0x...）',
-    enterLighterPrivateKey: '請輸入 L1 私鑰（32 字節）',
-    enterLighterApiKeyPrivateKey: '請輸入 API Key 私鑰（40 字節，可選）',
-    lighterWalletAddressDesc: '您的以太坊錢包地址，用於識別賬戶',
-    lighterPrivateKeyDesc: 'L1 私鑰用於賬戶識別（32 字節 ECDSA 私鑰）',
-    lighterApiKeyPrivateKeyDesc:
-      'API Key 私鑰用於簽名交易（40 字節 Poseidon2 私鑰）',
-    lighterApiKeyOptionalNote:
-      '如果不提供 API Key，系統將使用功能受限的 V1 模式',
-    lighterV1Description: '基本模式 - 功能受限，僅用於測試框架',
-    lighterV2Description: '完整模式 - 支持 Poseidon2 簽名和真實交易',
-    lighterPrivateKeyImported: 'LIGHTER 私鑰已導入',
-
     // Exchange names
     hyperliquidExchangeName: 'Hyperliquid',
-    asterExchangeName: 'Aster DEX',
-
     // Secure input
     secureInputButton: '安全输入',
     secureInputReenter: '重新安全输入',
@@ -1595,9 +1470,7 @@ export const translations = {
     loginNow: '立即登录',
     forgotPassword: '忘记密码？',
     forgotAccount: '忘记账户？',
-    forgotAccountConfirm:
-      '⚠️ 这将永久删除全部数据：用户、Trader、策略、AI 模型 API Key、交易所 API Key，以及您的 CLAW402 钱包。请务必在继续前导出需要保留的内容（尤其是钱包私钥）。重新注册不会恢复任何数据。确定要继续吗？',
-    forgotAccountSuccess: '账户已重置！现在可以注册新账户了。',
+      forgotAccountSuccess: '账户已重置！现在可以注册新账户了。',
     rememberMe: '记住我',
     resetPassword: '重置密码',
     resetPasswordTitle: '重置您的密码',
@@ -1648,10 +1521,6 @@ export const translations = {
     githubStarsInDays: '3 天内 2.5K+ GitHub Stars',
     heroTitle1: 'Read the Market.',
     heroTitle2: 'Write the Trade.',
-    heroDescription:
-      'NOFX 是 AI 交易的未来标准——一个开放、社区驱动的代理式交易操作系统。支持 Binance、Aster DEX 等交易所，自托管、多代理竞争，让 AI 为你自动决策、执行和优化交易。',
-    poweredBy: '由 Aster DEX 和 Binance 提供支持。',
-
     // Landing Page CTA
     readyToDefine: '准备好定义 AI 交易的未来吗？',
     startWithCrypto:
@@ -1719,17 +1588,11 @@ export const translations = {
 
     // Community Section (testimonials are kept as-is since they are quotes)
 
-    // Footer Section
-    futureStandardAI: 'AI 交易的未来标准',
-    links: '链接',
-    resources: '资源',
-    documentation: '文档',
+  links: '链接',
+      documentation: '文档',
     supporters: '支持方',
     strategicInvestment: '(战略投资)',
 
-    // Login Modal
-    accessNofxPlatform: '访问 NOFX 平台',
-    loginRegisterPrompt: '请选择登录或注册以访问完整的 AI 交易平台',
     registerNewAccount: '注册新账号',
 
     // Candidate Coins Warnings
@@ -2108,46 +1971,20 @@ export const translations = {
       selectModel: '选择模型',
       configure: '配置',
       configureApi: '配置 API',
-      configureWallet: '配置钱包',
-      chooseProvider: '选择 AI 模型提供商',
-      claw402EntryDesc:
-        '默认推荐走这条路。直接用 Base USDC 按次付费，不需要自己管理 API Key。',
-      otherApiEntry: '其他 API 模型',
+          chooseProvider: '选择 AI 模型提供商',
+          otherApiEntry: '其他 API 模型',
       otherApiEntryDesc:
         '如果你已经有自己的 OpenAI、Claude、Gemini、DeepSeek 等 API Key，再从这里进入。',
-      payPerCall: 'USDC 按量付费 · 支持全部 AI 模型 · 无需 API Key',
-      recommended: '推荐',
-      allModelsClaw: '用 USDC 按量付费，支持所有主流 AI 模型',
-      selectAiModel: '① 选择 AI 模型',
-      allModelsUnified: '所有模型通过 Claw402 统一调用，创建后可随时切换',
-      setupWallet: '② 设置钱包',
-      walletInfo: '💡 Claw402 使用 Base 链上的 USDC 付费，你需要一个 EVM 钱包',
-      exportKey: '可以用 MetaMask、Rabby 等钱包导出私钥',
-      dedicatedWallet: '建议新建一个专用钱包，充入少量 USDC 即可',
-      walletPrivateKey: '钱包私钥（Base 链 EVM）',
-      privateKeyNote:
-        '私钥仅在本地签名使用，不会上传或发送交易。无需 ETH，无 Gas 费用。',
-      howToFundUsdc: '如何充值 USDC',
-      fundStep1: '从交易所（Binance / OKX / Coinbase）提 USDC 到你的钱包地址',
-      fundStep2: '选择 Base 网络（手续费极低）',
-      fundStep3: '充入 $5-10 USDC 即可使用很长时间（约 $0.003/次调用）',
-      back: '返回',
+          recommended: '推荐',
+          selectAiModel: '① 选择 AI 模型',
+                                                  back: '返回',
       startTrading: '开始交易',
       modelsConfigured: '带金色标记的模型已配置',
       getStarted: '开始使用',
       getApiKey: '获取 API Key',
-      walletPrivateKeyLabel: '钱包私钥 *',
-      selectModelLabel: '选择模型',
+          selectModelLabel: '选择模型',
       validating: '验证中...',
-      walletAddress: '钱包地址',
-      usdcBalance: 'Base USDC 余额',
-      claw402Connected: 'claw402 已连接',
-      claw402Unreachable: 'claw402 不可达',
-      depositUsdc: '请往此地址充值 Base 链 USDC',
-      invalidKeyPrefix: '请在开头加 0x',
-      invalidKeyLength: '应为 66 个字符，当前',
-      invalidKeyChars: '包含非法字符',
-      testConnection: '测试连接',
+                                      testConnection: '测试连接',
       testingConnection: '测试中...',
     },
 
@@ -2164,9 +2001,7 @@ export const translations = {
       pleaseEnterAccountName: '请输入账户名称',
       useBinanceFuturesApi: '币安用户必读：使用「现货与合约交易」API',
       viewTutorial: '查看官方教程',
-      lighterApiKeySetup: 'Lighter API Key 配置',
-      lighterApiKeyDesc: '请在 Lighter 网站生成 API Key',
-      apiKeyIndex: 'API Key 索引',
+              apiKeyIndex: 'API Key 索引',
       apiKeyIndexTooltip: 'API Key 索引从0开始',
       back: '返回',
     },
@@ -2434,46 +2269,8 @@ export const translations = {
     enterHyperliquidMainWalletAddress: 'Masukkan alamat wallet utama',
     hyperliquidMainWalletAddressDesc:
       'Alamat wallet utama yang menyimpan dana trading Anda (jangan pernah ekspos private key-nya)',
-    asterApiProTitle: 'Konfigurasi Wallet API Pro Aster',
-    asterApiProDesc:
-      'Gunakan wallet API Pro untuk trading aman: Wallet API menandatangani transaksi, wallet utama menyimpan dana (jangan pernah ekspos private key wallet utama)',
-    asterUserDesc:
-      'Alamat wallet utama - Alamat wallet EVM yang Anda gunakan untuk login ke Aster (Catatan: Hanya wallet EVM yang didukung)',
-    asterSignerDesc:
-      'Alamat wallet API Pro (0x...) - Buat dari https://www.asterdex.com/en/api-wallet',
-    asterPrivateKeyDesc:
-      'Private key wallet API Pro - Dapatkan dari https://www.asterdex.com/en/api-wallet (hanya digunakan lokal untuk penandatanganan, tidak pernah ditransmisikan)',
-    asterUsdtWarning:
-      'Penting: Aster hanya melacak saldo USDT. Pastikan Anda menggunakan USDT sebagai mata uang margin untuk menghindari kesalahan perhitungan L/R akibat fluktuasi harga aset lain (BNB, ETH, dll.)',
-    asterUserLabel: 'Alamat Wallet Utama',
-    asterSignerLabel: 'Alamat Wallet API Pro',
-    asterPrivateKeyLabel: 'Private Key Wallet API Pro',
-    enterAsterUser: 'Masukkan alamat wallet utama (0x...)',
-    enterAsterSigner: 'Masukkan alamat wallet API Pro (0x...)',
-    enterAsterPrivateKey: 'Masukkan private key wallet API Pro',
-    lighterWalletAddress: 'Alamat Wallet L1',
-    lighterPrivateKey: 'Private Key L1',
-    lighterApiKeyPrivateKey: 'Private Key API Key',
-    enterLighterWalletAddress: 'Masukkan alamat wallet Ethereum (0x...)',
-    enterLighterPrivateKey: 'Masukkan private key L1 (32 byte)',
-    enterLighterApiKeyPrivateKey:
-      'Masukkan private key API Key (40 byte, opsional)',
-    lighterWalletAddressDesc:
-      'Alamat wallet Ethereum Anda untuk identifikasi akun',
-    lighterPrivateKeyDesc:
-      'Private key L1 untuk identifikasi akun (kunci ECDSA 32 byte)',
-    lighterApiKeyPrivateKeyDesc:
-      'Private key API Key untuk penandatanganan transaksi (kunci Poseidon2 40 byte)',
-    lighterApiKeyOptionalNote:
-      'Tanpa API Key, sistem akan menggunakan mode V1 terbatas',
-    lighterV1Description:
-      'Mode Dasar - Fungsionalitas terbatas, hanya framework pengujian',
-    lighterV2Description:
-      'Mode Lengkap - Mendukung penandatanganan Poseidon2 dan trading nyata',
-    lighterPrivateKeyImported: 'Private key LIGHTER telah diimpor',
-    hyperliquidExchangeName: 'Hyperliquid',
-    asterExchangeName: 'Aster DEX',
-    secureInputButton: 'Input Aman',
+                                                      hyperliquidExchangeName: 'Hyperliquid',
+      secureInputButton: 'Input Aman',
     secureInputReenter: 'Masukkan Ulang dengan Aman',
     secureInputClear: 'Hapus',
     secureInputHint:
@@ -2679,9 +2476,7 @@ export const translations = {
     loginNow: 'Masuk sekarang',
     forgotPassword: 'Lupa kata sandi?',
     forgotAccount: 'Lupa akun?',
-    forgotAccountConfirm:
-      '⚠️ Ini akan MENGHAPUS PERMANEN semua data: pengguna, trader, strategi, kunci API model AI, kunci API bursa, dan dompet CLAW402 Anda. Ekspor apa pun yang ingin Anda simpan (terutama kunci privat dompet) SEBELUM melanjutkan. Pendaftaran ulang TIDAK akan memulihkannya. Lanjutkan?',
-    forgotAccountSuccess:
+      forgotAccountSuccess:
       'Akun berhasil direset! Anda sekarang dapat mendaftar akun baru.',
     rememberMe: 'Ingat saya',
     resetPassword: 'Reset Kata Sandi',
@@ -2733,10 +2528,7 @@ export const translations = {
     githubStarsInDays: '2.5K+ GitHub Stars dalam 3 hari',
     heroTitle1: 'Read the Market.',
     heroTitle2: 'Write the Trade.',
-    heroDescription:
-      'NOFX adalah standar masa depan untuk trading AI — OS trading agensi yang terbuka dan didorong komunitas. Mendukung Binance, Aster DEX dan bursa lainnya, self-hosted, kompetisi multi-agen, biarkan AI secara otomatis membuat keputusan, mengeksekusi dan mengoptimalkan trading untuk Anda.',
-    poweredBy: 'Didukung oleh Aster DEX dan Binance.',
-    readyToDefine: 'Siap mendefinisikan masa depan trading AI?',
+        readyToDefine: 'Siap mendefinisikan masa depan trading AI?',
     startWithCrypto:
       'Dimulai dari pasar kripto, berkembang ke TradFi. NOFX adalah infrastruktur AgentFi.',
     getStartedNow: 'Mulai Sekarang',
@@ -2802,16 +2594,11 @@ export const translations = {
     importantRiskWarning: 'Peringatan Risiko Penting',
     riskWarningText:
       'Branch dev tidak stabil, jangan gunakan dana yang tidak sanggup Anda rugi. NOFX non-custodial, tanpa strategi resmi. Trading memiliki risiko, investasi dengan hati-hati.',
-    futureStandardAI: 'Standar masa depan trading AI',
-    links: 'Tautan',
-    resources: 'Sumber Daya',
-    documentation: 'Dokumentasi',
+      links: 'Tautan',
+      documentation: 'Dokumentasi',
     supporters: 'Pendukung',
     strategicInvestment: '(Investasi Strategis)',
-    accessNofxPlatform: 'Akses Platform NOFX',
-    loginRegisterPrompt:
-      'Silakan masuk atau daftar untuk mengakses platform trading AI lengkap',
-    registerNewAccount: 'Daftar Akun Baru',
+        registerNewAccount: 'Daftar Akun Baru',
     candidateCoins: 'Koin Kandidat',
     candidateCoinsZeroWarning: 'Jumlah Koin Kandidat adalah 0',
     possibleReasons: 'Kemungkinan Penyebab:',
@@ -3168,51 +2955,20 @@ export const translations = {
       selectModel: 'Pilih Model',
       configure: 'Konfigurasi',
       configureApi: 'Konfigurasi API',
-      configureWallet: 'Konfigurasi Wallet',
-      chooseProvider: 'Pilih Penyedia AI Anda',
-      claw402EntryDesc:
-        'Jalur default yang direkomendasikan. Gunakan Base USDC bayar per panggilan tanpa mengelola API key.',
-      otherApiEntry: 'Penyedia API Lain',
+          chooseProvider: 'Pilih Penyedia AI Anda',
+          otherApiEntry: 'Penyedia API Lain',
       otherApiEntryDesc:
         'Gunakan API key Anda sendiri untuk OpenAI, Claude, Gemini, DeepSeek, dan lainnya.',
-      payPerCall:
-        'Bayar sesuai pemakaian USDC · Semua Model AI · Tanpa API Key',
-      recommended: 'Terbaik',
-      allModelsClaw:
-        'Bayar per panggilan dengan USDC — mendukung semua model AI utama',
-      selectAiModel: 'Pilih Model AI',
-      allModelsUnified:
-        'Semua model terpadu via Claw402. Ganti kapan saja setelah setup.',
-      setupWallet: 'Setup Wallet',
-      walletInfo:
-        'Claw402 menggunakan USDC di Base chain. Anda memerlukan wallet EVM.',
-      exportKey: 'Ekspor private key dari MetaMask, Rabby, dll.',
-      dedicatedWallet: 'Disarankan: buat wallet khusus dengan saldo USDC kecil',
-      walletPrivateKey: 'Private Key Wallet (Base Chain EVM)',
-      privateKeyNote:
-        'Private key hanya digunakan untuk signing lokal. Tidak pernah diunggah. Tidak perlu ETH atau gas.',
-      howToFundUsdc: 'Cara Mengisi USDC',
-      fundStep1:
-        'Tarik USDC dari exchange (Binance/OKX/Coinbase) ke wallet Anda',
-      fundStep2: 'Pilih jaringan Base (biaya sangat rendah)',
-      fundStep3: '$5-10 USDC cukup untuk waktu lama (~$0.003/panggilan)',
-      back: 'Kembali',
+          recommended: 'Terbaik',
+          selectAiModel: 'Pilih Model AI',
+                                                  back: 'Kembali',
       startTrading: 'Mulai Trading',
       modelsConfigured: 'Model dengan lencana emas sudah dikonfigurasi',
       getStarted: 'Mulai',
       getApiKey: 'Dapatkan API Key',
-      walletPrivateKeyLabel: 'Private Key Wallet *',
-      selectModelLabel: 'Pilih Model',
+          selectModelLabel: 'Pilih Model',
       validating: 'Memvalidasi...',
-      walletAddress: 'Alamat Wallet',
-      usdcBalance: 'Saldo Base USDC',
-      claw402Connected: 'claw402 Terhubung',
-      claw402Unreachable: 'claw402 Tidak Dapat Dijangkau',
-      depositUsdc: 'Deposit USDC ke alamat ini di Base chain',
-      invalidKeyPrefix: 'Tambahkan 0x di awal',
-      invalidKeyLength: 'Harus 66 karakter, saat ini',
-      invalidKeyChars: 'Mengandung karakter tidak valid',
-      testConnection: 'Tes Koneksi',
+                                      testConnection: 'Tes Koneksi',
       testingConnection: 'Menguji...',
     },
 
@@ -3229,9 +2985,7 @@ export const translations = {
       pleaseEnterAccountName: 'Silakan masukkan nama akun',
       useBinanceFuturesApi: 'Gunakan API "Spot & Futures Trading"',
       viewTutorial: 'Lihat Tutorial',
-      lighterApiKeySetup: 'Setup API Key Lighter',
-      lighterApiKeyDesc: 'Buat API Key di situs Lighter',
-      apiKeyIndex: 'Indeks API Key',
+              apiKeyIndex: 'Indeks API Key',
       apiKeyIndexTooltip: 'Indeks API Key dimulai dari 0',
       back: 'Kembali',
     },

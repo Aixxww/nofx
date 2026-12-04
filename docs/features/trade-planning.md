@@ -12,8 +12,8 @@ running strategy and not a historical backtesting requirement.
    copy vendor assets into generated `web/public/charting_library/`.
 3. Log in and open **Frontier** (`/frontier`; `/planning` remains an alias) in the navigation.
 4. Select an existing enabled Binance USDT perpetual account or Hyperliquid
-   mainnet account. Hyperliquid uses NOFX's existing owner wallet, agent and
-   builder authorization. Select an existing enabled NOFX AI configuration.
+   mainnet account. Hyperliquid uses NOFX's existing owner wallet and agent
+   authorization. Select an existing enabled NOFX AI configuration.
 5. Open a native symbol (`BTCUSDT`, `BTC`, or `xyz:GOOGL` on its matching venue),
    choose a chart timeframe, then describe the trade to compare. Selecting one
    candidate clears the other candidates' chart overlays. Comparison displays
@@ -45,7 +45,7 @@ Preferences cannot lower the submitted hard risk limits.
   minimum notional, budget and book-liquidity checks. Partial fills may leave
   quantities too small for an exchange protection order; failures require
   immediate manual intervention. Stops do not guarantee a maximum realized loss.
-- Actual equity, available balance, fees (including Hyperliquid builder fees),
+- Actual equity, available balance, fees,
   fresh book and account identity are rechecked at execution. Existing positions
   or pending orders on the symbol are blocked. Automatic NOFX traders cannot
   start on a leased planning account, including manager/restoration launch paths.
@@ -129,7 +129,7 @@ shown as requiring payment reconciliation, never as an instruction to resend.
 Validation does not submit real transactions. The owner separately authorized
 a direct merge to main after successful checks; no PR is created.
 
-## Builder and Broker routing
+## Order routing
 
 The AI and connected-account configuration are NOFX's existing per-user records.
 Approved plans now call NOFX's exchange traders through the shared
@@ -138,7 +138,7 @@ it contains no exchange SDK or signing/submission code. The original NOFX
 `PlaceLimitOrder` entry points also call the same `SubmitOrder` implementation.
 Binance uses the common credential/client factory (including NOFX hooks) without
 changing position mode when opening the workspace. Hyperliquid uses the existing
-trader, wallet authorization and Builder submission helper.
+trader and wallet/agent authorization.
 
 Single limits, weighted ladders and TWAP remain planning/scheduling choices:
 only the approved basket is released into the shared order API. Approval,
@@ -156,19 +156,14 @@ with planning: missing orders are errors, not presumed fills. The status
 endpoint does not supply weighted average fill price or commission; those
 fields remain zero until filled-trade data supplies them.
 
-Hyperliquid planning entry and protective orders carry the existing NOFX
-`defaultBuilder` address and fee (50 tenths of a basis point = 0.05%). Binance
-entry and protective orders use the same `x-KzrpZaP9` prefix as NOFX automatic
-orders. The prefix is shared as a constant, and a lossless base64url encoding of
-the durable 128-bit ID keeps the complete client ID within 32 characters. Native
-routing IDs are persisted before sending, and reused for querying/canceling;
-historical untagged orders keep their original lookup ID.
-
-These fields establish requested routing, not verified earnings. Builder fees
-belong to the configured builder, and Binance rebate eligibility belongs to the
-registered Link/Broker account. Neither account ownership nor successful rebate
-settlement has been verified here. No real order or fee receipt was produced by
-the tests.
+Hyperliquid planning entry and protective orders carry no builder routing:
+orders are submitted without a builder address or builder fee. Binance
+entry and protective orders use the same neutral `nf` client-ID prefix as
+NOFX automatic orders. The prefix is shared as a constant, and a lossless
+base64url encoding of the durable 128-bit ID keeps the complete client ID
+within 32 characters. Native routing IDs are persisted before sending, and
+reused for querying/canceling; historical orders carrying the legacy prefix
+keep their original lookup ID.
 
 
 ## Paid data, language and request completion
@@ -364,7 +359,7 @@ owner. It requires encrypted storage, does not write process-global credentials
 or .env, does not adopt other users' wallets, and does not export the private
 key. Balance reads distinguish an unknown RPC result from zero. The deposit
 QR/address uses Base USDC; exchange funds remain separate. Hyperliquid reuses
-NOFX's existing wallet/Agent/Builder authorization UI. Binance reuses encrypted
+NOFX's existing wallet/Agent authorization UI. Binance reuses encrypted
 NOFX API-key configuration, restricted here to mainnet Futures. Neither flow
 starts Autopilot or submits an order. Live permissions, fees, balances and risk
 remain subject to order review and execution preflight.

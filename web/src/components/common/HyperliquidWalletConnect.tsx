@@ -1170,9 +1170,8 @@ export function HyperliquidWalletConnect({
                     funds.
                   </p>
                   <p className="mt-1 text-[11px] leading-5 text-nofx-text-muted">
-                    Two wallet approvals: authorize the NOFX Agent, then approve
-                    a maximum 0.05% builder fee. Your main wallet key never
-                    leaves your wallet.
+                    One wallet approval: authorize the NOFX Agent. Your main
+                    wallet key never leaves your wallet.
                   </p>
                 </div>
               </div>
