@@ -190,7 +190,7 @@ func runStandardTests(t *testing.T, exchangeName string) {
 
 // TestAllExchangesStandardScenarios runs standard scenarios for all exchanges
 func TestAllExchangesStandardScenarios(t *testing.T) {
-	exchanges := []string{"hyperliquid", "binance", "bybit", "okx", "bitget", "aster", "lighter"}
+	exchanges := []string{"hyperliquid", "binance", "okx"}
 
 	for _, exchange := range exchanges {
 		t.Run(exchange, func(t *testing.T) {
