@@ -58,44 +58,6 @@ func (s *Server) handleEstimateTokens(c *gin.Context) {
 	c.JSON(http.StatusOK, estimate)
 }
 
-// handlePublicStrategies Get public strategies for strategy market (no auth required)
-func (s *Server) handlePublicStrategies(c *gin.Context) {
-	strategies, err := s.store.Strategy().ListPublic()
-	if err != nil {
-		SafeInternalError(c, "Failed to get public strategies", err)
-		return
-	}
-
-	// Convert to frontend format with visibility control
-	result := make([]gin.H, 0, len(strategies))
-	for _, st := range strategies {
-		item := gin.H{
-			"id":             st.ID,
-			"name":           st.Name,
-			"description":    st.Description,
-			"author_email":   "", // Will be filled if we have user info
-			"is_public":      st.IsPublic,
-			"config_visible": st.ConfigVisible,
-			"created_at":     st.CreatedAt,
-			"updated_at":     st.UpdatedAt,
-		}
-
-		// Only include config if config_visible is true
-		if st.ConfigVisible {
-			var config store.StrategyConfig
-			json.Unmarshal([]byte(st.Config), &config)
-			attachPublishConfig(&config, st)
-			item["config"] = config
-		}
-
-		result = append(result, item)
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"strategies": result,
-	})
-}
-
 // handleGetStrategies Get strategy list
 func (s *Server) handleGetStrategies(c *gin.Context) {
 	userID := c.GetString("user_id")

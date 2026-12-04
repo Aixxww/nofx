@@ -1149,18 +1149,6 @@ func (s *StrategyStore) List(userID string) ([]*Strategy, error) {
 	return strategies, nil
 }
 
-// ListPublic get all public strategies for the strategy market
-func (s *StrategyStore) ListPublic() ([]*Strategy, error) {
-	var strategies []*Strategy
-	err := s.db.Where("is_public = ?", true).
-		Order("created_at DESC").
-		Find(&strategies).Error
-	if err != nil {
-		return nil, err
-	}
-	return strategies, nil
-}
-
 // Get get a single strategy
 func (s *StrategyStore) Get(userID, id string) (*Strategy, error) {
 	var st Strategy
