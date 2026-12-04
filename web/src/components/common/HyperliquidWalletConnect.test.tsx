@@ -156,7 +156,7 @@ describe('Hyperliquid guided connection', () => {
     expect(
       screen.getByText(/trade-only access; it can never withdraw your funds/i)
     ).toBeTruthy()
-    expect(screen.getByText(/two wallet approvals/i)).toBeTruthy()
+    expect(screen.getByText(/one wallet approval/i)).toBeTruthy()
   })
 
   it('prepares the agent after wallet connect and saves automatically after both approvals', async () => {
