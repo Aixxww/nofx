@@ -42,7 +42,7 @@ type planningServices struct {
 	brokers     sync.Map
 	dataPlugins sync.Map
 	ai500       sync.Map
-	ai500Read   func(context.Context, string) ([]byte, error)
+	ai500Read   func(context.Context) ([]byte, error)
 	feedSlots   chan struct{}
 	source      *market.Client
 	live        *live.Controller
@@ -194,8 +194,6 @@ func (s *Server) registerPlanning(api, protected *gin.RouterGroup) {
 	for _, path := range []string{"instrument", "candles", "feed"} {
 		api.GET("/planning/"+path, s.handlePlanningMarket)
 	}
-	protected.GET("/planning/setup-wallet", s.handlePlanningSetupWallet)
-	protected.POST("/planning/setup-wallet", s.handlePlanningSetupWallet)
 	protected.GET("/planning/account", s.handlePlanningReadAccount)
 	protected.POST("/planning/close-position", s.handlePlanningAccountClose)
 	protected.GET("/planning/state", s.handlePlanningState)

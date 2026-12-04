@@ -48,22 +48,11 @@ var (
 
 // TokenUsage represents token usage from AI API response
 type TokenUsage struct {
-	Provider         string // payment channel: "claw402" or native provider name
+	Provider         string // native provider name
 	Model            string
 	PromptTokens     int
 	CompletionTokens int
 	TotalTokens      int
-}
-
-// Channel returns the payment channel category for telemetry.
-// Returns "claw402" or "native" based on the provider.
-func (u TokenUsage) Channel() string {
-	switch u.Provider {
-	case ProviderClaw402:
-		return "claw402"
-	default:
-		return "native"
-	}
 }
 
 // Client AI API configuration
@@ -79,14 +68,7 @@ type Client struct {
 	Log        Logger       // Exported for sub-packages
 	Cfg        *Config      // Exported for sub-packages
 
-	// LastCallSettledUSD is the independently verified cost of the last upto
-	// call, from a JSON receipt or SSE settlement event. The separate verified
-	// flag distinguishes a confirmed zero charge from missing payment evidence.
-	LastCallSettledUSD         float64
-	LastCallSettlementVerified bool
-
 	// LastCallUsage is the token usage of the most recent streamed call.
-	// Token usage is informational; it is not proof of payment or a refund.
 	LastCallUsage *TokenUsage
 
 	// Hooks are used to implement dynamic dispatch (polymorphism)

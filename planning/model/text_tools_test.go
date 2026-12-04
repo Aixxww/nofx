@@ -74,17 +74,16 @@ func TestTextToolParserRejectsInvalidAndUnauthorizedCalls(t *testing.T) {
 	}
 }
 
-func TestTextToolsAreSelectedBeforePaymentOnlyForKnownRoutes(t *testing.T) {
+func TestTextToolsNeverSelectedAfterGatewayRemoval(t *testing.T) {
+	// The text-tool transport existed only for the removed claw402 gateway;
+	// every remaining provider uses native tool calls.
 	for _, tc := range []struct {
 		provider, model string
-		want            bool
 	}{
-		{"claw402", "gpt-5.6", true}, {"claw402", "gpt-6", true}, {"claw402", "", true},
-		{"claw402", "/api/v1/ai/openai/chat/5.6", true}, {"claw402", "deepseek-v4-pro", false},
-		{"deepseek", "gpt-5.6", false},
+		{"claw402", "gpt-5.6"}, {"claw402", ""}, {"deepseek", "gpt-5.6"}, {"openai", "gpt-5.6"},
 	} {
-		if RequiresTextTools(tc.provider, tc.model) != tc.want {
-			t.Fatalf("capability mismatch: %+v", tc)
+		if RequiresTextTools(tc.provider, tc.model) {
+			t.Fatalf("text tools must not be selected: %+v", tc)
 		}
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"nofx/logger"
 	"nofx/security"
 	"nofx/store"
-	"nofx/wallet"
 
 	"github.com/gin-gonic/gin"
 )
@@ -34,8 +33,6 @@ type SafeModelConfig struct {
 	HasAPIKey       bool   `json:"has_api_key"`
 	CustomAPIURL    string `json:"customApiUrl"`    // Custom API URL (usually not sensitive)
 	CustomModelName string `json:"customModelName"` // Custom model name (not sensitive)
-	WalletAddress   string `json:"walletAddress,omitempty"`
-	BalanceUSDC     string `json:"balanceUsdc,omitempty"`
 }
 
 // ModelConfigUpdate is a single model's update payload. It is a named type
@@ -53,6 +50,36 @@ type UpdateModelConfigRequest struct {
 	Models map[string]ModelConfigUpdate `json:"models"`
 }
 
+// builtinModelProviders lists the direct AI providers a user can configure
+// with their own API key, plus user-defined custom (OpenAI-compatible)
+// models. There is no paid gateway provider.
+var builtinModelProviders = []struct {
+	ID           string
+	Name         string
+	Provider     string
+	DefaultModel string
+}{
+	{ID: "deepseek", Name: "DeepSeek AI", Provider: "deepseek", DefaultModel: "deepseek-chat"},
+	{ID: "openai", Name: "OpenAI", Provider: "openai", DefaultModel: "gpt-5.4"},
+	{ID: "claude", Name: "Claude AI", Provider: "claude", DefaultModel: "claude-opus-4-6"},
+	{ID: "qwen", Name: "Qwen AI", Provider: "qwen", DefaultModel: "qwen3-max"},
+	{ID: "gemini", Name: "Google Gemini", Provider: "gemini", DefaultModel: "gemini-3.1-pro"},
+	{ID: "grok", Name: "xAI Grok", Provider: "grok", DefaultModel: "grok-3-latest"},
+	{ID: "kimi", Name: "Kimi AI", Provider: "kimi", DefaultModel: "moonshot-v1-auto"},
+	{ID: "minimax", Name: "MiniMax AI", Provider: "minimax", DefaultModel: "MiniMax-M2.7"},
+	{ID: "custom", Name: "Custom (OpenAI-compatible)", Provider: "custom", DefaultModel: ""},
+}
+
+func defaultModelConfigs() []SafeModelConfig {
+	defaults := make([]SafeModelConfig, 0, len(builtinModelProviders))
+	for _, p := range builtinModelProviders {
+		defaults = append(defaults, SafeModelConfig{
+			ID: p.ID, Name: p.Name, Provider: p.Provider, Enabled: false, HasAPIKey: false,
+		})
+	}
+	return defaults
+}
+
 // handleGetModelConfigs Get AI model configurations
 func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	userID := c.GetString("user_id")
@@ -67,10 +94,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	// If no models in database, return default models
 	if len(models) == 0 {
 		logger.Infof("⚠️ No AI models in database, returning defaults")
-		defaultModels := []SafeModelConfig{
-			{ID: "claw402", Name: "Claw402 (Base USDC)", Provider: "claw402", Enabled: false, HasAPIKey: false},
-		}
-		c.JSON(http.StatusOK, defaultModels)
+		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}
 
@@ -92,26 +116,12 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 			CustomModelName: model.CustomModelName,
 		}
 
-		if model.Provider == "claw402" {
-			if privateKey := strings.TrimSpace(model.APIKey.String()); privateKey != "" {
-				if walletAddress, addrErr := walletAddressFromPrivateKey(privateKey); addrErr == nil {
-					safeModel.WalletAddress = walletAddress
-					safeModel.BalanceUSDC = wallet.QueryUSDCBalanceStr(walletAddress)
-				} else {
-					logger.Warnf("⚠️ Failed to derive claw402 wallet address for model %s: %v", model.ID, addrErr)
-				}
-			}
-		}
-
 		safeModels = append(safeModels, safeModel)
 	}
 
 	if len(safeModels) == 0 {
 		logger.Infof("⚠️ No visible AI models in database, returning defaults")
-		defaultModels := []SafeModelConfig{
-			{ID: "claw402", Name: "Claw402 (Base USDC)", Provider: "claw402", Enabled: false, HasAPIKey: false},
-		}
-		c.JSON(http.StatusOK, defaultModels)
+		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}
 
@@ -242,9 +252,13 @@ func (s *Server) handleUpdateModelConfigs(c *gin.Context) {
 
 // handleGetSupportedModels Get list of AI models supported by the system
 func (s *Server) handleGetSupportedModels(c *gin.Context) {
-	// Return static list of supported AI models with default versions
-	supportedModels := []map[string]interface{}{
-		{"id": "claw402", "name": "Claw402 (Base USDC)", "provider": "claw402", "defaultModel": "gpt-5.6"},
+	// Direct providers configured with the user's own API key, plus
+	// user-defined custom (OpenAI-compatible) models.
+	supportedModels := make([]map[string]interface{}, 0, len(builtinModelProviders))
+	for _, p := range builtinModelProviders {
+		supportedModels = append(supportedModels, map[string]interface{}{
+			"id": p.ID, "name": p.Name, "provider": p.Provider, "defaultModel": p.DefaultModel,
+		})
 	}
 
 	c.JSON(http.StatusOK, supportedModels)

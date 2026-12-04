@@ -14,18 +14,17 @@ import (
 const (
 	DefaultBaseURL = "https://nofxos.ai"
 	DefaultTimeout = 30 * time.Second
-	// Deprecated: data access requires an explicitly configured Claw402 wallet.
+	// No auth key is configured by default; the upstream transport is removed
+	// (see ErrDataUnavailable) until the local data source lands in P6.
 	DefaultAuthKey = ""
 )
 
 // Client is the NofxOS API client
 type Client struct {
-	BaseURL    string
-	AuthKey    string
-	Timeout    time.Duration
-	mu         sync.RWMutex
-	claw402    *Claw402DataClient // If set, routes requests through claw402
-	gatewayErr error              // fail closed when automatic paid-client setup fails
+	BaseURL string
+	AuthKey string
+	Timeout time.Duration
+	mu      sync.RWMutex
 }
 
 var (
@@ -56,14 +55,6 @@ func NewClient(baseURL, authKey string) *Client {
 	}
 }
 
-// SetClaw402 enables routing requests through claw402 payment gateway.
-func (c *Client) SetClaw402(claw402Client *Claw402DataClient) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.claw402 = claw402Client
-	c.gatewayErr = nil
-}
-
 // SetConfig updates client configuration
 func (c *Client) SetConfig(baseURL, authKey string) {
 	c.mu.Lock()
@@ -90,19 +81,15 @@ func (c *Client) GetAuthKey() string {
 	return c.AuthKey
 }
 
-// doRequest requires the paid gateway, including for legacy constructor callers.
-// A supplied origin URL/auth key must never enable a payment bypass.
+// ErrDataUnavailable is returned by every data request while the upstream
+// transport is removed. The claw402 paid gateway was deleted in P2; a local
+// data source replaces the upstream API in P6. Callers already treat request
+// errors as "no data", so AI500/OI/NetFlow features degrade silently instead
+// of crashing.
+var ErrDataUnavailable = errors.New("nofxos data unavailable: upstream transport removed (local replacement lands in P6)")
+
 func (c *Client) doRequest(endpoint string) ([]byte, error) {
-	c.mu.RLock()
-	paid, gatewayErr := c.claw402, c.gatewayErr
-	c.mu.RUnlock()
-	if gatewayErr != nil {
-		return nil, gatewayErr
-	}
-	if paid == nil {
-		return nil, errors.New("Claw402 paid data routing is required; direct origin access is disabled")
-	}
-	return paid.DoRequest(endpoint)
+	return nil, ErrDataUnavailable
 }
 
 // APIError represents an API error response

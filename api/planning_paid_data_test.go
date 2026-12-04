@@ -4,55 +4,36 @@ import (
 	"context"
 	"errors"
 	"github.com/gin-gonic/gin"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"net/http/httptest"
-	"nofx/crypto"
 	"nofx/planning/core"
 	"nofx/planning/plugins"
-	"nofx/store"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestPlanningProfitNeverBypassesPaidProvider(t *testing.T) {
-	// No store or credentials are required to reject an unpublished paid route.
+func TestPlanningPaidDataIsUnavailableAfterGatewayRemoval(t *testing.T) {
+	// No store or credentials are involved: every formerly-paid component is
+	// skipped with a clear unavailable error instead of a purchase attempt.
 	reader := (&Server{}).planningPaidData("alice")
-	_, err := reader(context.Background(), "hyperdata_profit", plugins.Request{Venue: "hyperliquid", Symbol: "BTC"})
-	if err == nil || !strings.Contains(err.Error(), "Public-origin fallback is disabled") {
-		t.Fatal(err)
-	}
-}
-func TestPlanningAI500PaidCacheAndUserIsolation(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "ai500.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sql, _ := db.DB()
-	defer sql.Close()
-	if err = db.AutoMigrate(&store.AIModel{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, u := range []string{"alice", "bob"} {
-		if err = db.Create(&store.AIModel{ID: u + "-model", UserID: u, Provider: "claw402", Enabled: true, APIKey: crypto.EncryptedString(u + "-fixture-key")}).Error; err != nil {
-			t.Fatal(err)
+	for _, id := range []string{"hyperdata_profit", "hyperdata_cost", "hyperdata_winrate"} {
+		_, err := reader(context.Background(), id, plugins.Request{Venue: "hyperliquid", Symbol: "BTC"})
+		if err == nil || !strings.Contains(err.Error(), "was removed") {
+			t.Fatalf("%s: %v", id, err)
 		}
 	}
-	st, err := store.NewFromGorm(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := map[string]int{}
-	p := &planningServices{ai500Read: func(_ context.Context, key string) ([]byte, error) {
-		reads[key]++
-		if key == "bob-fixture-key" {
-			return nil, errors.New("ambiguous paid request")
+}
+
+func TestPlanningAI500CacheAndUserIsolation(t *testing.T) {
+	reads := 0
+	failReads := false
+	p := &planningServices{ai500Read: func(_ context.Context) ([]byte, error) {
+		reads++
+		if failReads {
+			return nil, errors.New("upstream unavailable")
 		}
 		return []byte(`{"success":true,"data":{"coins":[{"pair":"BTCUSDT","score":85},{"pair":"ETHUSDT","score":82},{"pair":"bad/symbol","score":99}]}}`), nil
 	}}
-	s := &Server{store: st, planning: p}
+	s := &Server{planning: p}
 	s.planningOnce.Do(func() {})
 	request := func(user string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -68,14 +49,18 @@ func TestPlanningAI500PaidCacheAndUserIsolation(t *testing.T) {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
 	}
+	if reads != 1 {
+		t.Fatalf("alice's board must be fetched once and cached, got %d reads", reads)
+	}
+	failReads = true
 	for i := 0; i < 2; i++ {
 		w := request("bob")
 		if w.Code != 400 {
 			t.Fatalf("%d %s", w.Code, w.Body.String())
 		}
 	}
-	if reads["alice-fixture-key"] != 1 || reads["bob-fixture-key"] != 1 {
-		t.Fatal("paid requests replayed or crossed user scope", reads)
+	if reads != 2 {
+		t.Fatalf("bob's failed fetch must be cached per user, got %d reads", reads)
 	}
 	for _, tc := range []struct {
 		user, venue, symbol, group string
@@ -92,7 +77,7 @@ func TestPlanningAI500PaidCacheAndUserIsolation(t *testing.T) {
 			t.Fatalf("unexpected entry policy for %+v: %+v", tc, limits)
 		}
 	}
-	if reads["alice-fixture-key"] != 1 || reads["bob-fixture-key"] != 1 {
-		t.Fatal("entry policy caused another paid request")
+	if reads != 2 {
+		t.Fatal("entry policy caused another data request")
 	}
 }

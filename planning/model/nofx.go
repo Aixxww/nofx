@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"nofx/mcp"
-	"nofx/mcp/payment"
 	"sync/atomic"
 )
 
-// NOFXAdapter reuses NOFX's provider, wallet billing and transient reasoning.
+// NOFXAdapter reuses NOFX's configured AI provider client and transient reasoning.
 // Credentials remain in NOFX's configured client and never enter model messages.
 type NOFXAdapter struct {
 	Client    mcp.AIClient
@@ -50,24 +49,10 @@ func (a *NOFXAdapter) Chat(ctx context.Context, messages []Message, tools []Tool
 	}
 	result, e := a.Client.CallWithRequestFull(request)
 	if e != nil {
-		var quoteLimit *payment.PaymentQuoteLimitError
-		if errors.As(e, &quoteLimit) {
-			return Message{}, errors.New(quoteLimit.Error())
-		}
-		// Preserve the upstream paid-call safety classification without exposing
-		// wrapped transport URLs, authorization headers or provider response bodies.
-		var unknown *payment.PaymentOutcomeUnknownError
-		if errors.As(e, &unknown) {
-			return Message{}, errors.New(unknown.Error())
-		}
-		var rejected *payment.PaymentVerificationRejectedError
-		if errors.As(e, &rejected) {
-			return Message{}, errors.New("Payment verification was rejected; no automatic retry. Check the quote, fee wallet and client version. The prior request may still have been charged.")
-		}
 		if ctx.Err() != nil {
 			return Message{}, ctx.Err()
 		}
-		return Message{}, errors.New("NOFX AI request failed. Check provider balance and connectivity, then reconcile payment status before another request.")
+		return Message{}, errors.New("NOFX AI request failed. Check the provider API key, balance and connectivity before another request.")
 	}
 	if result == nil || len(result.Content) > 24000 || len(result.ToolCalls) > 5 || len(result.ReasoningContent) > 256<<10 {
 		return Message{}, errors.New("invalid NOFX AI response")

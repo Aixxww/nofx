@@ -2,7 +2,6 @@ package trader
 
 import (
 	"fmt"
-	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
@@ -250,8 +249,9 @@ func (at *AutoTrader) enforcePositionValueRatio(positionSizeUSD float64, equity 
 			maxPositionValueRatio = 1.0 // Default: 1x for altcoins
 		}
 	}
-	if at.config.StrategyConfig.CoinSource.SourceType == "vergex_signal" &&
-		maxPositionValueRatio > store.AutopilotMaxPositionValueRatio {
+	// Universal hard cap, mirroring StrategyConfig.ClampLimits: no strategy
+	// may size a single position beyond the autopilot maximum ratio.
+	if maxPositionValueRatio > store.AutopilotMaxPositionValueRatio {
 		maxPositionValueRatio = store.AutopilotMaxPositionValueRatio
 	}
 
@@ -266,61 +266,6 @@ func (at *AutoTrader) enforcePositionValueRatio(positionSizeUSD float64, equity 
 	}
 
 	return positionSizeUSD, false
-}
-
-func (at *AutoTrader) applyAutopilotFullSizeOpen(decision *kernel.Decision, equity float64) {
-	if at == nil || decision == nil || at.config.StrategyConfig == nil || equity <= 0 {
-		return
-	}
-
-	cfg := at.config.StrategyConfig
-	if cfg.CoinSource.SourceType != "vergex_signal" {
-		return
-	}
-
-	riskControl := cfg.RiskControl
-	leverage := riskControl.AltcoinMaxLeverage
-	positionValueRatio := riskControl.AltcoinMaxPositionValueRatio
-	if isMajorAsset(decision.Symbol) {
-		leverage = riskControl.BTCETHMaxLeverage
-		positionValueRatio = riskControl.BTCETHMaxPositionValueRatio
-	}
-	if leverage < store.MinLeverage {
-		leverage = store.MinLeverage
-	}
-	if leverage > store.MaxAltLeverage {
-		leverage = store.MaxAltLeverage
-	}
-	if positionValueRatio <= 0 {
-		positionValueRatio = 1.0
-	}
-	if positionValueRatio > store.AutopilotMaxPositionValueRatio {
-		positionValueRatio = store.AutopilotMaxPositionValueRatio
-	}
-	maxPositions := riskControl.MaxPositions
-	if maxPositions <= 0 {
-		maxPositions = 1
-	}
-	marginUsage := riskControl.MaxMarginUsage
-	if marginUsage <= 0 || marginUsage > 1 {
-		marginUsage = 1
-	}
-	allocatedRatio := float64(leverage) * marginUsage * autopilotBookMarginBudget / float64(maxPositions)
-	if allocatedRatio < positionValueRatio {
-		positionValueRatio = allocatedRatio
-	}
-
-	fullPositionSize := equity * positionValueRatio
-	if fullPositionSize <= 0 {
-		return
-	}
-
-	if decision.Leverage != leverage || decision.PositionSizeUSD != fullPositionSize {
-		logger.Infof("  📏 [AUTOPILOT] Full-size open enforced for %s: leverage %dx → %dx, notional %.2f → %.2f USDT",
-			decision.Symbol, decision.Leverage, leverage, decision.PositionSizeUSD, fullPositionSize)
-	}
-	decision.Leverage = leverage
-	decision.PositionSizeUSD = fullPositionSize
 }
 
 // enforceMinPositionSize checks minimum position size (CODE ENFORCED)

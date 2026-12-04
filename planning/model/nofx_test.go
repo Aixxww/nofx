@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"nofx/mcp"
-	"nofx/mcp/payment"
 	"strings"
 	"testing"
 )
@@ -50,26 +49,16 @@ func TestNOFXAdapterRejectsEmptyAndOversizedResponses(t *testing.T) {
 	}
 }
 
-func TestNOFXAdapterPreservesSafePaymentFailureWithoutRetry(t *testing.T) {
-	for _, err := range []error{fmt.Errorf("wrapper secret url: %w", &payment.PaymentOutcomeUnknownError{Cause: errors.New("https://secret.invalid/credential malformed HTTP response")}), &payment.PaymentVerificationRejectedError{Status: 402}} {
-		f := &fakeNOFX{err: err}
-		a := NOFXAdapter{Client: f}
-		_, got := a.Chat(context.Background(), nil, nil)
-		if got == nil || f.calls != 1 || strings.Contains(got.Error(), "secret") || strings.Contains(got.Error(), "https://") {
-			t.Fatal("lost paid-call safety classification or leaked cause", got, f.calls)
-		}
-		var unknown *payment.PaymentOutcomeUnknownError
-		if errors.As(err, &unknown) && !strings.Contains(got.Error(), "paid request outcome unknown") {
-			t.Fatal("unknown payment was flattened into generic retry instruction")
-		}
-	}
-}
-
-func TestQuoteLimitExplainsThatPaymentWasNotSubmitted(t *testing.T) {
-	f := &fakeNOFX{err: fmt.Errorf("private provider detail: %w", &payment.PaymentQuoteLimitError{QuoteMicroUSDC: 1076335})}
+func TestNOFXAdapterFlattensProviderFailureWithoutRetryOrLeak(t *testing.T) {
+	// Provider errors may embed transport URLs or credentials; the adapter
+	// must surface a generic failure, exactly once, without the raw cause.
+	f := &fakeNOFX{err: fmt.Errorf("wrapper secret url: %w", errors.New("https://secret.invalid/credential malformed HTTP response"))}
 	a := NOFXAdapter{Client: f}
-	_, err := a.Chat(context.Background(), nil, nil)
-	if err == nil || f.calls != 1 || !strings.Contains(err.Error(), "1.076335 USDC") || !strings.Contains(err.Error(), "No payment was submitted") || strings.Contains(err.Error(), "private") {
-		t.Fatal("quote rejection hidden or sensitive detail leaked", err)
+	_, got := a.Chat(context.Background(), nil, nil)
+	if got == nil || f.calls != 1 || strings.Contains(got.Error(), "secret") || strings.Contains(got.Error(), "https://") {
+		t.Fatal("provider failure retried or raw cause leaked", got, f.calls)
+	}
+	if !strings.Contains(got.Error(), "NOFX AI request failed") {
+		t.Fatal("expected generic failure message, got", got)
 	}
 }

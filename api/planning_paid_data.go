@@ -6,66 +6,24 @@ import (
 	"errors"
 
 	"github.com/gin-gonic/gin"
-	"net/http"
 	"nofx/planning/core"
 	"nofx/planning/instrument"
 	"nofx/planning/plugins"
 	"nofx/provider/nofxos"
-	"nofx/provider/vergex"
 	"strings"
 	"sync"
 	"time"
 )
 
-// No paid request is retried here. Errors are retained for the current budget
-// window too, preventing the model from blindly resending an ambiguous payment.
+// errPaidDataUnavailable is returned for every formerly-paid planning data
+// component. The Claw402 data service was removed in P2, so paid components
+// are skipped (the planning engine continues with free/local data) instead of
+// being purchased. A local replacement for the AI500 board lands in P6.
+var errPaidDataUnavailable = errors.New("paid market data is unavailable: the Claw402 data service was removed")
+
 func (s *Server) planningPaidData(user string) func(context.Context, string, plugins.Request) ([]byte, error) {
-	type entry struct {
-		raw []byte
-		err error
-		at  time.Time
-	}
-	cache := map[string]entry{}
-	var mu sync.Mutex
 	return func(ctx context.Context, id string, q plugins.Request) ([]byte, error) {
-		if id == "hyperdata_profit" {
-			return nil, errors.New("Profit leaderboard is unavailable: the Claw402 catalog does not publish a paid endpoint. Public-origin fallback is disabled.")
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		k := id + "/" + q.Symbol
-		if v, ok := cache[k]; ok && time.Since(v.at) < 5*time.Minute {
-			return append([]byte(nil), v.raw...), v.err
-		}
-		key, err := s.resolveStrategyDataWalletKey(user, "")
-		if err != nil || key == "" {
-			return nil, errors.New("Configure a Claw402 fee wallet in NOFX settings to use paid data")
-		}
-		client, err := vergex.NewClient("", key, nil)
-		if err != nil {
-			return nil, errors.New("Invalid Claw402 fee wallet")
-		}
-		kind := "core_perp"
-		if strings.Contains(q.Symbol, ":") {
-			kind = "hip3_perp"
-		}
-		var raw []byte
-		switch id {
-		case "hyperdata_cost":
-			raw, err = client.GetCostLiquidationHeatmap(ctx, vergex.Query{MarketType: kind, Symbol: q.Symbol, Chain: "mainnet"})
-		case "hyperdata_winrate":
-			raw, err = client.GetHolderWinrateMap(ctx, vergex.WinrateQuery{MarketType: kind, Symbol: q.Symbol, Chain: "mainnet"})
-		default:
-			return nil, errors.New("Unsupported paid planning data component")
-		}
-		if err != nil {
-			err = errors.New("Claw402 data request failed. Reconcile payment status before retrying; no automatic retry was made.")
-		}
-		if len(cache) >= 64 {
-			clear(cache)
-		}
-		cache[k] = entry{append([]byte(nil), raw...), err, time.Now()}
-		return raw, err
+		return nil, errPaidDataUnavailable
 	}
 }
 
@@ -76,8 +34,10 @@ type planningAI500Cache struct {
 	err   error
 }
 
-// Reuse only this user's already purchased board. Planning must not purchase
-// additional data or fetch the unpaid origin to determine the entry policy.
+// planningEntryPolicy marks Binance symbols that appear on the cached AI500
+// board with the AI500 trend-long entry policy. With no cached board (the
+// upstream service is removed until the P6 local snapshot lands) the limits
+// pass through unchanged.
 func (p *planningServices) planningEntryPolicy(user, venue, symbol, group string, limits core.Constraints) core.Constraints {
 	if venue != "binance" {
 		return limits
@@ -107,11 +67,6 @@ func (p *planningServices) planningEntryPolicy(user, venue, symbol, group string
 
 func (s *Server) handlePlanningAI500(c *gin.Context) {
 	user := c.GetString("user_id")
-	key, err := s.resolveStrategyDataWalletKey(user, "")
-	if err != nil || key == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Configure a Claw402 fee wallet to load AI500"})
-		return
-	}
 	p, err := s.planningService()
 	if err != nil {
 		planningError(c, err)
@@ -124,20 +79,16 @@ func (s *Server) handlePlanningAI500(c *gin.Context) {
 	if cached.at.IsZero() || time.Since(cached.at) >= 5*time.Minute {
 		fetch := p.ai500Read
 		if fetch == nil {
-			fetch = func(ctx context.Context, key string) ([]byte, error) {
-				client, e := nofxos.NewClaw402DataClient("", key, nil)
-				if e != nil {
-					return nil, errors.New("Invalid Claw402 fee wallet")
-				}
-				return client.DoRequestContext(ctx, "/api/ai500/list")
+			fetch = func(ctx context.Context) ([]byte, error) {
+				return nil, errPaidDataUnavailable
 			}
 		}
-		raw, e := fetch(c.Request.Context(), key)
+		raw, e := fetch(c.Request.Context())
 		coins := []nofxos.CoinData{}
 		if e == nil {
 			var envelope nofxos.AI500Response
 			if json.Unmarshal(raw, &envelope) != nil || !envelope.Success {
-				e = errors.New("Invalid Claw402 AI500 response")
+				e = errors.New("Invalid AI500 response")
 			} else {
 				for _, coin := range envelope.Data.Coins {
 					coin.Pair = strings.ToUpper(strings.TrimSpace(coin.Pair))
@@ -152,8 +103,8 @@ func (s *Server) handlePlanningAI500(c *gin.Context) {
 		cached.at = time.Now().UTC()
 	}
 	if cached.err != nil {
-		planningError(c, errors.New("AI500 request failed; check Claw402 payment status. Automatic retry is disabled for five minutes."))
+		planningError(c, errors.New("AI500 data is unavailable: the upstream data service was removed (a local snapshot source replaces it in P6)"))
 		return
 	}
-	c.JSON(200, gin.H{"coins": cached.coins, "source": "https://claw402.ai/api/v1/nofx/ai500/list", "fetched_at": cached.at, "cache_seconds": 300})
+	c.JSON(200, gin.H{"coins": cached.coins, "source": "local-cache", "fetched_at": cached.at, "cache_seconds": 300})
 }

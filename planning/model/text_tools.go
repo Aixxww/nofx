@@ -11,14 +11,13 @@ import (
 	"nofx/mcp"
 )
 
-// RequiresTextTools selects a known gateway capability before making a paid
-// request. It never retries a rejected native-tool request with new payment.
+// RequiresTextTools reports whether a provider/model combination needs the
+// text-only tool transport instead of native tool calls. It existed for the
+// claw402 gateway, whose models rejected native tool requests; that gateway
+// was removed in P2 and every remaining provider supports native tools, so
+// this always returns false.
 func RequiresTextTools(provider, model string) bool {
-	if provider != "claw402" {
-		return false
-	}
-	model = strings.ToLower(strings.TrimSpace(model))
-	return model == "" || strings.HasPrefix(model, "gpt") || strings.HasPrefix(model, "/api/v1/ai/openai/")
+	return false
 }
 
 func textToolMessages(messages []mcp.Message, tools []mcp.Tool) []mcp.Message {

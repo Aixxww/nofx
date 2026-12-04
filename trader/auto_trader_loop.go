@@ -2,12 +2,10 @@ package trader
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
-	"nofx/mcp/payment"
 	"nofx/provider/hyperliquid"
 	"nofx/store"
 	"nofx/wallet"
@@ -142,48 +140,10 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-	// Record AI charge (track cost regardless of decision outcome).
-	// Use the effective model name (custom model, e.g. "gpt-5.6") so the
-	// per-call price lookup matches what was actually invoked — at.aiModel is
-	// the provider id (e.g. "claw402") and would fall back to the default price.
-	// Prefer the gateway-reported settled amount (upto scheme) over the flat
-	// catalog estimate when the client exposes it.
-	if aiDecision != nil && at.store != nil {
-		chargeModel := at.config.CustomModelName
-		if chargeModel == "" {
-			chargeModel = at.aiModel
-		}
-		var chargeErr error
-		if r, ok := at.mcpClient.(interface{ LastCallCostUSD() (float64, bool) }); ok {
-			if actual, has := r.LastCallCostUSD(); has {
-				chargeErr = at.store.AICharge().RecordWithCost(at.id, chargeModel, at.config.AIModel, actual)
-			} else {
-				at.logWarnf("AI payment outcome unverified; skipping estimated charge entry. Reconcile the original payment.")
-			}
-		} else {
-			chargeErr = at.store.AICharge().Record(at.id, chargeModel, at.config.AIModel)
-		}
-		if chargeErr != nil {
-			at.logWarnf("⚠️ Failed to record AI charge: %v", chargeErr)
-		}
-	}
-
 	if err != nil {
 		at.consecutiveAIFailures++
 		record.Success = false
 		record.ErrorMessage = fmt.Sprintf("Failed to get AI decision: %v", err)
-
-		// Payment-layer rejection means the AI fee wallet is definitively out
-		// of funds — surface it as structured health state (GetStatus), not
-		// just a log line.
-		var insufficientFunds *payment.ErrInsufficientFunds
-		if errors.As(err, &insufficientFunds) {
-			at.markAIWalletEmptyFromPayment(insufficientFunds.Balance)
-			record.ErrorMessage = fmt.Sprintf(
-				"AI fee wallet out of funds: balance $%.2f USDC, next call needs ~$%.2f. Top up the Base USDC wallet.",
-				insufficientFunds.Balance, insufficientFunds.Needed,
-			)
-		}
 
 		// Activate safe mode after 3 consecutive failures
 		if at.consecutiveAIFailures >= 3 && !at.isSafeMode() {
@@ -264,7 +224,6 @@ func (at *AutoTrader) runCycle() error {
 	// 8. Sort decisions: ensure close positions first, then open positions (prevent position stacking overflow)
 	sortedDecisions := sortDecisionsByPriority(aiDecision.Decisions)
 	sortedDecisions = at.filterDecisionsToStrategyUniverse(sortedDecisions, ctx)
-	sortedDecisions = at.enforceVergexSignalPolicy(sortedDecisions, ctx)
 	sortedDecisions = sortDecisionsByPriority(sortedDecisions)
 
 	logger.Info("🔄 Execution order (optimized): Close positions first → Open positions later")
@@ -596,12 +555,6 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	} else {
 		coins, err := at.strategyEngine.GetCandidateCoins()
 		if err != nil {
-			// The direction board is the sole ordinary exit authority in Vergex
-			// signal mode. With open exposure, stale/missing board data must abort
-			// the cycle rather than allowing raw AI closes through.
-			if at.usesVergexSignalPolicy() && len(positionInfos) > 0 {
-				return nil, fmt.Errorf("failed to refresh Vergex direction board with open positions: %w", err)
-			}
 			at.logWarnf("⚠️ Failed to get candidate coins: %v (will use empty list)", err)
 		} else {
 			candidateCoins = coins

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"nofx/store"
@@ -331,23 +332,16 @@ func TestPublicTraderListResponse_SystemPromptTemplate(t *testing.T) {
 	}
 }
 
-func TestVergexWinrateRoutesRegistered(t *testing.T) {
+func TestVergexRoutesRemoved(t *testing.T) {
+	// The Vergex/Claw402 signal service was removed in P2; none of its
+	// routes may be registered anymore.
 	gin.SetMode(gin.TestMode)
 	s := &Server{router: gin.New()}
 	s.setupRoutes()
 
-	found := map[string]bool{}
 	for _, r := range s.router.Routes() {
-		if r.Method == http.MethodGet {
-			found[r.Path] = true
-		}
-	}
-	for _, path := range []string{
-		"/api/vergex/holder-winrate-map",
-		"/api/vergex/holder-winrate-map/holders",
-	} {
-		if !found[path] {
-			t.Fatalf("GET %s is not registered", path)
+		if strings.HasPrefix(r.Path, "/api/vergex/") {
+			t.Fatalf("removed Vergex route still registered: %s %s", r.Method, r.Path)
 		}
 	}
 }
