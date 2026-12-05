@@ -13,15 +13,15 @@ layer(base);
   --color-nofx-gold-glow: rgba(41,91,232, 0.3);
   --color-nofx-gold-highlight: #204bc4;
 
-  --color-nofx-bg: #f6f8fc;
-  --color-nofx-bg-deeper: #edf1f7;
+  --color-nofx-bg: #edf1f5;
+  --color-nofx-bg-deeper: #e0e7ef;
   --color-nofx-bg-lighter: #ffffff;
 
   --color-nofx-accent: #295be8;
 
   --color-nofx-text: #192434;
   --color-nofx-text-main: #192434;
-  --color-nofx-text-muted: #707e92;
+  --color-nofx-text-muted: #475569;
 
   --color-nofx-success: #2e8b57;
   --color-nofx-danger: #d6433a;
@@ -128,7 +128,7 @@ html {
 :root {
   /* NOFX Flow: cobalt identity, clear surfaces, semantic trading colors. */
   --nofx-gold: #295be8;
-  --nofx-bg: #f6f8fc;
+  --nofx-bg: #edf1f5;
   --nofx-accent: #295be8;
   --nofx-glass: rgba(255,255,255, 0.85);
   --nofx-border: rgba(25,36,52, 0.14);
@@ -138,7 +138,7 @@ html {
   --glow-accent: none;
   --glow-text: none;
 
-  --background: #f6f8fc;
+  --background: #edf1f5;
   --header-bg: rgba(255,255,255, 0.85);
 
   --glass-bg: rgba(255,255,255, 0.7);
@@ -151,9 +151,9 @@ html {
 
   --foreground: #192434;
   --text-primary: #192434;
-  --text-secondary: #637087;
-  --text-tertiary: #707e92;
-  --text-disabled: #a3adbd;
+  --text-secondary: #4b5b70;
+  --text-tertiary: #475569;
+  --text-disabled: #7d8ea3;
 
   /* Trading Colors (forest green / crimson on paper) */
   --binance-green: #2E8B57;
@@ -519,7 +519,7 @@ body {
  * use the literal cream palette here to stay readable everywhere.
  */
 .nofx-toast {
-  background: #f6f8fc !important;
+  background: #edf1f5 !important;
   border: 1px solid #e1e7f0 !important;
   color: #192434 !important;
   box-shadow: 0 8px 28px rgba(25,36,52, 0.18) !important;
@@ -567,7 +567,7 @@ body {
 }
 
 .nofx-toast .sonner-close-button {
-  background: #f6f8fc !important;
+  background: #edf1f5 !important;
   border-color: #e1e7f0 !important;
   color: #39475b !important;
 }
@@ -706,25 +706,25 @@ button:disabled {
 
 /* Glass Effect Utility */
 .glass {
-  background: rgba(30, 35, 41, 0.6);
+  background: var(--glass-bg);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255,255,255, 0.08);
+  border: 1px solid var(--glass-border);
   box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
 }
 
 .glass-panel {
-  background: rgba(30, 35, 41, 0.4);
+  background: var(--glass-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255,255,255, 0.05);
 }
 
 .nofx-glass {
-  background: rgba(30, 35, 41, 0.5);
+  background: var(--glass-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255,255,255, 0.06);
+  border: 1px solid var(--glass-border);
   border-radius: 12px;
 }
 
@@ -784,8 +784,8 @@ textarea::placeholder {
 
 /* Binance Card - Premium Polish */
 .binance-card {
-  background: rgba(30, 35, 41, 0.4);
-  /* More transparent for glass feel */
+  background: var(--panel-bg);
+  /* Theme surface (was a fixed dark translucent fill that fought the light theme) */
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--panel-border);

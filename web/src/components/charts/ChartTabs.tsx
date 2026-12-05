@@ -195,7 +195,7 @@ export function ChartTabs({ traderId, selectedSymbol, updateKey, exchangeId }: C
                   <button
                     key={type}
                     onClick={() => handleMarketTypeChange(type)}
-                    className={`px-2.5 py-1 text-[10px] font-medium rounded transition-all border ${isActive
+                    className={`px-2.5 py-1 text-xs font-medium rounded transition-all border ${isActive
                       ? 'bg-nofx-gold/10 text-nofx-gold border-nofx-gold/20'
                       : 'text-nofx-text-muted border-transparent hover:text-nofx-text-main hover:bg-black/5'
                       }`}
@@ -274,7 +274,7 @@ export function ChartTabs({ traderId, selectedSymbol, updateKey, exchangeId }: C
                 <button
                   key={int.value}
                   onClick={() => setInterval(int.value)}
-                  className={`px-2 py-1 text-[10px] font-medium transition-all ${interval === int.value
+                  className={`px-2 py-1 text-xs font-medium transition-all ${interval === int.value
                     ? 'bg-nofx-gold/20 text-nofx-gold'
                     : 'text-nofx-text-muted hover:text-nofx-text hover:bg-black/5'
                     }`}
@@ -291,9 +291,9 @@ export function ChartTabs({ traderId, selectedSymbol, updateKey, exchangeId }: C
                 value={symbolInput}
                 onChange={(e) => setSymbolInput(e.target.value)}
                 placeholder="Sym"
-                className="w-16 px-2 py-1 bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded-l text-[10px] text-nofx-text placeholder-nofx-text-muted focus:outline-hidden focus:border-nofx-gold/50 font-mono transition-colors"
+                className="w-16 px-2 py-1 bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded-l text-xs text-nofx-text placeholder-nofx-text-muted focus:outline-hidden focus:border-nofx-gold/50 font-mono transition-colors"
               />
-              <button type="submit" className="px-2 py-1 bg-black/5 border border-[rgba(25,36,52,0.14)] border-l-0 rounded-r text-[10px] text-nofx-text-muted hover:text-nofx-text hover:bg-black/10 transition-all">
+              <button type="submit" className="px-2 py-1 bg-black/5 border border-[rgba(25,36,52,0.14)] border-l-0 rounded-r text-xs text-nofx-text-muted hover:text-nofx-text hover:bg-black/10 transition-all">
                 Go
               </button>
             </form>

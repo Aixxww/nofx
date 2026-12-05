@@ -402,7 +402,7 @@ export function TerminalDashboard({
           embedded) but bounded so the aspect-ratio SVGs don't balloon on wide screens */}
       {navSlot &&
         createPortal(
-          <span className="nofx-terminal" style={{ background: 'transparent', display: 'flex', alignItems: 'center', gap: 12, marginLeft: 16, paddingLeft: 16, borderLeft: '1px solid rgba(25,36,52,0.15)', fontSize: 11 }}>
+          <span className="nofx-terminal dash-header-portal" style={{ background: 'transparent', display: 'flex', alignItems: 'center', gap: 12, marginLeft: 16, paddingLeft: 16, borderLeft: '1px solid rgba(25,36,52,0.15)', fontSize: 11 }}>
             <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('orchestration')}</span>
             {traders && traders.length > 0 && (
               <select value={traderId || ''} onChange={(e) => onTraderSelect(e.target.value)} className="tm-mono"
@@ -410,8 +410,8 @@ export function TerminalDashboard({
                 {traders.map((t) => (<option key={t.trader_id} value={t.trader_id} style={{ color: '#111' }}>{t.trader_name}</option>))}
               </select>
             )}
-            <span style={{ color: status?.trading_blocked ? 'var(--tm-dn)' : running ? 'var(--tm-up)' : 'var(--tm-muted)' }}>{status?.trading_blocked ? tt('tradingBlockedDot') : running ? tt('runningDot') : tt('stoppedDot')}</span>
-            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('cycle')}</span><span className="tm-mono" style={{ color: 'var(--tm-ink)' }}>{status?.call_count ?? '—'}</span>
+            <span className="dash-header-status" style={{ color: status?.trading_blocked ? 'var(--tm-dn)' : running ? 'var(--tm-up)' : 'var(--tm-muted)' }}>{status?.trading_blocked ? tt('tradingBlockedDot') : running ? tt('runningDot') : tt('stoppedDot')}</span>
+            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('cycle')}</span><span className="tm-mono dash-header-count" style={{ color: 'var(--tm-ink)' }}>{status?.call_count ?? '—'}</span>
             <span className="tm-px" style={{ fontSize: 12, color: 'var(--tm-ink)' }}>{clock}</span>
           </span>,
           navSlot,

@@ -140,7 +140,7 @@ export function FAQContent({
             <h2 className="font-sans text-xs font-bold uppercase tracking-[0.18em] text-nofx-text">
               {category.title}
             </h2>
-            <span className="ml-auto font-sans text-[10px] tracking-normal text-nofx-text-muted">
+            <span className="ml-auto font-sans text-xs tracking-normal text-nofx-text-muted">
               {category.items.length}{' '}
               {category.items.length === 1 ? 'entry' : 'entries'}
             </span>

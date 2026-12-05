@@ -372,6 +372,14 @@ export function StrategyStudioPage() {
     void loadSymbols()
   }, [loadStrategies, loadSymbols])
 
+  // Single selection path shared by the desktop sidebar and the mobile
+  // strategy switcher.
+  const handleSelectStrategy = (strategy: Strategy) => {
+    setSelectedStrategy(strategy)
+    setEditingConfig(simplifyConfig(strategy.config))
+    setHasChanges(false)
+  }
+
   const patchAI = (patch: Partial<AIStrategyConfig>) => {
     setEditingConfig((prev) => {
       const base = simplifyConfig(prev)
@@ -773,8 +781,36 @@ export function StrategyStudioPage() {
         </div>
       </div>
 
-      <div className="grid min-h-[calc(100vh-137px)] grid-cols-1">
-        <aside className="hidden border-r border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3">
+      {/* Mobile strategy switcher (the sidebar below is desktop-only) */}
+      <div className="border-b border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-5 py-3 md:hidden">
+        <label
+          htmlFor="strategy-switcher"
+          className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-nofx-text-muted"
+        >
+          {text(language, '我的策略', 'My strategies')}
+        </label>
+        <select
+          id="strategy-switcher"
+          value={selectedStrategy?.id ?? ''}
+          onChange={(event) => {
+            const next = strategies.find((s) => s.id === event.target.value)
+            if (next) handleSelectStrategy(next)
+          }}
+          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-3 py-2.5 text-sm font-medium text-nofx-text"
+        >
+          {strategies.map((strategy) => (
+            <option key={strategy.id} value={strategy.id}>
+              {strategy.name}
+              {strategy.is_active
+                ? ` (${text(language, '启用中', 'Active')})`
+                : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="grid min-h-[calc(100vh-137px)] grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)]">
+        <aside className="hidden border-r border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 md:block">
           <div className="mb-2 px-2 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
             {text(language, '我的策略', 'My strategies')}
           </div>
@@ -783,11 +819,7 @@ export function StrategyStudioPage() {
               <button
                 key={strategy.id}
                 type="button"
-                onClick={() => {
-                  setSelectedStrategy(strategy)
-                  setEditingConfig(simplifyConfig(strategy.config))
-                  setHasChanges(false)
-                }}
+                onClick={() => handleSelectStrategy(strategy)}
                 className={`w-full rounded-lg border px-3 py-3 text-left transition ${
                   selectedStrategy?.id === strategy.id
                     ? 'border-nofx-gold bg-nofx-gold/10'
@@ -799,7 +831,7 @@ export function StrategyStudioPage() {
                     {strategy.name}
                   </span>
                   {strategy.is_active ? (
-                    <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-[10px] text-nofx-success">
+                    <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-xs text-nofx-success">
                       {text(language, '启用中', 'Active')}
                     </span>
                   ) : null}
@@ -1081,7 +1113,7 @@ export function StrategyStudioPage() {
                           <span className="font-mono text-sm font-semibold text-nofx-text">
                             {symbol}
                           </span>
-                          <span className="text-[10px] text-nofx-text-muted">
+                          <span className="text-xs text-nofx-text-muted">
                             {formatChange(item.change_24h_pct)}
                           </span>
                         </div>

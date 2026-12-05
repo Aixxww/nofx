@@ -4,13 +4,13 @@
   --brand-hover: #204bc4;
   --brand-soft: #edf2ff;
   --surface: #ffffff;
-  --canvas: #f6f8fc;
+  --canvas: #edf1f5;
   --ink: #192434;
-  --muted: #637087;
-  --line: #e3e8f1;
+  --muted: #4b5b70;
+  --line: #d8e0eb;
   --header-bg: #ffffff;
-  --glass-border: #e3e8f1;
-  --panel-border: #e3e8f1;
+  --glass-border: #d8e0eb;
+  --panel-border: #d8e0eb;
   --shadow-sm: 0 1px 3px rgba(25, 36, 52, 0.035);
   --shadow-md: 0 4px 18px rgba(25, 36, 52, 0.055);
   --shadow-lg: 0 16px 56px rgba(25, 36, 52, 0.1);
@@ -236,7 +236,7 @@ html {
 .nofx-user-identity small {
   display: block;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   margin-bottom: 5px;
 }
 .nofx-user-identity strong {
@@ -432,7 +432,7 @@ html {
   color: var(--muted);
 }
 .nofx-shell .planning-toolbar form input {
-  background: #f6f8fc;
+  background: #edf1f5;
   border-color: var(--line);
 }
 .nofx-shell .planning-toolbar form button {
@@ -613,7 +613,7 @@ html {
   letter-spacing: -0.5px;
 }
 .nofx-shell .planning-assistant-title .frontier-eyebrow {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--brand);
   letter-spacing: 1.2px;
 }
@@ -667,8 +667,8 @@ html {
   line-height: 1.7;
 }
 .nofx-shell .frontier-welcome-note {
-  color: #7c8ba0;
-  font-size: 10px;
+  color: #5d6f88;
+  font-size: 11px;
 }
 .nofx-shell .frontier-starters button {
   font-size: 12px;
@@ -839,7 +839,7 @@ html {
 }
 .nofx-shell .config-eyebrow {
   color: var(--brand);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 1.5px;
 }
 .nofx-shell .config-layout {
@@ -868,7 +868,7 @@ html {
 .nofx-shell .config-sidebar > button small,
 .nofx-shell .config-sidebar-note p {
   color: #7a879c;
-  font-size: 11px;
+  font-size: 12px;
 }
 .nofx-shell .config-sidebar-note {
   border-color: var(--line);
@@ -946,7 +946,7 @@ html {
 }
 .nofx-shell .config-status {
   border-radius: 6px;
-  font-size: 10px;
+  font-size: 12px;
   background: #f0f3f8;
   color: #6d7a90;
 }
@@ -985,7 +985,7 @@ html {
   border-color: var(--line);
   color: #77859a;
   background: #f8faff;
-  font-size: 11px;
+  font-size: 12px;
 }
 .nofx-shell .config-connection-foot button {
   color: var(--brand);
@@ -1043,11 +1043,11 @@ html {
 
 /* Dashboard: keep dense numerical tools, replace the retro chrome. */
 .nofx-shell .nofx-terminal {
-  --tm-paper: #f6f8fc;
+  --tm-paper: #edf1f5;
   --tm-panel: #ffffff;
   --tm-ink: #192434;
   --tm-ink-2: #52627a;
-  --tm-muted: #71819a;
+  --tm-muted: #475569;
   --tm-hair: #e3e8f1;
   --tm-rule: #e3e8f1;
   --tm-head: #172338;
@@ -1090,7 +1090,7 @@ html {
 }
 .nofx-shell .nofx-terminal .tm-sc {
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 12px;
   text-transform: none;
   letter-spacing: 0.01em;
 }
@@ -1149,7 +1149,7 @@ html {
 }
 .nofx-site-footer p {
   color: #7b879a;
-  font-size: 11px;
+  font-size: 12px;
   margin: 5px 0;
 }
 .nofx-site-footer-links {
@@ -1243,8 +1243,8 @@ html {
 .flow-hero-trust {
   display: flex;
   gap: 22px;
-  color: #7a889c;
-  font-size: 11px;
+  color: #5d6f88;
+  font-size: 12px;
   margin-top: 25px;
 }
 .flow-hero-trust span {
@@ -1289,8 +1289,8 @@ html {
 }
 .flow-preview-header small {
   margin-left: auto;
-  color: #7c8ba1;
-  font-size: 9px;
+  color: #5d6f88;
+  font-size: 11px;
 }
 .flow-preview-content {
   padding: 26px;
@@ -1301,8 +1301,8 @@ html {
   gap: 5px;
 }
 .flow-preview-market span {
-  color: #728199;
-  font-size: 11px;
+  color: #55677f;
+  font-size: 12px;
 }
 .flow-preview-market b {
   font-size: 21px;
@@ -1324,8 +1324,8 @@ html {
   padding: 12px;
 }
 .flow-preview-plans span {
-  color: #8694a9;
-  font-size: 10px;
+  color: #5d6f88;
+  font-size: 11px;
 }
 .flow-preview-plans strong,
 .flow-preview-plans small {
@@ -1337,8 +1337,8 @@ html {
   font-weight: 600;
 }
 .flow-preview-plans small {
-  font-size: 9px;
-  color: #7a889e;
+  font-size: 11px;
+  color: #5d6f88;
 }
 .flow-preview-plans [data-selected='true'] {
   border-color: #9db7fc;
@@ -1351,8 +1351,8 @@ html {
   display: flex;
   justify-content: space-between;
   margin-top: 22px;
-  font-size: 10px;
-  color: #708097;
+  font-size: 11px;
+  color: #55677f;
 }
 .flow-preview-bottom span {
   display: flex;
@@ -1372,7 +1372,7 @@ html {
   align-items: center;
 }
 .flow-exchanges > span {
-  color: #8a96a8;
+  color: #5d6f88;
   font-size: 12px;
 }
 .flow-exchanges b {
@@ -1398,7 +1398,7 @@ html {
   margin: 18px 0;
 }
 .flow-section-heading p {
-  color: #71819a;
+  color: #55677f;
   font-size: 13px;
   line-height: 1.7;
   max-width: 220px;
@@ -1420,7 +1420,7 @@ html {
 }
 .flow-features article p {
   font-size: 13px;
-  color: #71819a;
+  color: #55677f;
   line-height: 1.8;
 }
 .flow-features article a {
@@ -1441,7 +1441,7 @@ html {
   align-items: center;
 }
 .flow-local p {
-  color: #71819a;
+  color: #55677f;
   font-size: 14px;
   max-width: 440px;
   line-height: 1.7;
@@ -1812,5 +1812,40 @@ html {
   .nofx-shell .config-layout {
     grid-template-columns: 1fr;
     gap: 20px;
+  }
+}
+
+/* P15: light-theme contrast lifts for literals that are shared with the
+   dark theme (dark values stay untouched), plus header-portal robustness.
+   The dashboard's trader select + run status are portaled into the global
+   nav (#dash-header-slot); the fixed-height bar must never let the CJK
+   status text wrap character-by-character or overlap the nav actions. */
+html:not(.dark) .nofx-shell .config-status {
+  color: #526178;
+}
+html:not(.dark) .nofx-dashboard-heading > span {
+  color: #55677f;
+}
+html:not(.dark) .nofx-site-footer p {
+  color: #5d6f88;
+}
+.dash-header-portal {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.dash-header-portal > * {
+  flex-shrink: 0;
+}
+@media (max-width: 768px) {
+  #dash-header-slot .dash-header-count {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  #dash-header-slot .dash-header-status {
+    display: none;
+  }
+  #dash-header-slot select {
+    max-width: 110px;
   }
 }

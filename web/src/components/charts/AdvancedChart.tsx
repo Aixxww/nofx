@@ -953,9 +953,9 @@ export function AdvancedChart({
           {/* Symbol & Interval */}
           <div className="flex items-center gap-2">
             <span className="text-sm font-bold text-nofx-text">{symbol}</span>
-            <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-nofx-bg-deeper text-nofx-text-muted">{interval}</span>
+            <span className="text-xs px-1.5 py-0.5 rounded-sm bg-nofx-bg-deeper text-nofx-text-muted">{interval}</span>
             <span
-              className="text-[10px] px-1.5 py-0.5 rounded-sm font-medium uppercase"
+              className="text-xs px-1.5 py-0.5 rounded-sm font-medium uppercase"
               style={{
                 background: 'rgba(41,91,232, 0.1)',
                 color: '#295be8',
@@ -1002,7 +1002,7 @@ export function AdvancedChart({
         {/* Right: Controls */}
         <div className="flex items-center gap-1.5">
           {loading && (
-            <span className="text-[10px] text-nofx-gold animate-pulse mr-2">
+            <span className="text-xs text-nofx-gold animate-pulse mr-2">
               {t('advancedChart.updating', language)}
             </span>
           )}

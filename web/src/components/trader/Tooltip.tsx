@@ -34,7 +34,7 @@ export function Tooltip({ content, children }: TooltipProps) {
               height: 0,
               borderLeft: '6px solid transparent',
               borderRight: '6px solid transparent',
-              borderTop: '6px solid #ffffff',
+              borderTop: '6px solid var(--panel-bg)',
             }}
           />
         </div>

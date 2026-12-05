@@ -1,12 +1,12 @@
 /* NOFX dashboard tokens: cool surfaces, cobalt actions, semantic trading colors. */
 .nofx-terminal {
   /* surfaces */
-  --tm-paper: #f6f8fc;
+  --tm-paper: #edf1f5;
   --tm-panel: #ffffff;
   --tm-ink: #192434;
   --tm-ink-2: #39475b;
-  --tm-muted: #707e92;
-  --tm-hair: #e1e7f0;
+  --tm-muted: #475569;
+  --tm-hair: #d8e0eb;
   --tm-rule: #192434;
   --tm-head: #172338;
 
@@ -38,8 +38,8 @@
 
 /* small-caps label, the workhorse meta text */
 .tm-sc {
-  font-size: 10px;
-  letter-spacing: 0.15em;
+  font-size: 12px;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--tm-muted);
 }

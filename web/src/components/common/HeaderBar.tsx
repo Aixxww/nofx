@@ -117,7 +117,7 @@ export default function HeaderBar({
           onClick={() => navigate(ROUTES.home)}
           aria-label={t('p14.chrome.homeAria', language)}
         >
-          <BrandLogo />
+          <BrandLogo compact />
         </button>
         <div className={`nofx-nav-links lg:flex ${menuOpen ? 'is-open' : ''}`}>
           {tabs.map((tab) => (

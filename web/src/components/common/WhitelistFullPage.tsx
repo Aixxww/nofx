@@ -36,7 +36,7 @@ export function WhitelistFullPage({ onBack }: WhitelistFullPageProps) {
               <div className="w-2.5 h-2.5 rounded-full bg-[rgba(25,36,52,0.25)]"></div>
               <div className="w-2.5 h-2.5 rounded-full bg-[rgba(25,36,52,0.25)]"></div>
             </div>
-            <div className="text-[10px] text-nofx-danger font-mono tracking-widest animate-pulse">
+            <div className="text-xs text-nofx-danger font-mono tracking-widest animate-pulse">
               ACCESS_DENIED // ERROR_403
             </div>
           </div>
@@ -75,7 +75,7 @@ export function WhitelistFullPage({ onBack }: WhitelistFullPageProps) {
                   <h3 className="text-xs font-bold text-nofx-danger uppercase mb-1">
                     Authorization Protocol
                   </h3>
-                  <p className="text-[10px] text-nofx-text-muted leading-tight">
+                  <p className="text-xs text-nofx-text-muted leading-tight">
                     Access is rolled out in batches. If you believe this is an
                     error, please verify your credentials or contact system
                     administrators.

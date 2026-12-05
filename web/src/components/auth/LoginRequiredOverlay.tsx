@@ -53,7 +53,7 @@ export function LoginRequiredOverlay({
               <div className="flex items-center justify-between px-3 py-2 bg-nofx-bg-deeper border-b border-nofx-gold/20">
                 <div className="flex items-center gap-2">
                   <Terminal size={12} className="text-nofx-gold" />
-                  <span className="text-[10px] text-nofx-text-muted uppercase tracking-wider">
+                  <span className="text-xs text-nofx-text-muted uppercase tracking-wider">
                     auth_protocol.exe
                   </span>
                 </div>
@@ -105,7 +105,7 @@ export function LoginRequiredOverlay({
                       {benefits.map((benefit, i) => (
                         <div
                           key={i}
-                          className="flex items-center gap-2 text-[10px] text-nofx-text-muted uppercase tracking-wide"
+                          className="flex items-center gap-2 text-xs text-nofx-text-muted uppercase tracking-wide"
                         >
                           <span className="text-nofx-gold">✓</span> {benefit}
                         </div>
@@ -138,7 +138,7 @@ export function LoginRequiredOverlay({
                   <div className="mt-4 text-center">
                     <button
                       onClick={onClose}
-                      className="text-[10px] text-nofx-text-muted hover:text-nofx-danger uppercase tracking-widest hover:underline decoration-nofx-danger/30"
+                      className="text-xs text-nofx-text-muted hover:text-nofx-danger uppercase tracking-widest hover:underline decoration-nofx-danger/30"
                     >
                       [ {tr('abort')} ]
                     </button>

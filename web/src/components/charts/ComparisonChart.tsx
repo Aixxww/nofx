@@ -298,7 +298,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
                       {isPositive ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                       {isPositive ? '+' : ''}{pnlPct.toFixed(2)}%
                     </div>
-                    <div className="text-[10px] mono" style={{ color: 'var(--text-tertiary)' }}>
+                    <div className="text-xs mono" style={{ color: 'var(--text-tertiary)' }}>
                       ${equity?.toFixed(2)}
                     </div>
                   </div>
@@ -538,7 +538,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
       <div className="grid grid-cols-4 gap-2">
         <div className="p-3 rounded-lg text-center"
              style={{ background: 'rgba(41,91,232, 0.05)', border: '1px solid rgba(41,91,232, 0.1)' }}>
-          <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
+          <div className="text-xs uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
             {t('leader', language)}
           </div>
           <div className="text-sm font-bold truncate" style={{ color: 'var(--color-nofx-gold)' }}>
@@ -546,7 +546,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
           </div>
         </div>
         <div className="p-3 rounded-lg text-center" style={{ background: 'rgba(46, 139, 87, 0.05)' }}>
-          <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
+          <div className="text-xs uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
             {t('leadPnL', language) || 'Lead PnL'}
           </div>
           <div className="text-sm font-bold mono"
@@ -555,7 +555,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
           </div>
         </div>
         <div className="p-3 rounded-lg text-center" style={{ background: 'rgba(25,36,52, 0.04)' }}>
-          <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
+          <div className="text-xs uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
             {t('currentGap', language)}
           </div>
           <div className="text-sm font-bold mono" style={{ color: 'var(--text-primary)' }}>
@@ -563,7 +563,7 @@ export function ComparisonChart({ traders }: ComparisonChartProps) {
           </div>
         </div>
         <div className="p-3 rounded-lg text-center" style={{ background: 'rgba(25,36,52, 0.04)' }}>
-          <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
+          <div className="text-xs uppercase tracking-wider mb-1" style={{ color: 'var(--text-tertiary)' }}>
             {t('dataPoints', language)}
           </div>
           <div className="text-sm font-bold mono" style={{ color: 'var(--text-primary)' }}>

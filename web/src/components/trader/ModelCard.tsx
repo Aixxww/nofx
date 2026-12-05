@@ -48,7 +48,7 @@ export function ModelCard({ model, selected, onClick, configured }: ModelCardPro
         {getShortName(model.name)}
       </span>
       <span
-        className="text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wide"
+        className="text-xs px-2 py-0.5 rounded-full uppercase tracking-wide"
         style={{ background: 'rgba(41,91,232, 0.18)', color: '#295be8' }}
       >
         {model.provider}

@@ -219,7 +219,7 @@ export function RegisterPage() {
               </div>
 
               <div className="bg-nofx-bg-deeper p-3 rounded-lg border border-[rgba(25,36,52,0.14)]">
-                <div className="text-[10px] tracking-normal text-nofx-text-muted mb-2 font-bold flex items-center gap-2">
+                <div className="text-xs tracking-normal text-nofx-text-muted mb-2 font-bold flex items-center gap-2">
                   <div className="w-1 h-1 rounded-full bg-nofx-text-muted"></div>
                   Password requirements
                 </div>
@@ -269,7 +269,7 @@ export function RegisterPage() {
                     maxLength={6}
                     required={betaMode}
                   />
-                  <p className="text-[10px] text-nofx-text-muted font-sans mt-1 ml-1">
+                  <p className="text-xs text-nofx-text-muted font-sans mt-1 ml-1">
                     Enter your six-character access code.
                   </p>
                 </div>
@@ -317,7 +317,7 @@ export function RegisterPage() {
           </p>
           <button
             onClick={() => navigate('/')}
-            className="text-[10px] text-nofx-text-muted hover:text-nofx-danger transition-colors tracking-normal hover:underline decoration-nofx-danger/30 font-sans"
+            className="text-xs text-nofx-text-muted hover:text-nofx-danger transition-colors tracking-normal hover:underline decoration-nofx-danger/30 font-sans"
           >
             Back to home
           </button>
