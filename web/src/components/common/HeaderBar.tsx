@@ -99,7 +99,7 @@ export default function HeaderBar({
       label: t('realtimeNav', language),
       auth: true,
     },
-    { page: 'faq', path: ROUTES.faq, label: 'Help', auth: false },
+    { page: 'faq', path: ROUTES.faq, label: t('p14.chrome.helpTab', language), auth: false },
   ]
   const open = (tab: (typeof tabs)[number]) => {
     if (tab.auth && !isLoggedIn) {
@@ -110,12 +110,12 @@ export default function HeaderBar({
     navigate(tab.path)
   }
   return (
-    <nav className="header-bar nofx-navigation" aria-label="Main navigation">
+    <nav className="header-bar nofx-navigation" aria-label={t('p14.chrome.mainNav', language)}>
       <div className="nofx-navigation-inner">
         <button
           className="nofx-home"
           onClick={() => navigate(ROUTES.home)}
-          aria-label="NOFX home"
+          aria-label={t('p14.chrome.homeAria', language)}
         >
           <BrandLogo />
         </button>
@@ -137,7 +137,7 @@ export default function HeaderBar({
           <div className="nofx-user" ref={langRef}>
             <button
               className="nofx-lang-button"
-              aria-label="Language"
+              aria-label={t('p14.chrome.languageAria', language)}
               aria-haspopup="menu"
               aria-expanded={langOpen}
               onClick={() => setLangOpen(!langOpen)}
@@ -178,7 +178,7 @@ export default function HeaderBar({
             <div className="nofx-user" ref={userRef}>
               <button
                 className="nofx-user-button"
-                aria-label={`Account menu for ${user.email}`}
+                aria-label={t('p14.chrome.accountMenuAria', language, { email: user.email })}
                 aria-expanded={userOpen}
                 aria-controls="nofx-user-menu"
                 onClick={() => setUserOpen(!userOpen)}
@@ -191,7 +191,7 @@ export default function HeaderBar({
               {userOpen && (
                 <div className="nofx-user-menu" id="nofx-user-menu">
                   <div className="nofx-user-identity">
-                    <small>Signed in as</small>
+                    <small>{t('p14.chrome.signedInAs', language)}</small>
                     <strong>{user.email}</strong>
                   </div>
                   <button
@@ -200,7 +200,7 @@ export default function HeaderBar({
                       setUserOpen(false)
                     }}
                   >
-                    <Settings size={16} /> Account settings
+                    <Settings size={16} /> {t('p14.chrome.accountSettings', language)}
                   </button>
                   {onLogout && (
                     <button
@@ -232,7 +232,7 @@ export default function HeaderBar({
           )}
           <button
             className="nofx-nav-toggle lg:hidden"
-            aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
+            aria-label={menuOpen ? t('p14.chrome.closeNav', language) : t('p14.chrome.openNav', language)}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen(!menuOpen)}
           >

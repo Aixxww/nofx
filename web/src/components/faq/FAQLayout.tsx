@@ -6,8 +6,13 @@ import { FAQSidebar } from './FAQSidebar'
 import { FAQContent } from './FAQContent'
 import { faqCategories, faqItemSearchText } from '../../data/faqData'
 import type { FAQCategory } from '../../data/faqData'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 export function FAQLayout() {
+  const { language } = useLanguage()
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t('p14.chrome.' + key, language, params)
   const [searchTerm, setSearchTerm] = useState('')
   const [activeItemId, setActiveItemId] = useState<string | null>(null)
 
@@ -54,11 +59,10 @@ export function FAQLayout() {
               </div>
               <div>
                 <h1 className="font-sans text-2xl font-bold tracking-tight text-nofx-text md:text-3xl">
-                  Help & guides
+                  {tc('faqTitle')}
                 </h1>
                 <p className="mt-1 font-sans text-xs tracking-normal text-nofx-text-muted">
-                  {totalItems} answers · wallets · launch · trading ·
-                  self-hosting
+                  {tc('faqSubtitle', { count: totalItems })}
                 </p>
               </div>
             </div>
@@ -90,13 +94,13 @@ export function FAQLayout() {
             ) : (
               <div className="rounded-xl border border-nofx-gold/20 bg-nofx-bg-lighter py-16 text-center">
                 <p className="font-sans text-sm text-nofx-text-muted">
-                  No matching questions for “{searchTerm}”.
+                  {tc('faqNoMatch', { term: searchTerm })}
                 </p>
                 <button
                   onClick={() => setSearchTerm('')}
                   className="mt-4 rounded-lg border border-nofx-gold/30 bg-nofx-gold/10 px-5 py-2 font-sans text-xs font-bold tracking-normal text-nofx-gold hover:bg-nofx-gold/20"
                 >
-                  Clear search
+                  {tc('faqClear')}
                 </button>
               </div>
             )}

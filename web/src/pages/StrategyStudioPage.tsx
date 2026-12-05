@@ -34,12 +34,12 @@ type Scope =
   'all' | 'crypto' | 'stock' | 'commodity' | 'index' | 'forex' | 'pre_ipo'
 
 const scopeOptions: Array<{ value: Scope; zh: string; en: string }> = [
-  { value: 'all', zh: 'All Markets', en: 'All Markets' },
-  { value: 'stock', zh: 'US Stocks', en: 'US Stocks' },
-  { value: 'crypto', zh: 'Crypto', en: 'Crypto' },
-  { value: 'commodity', zh: 'Commodities', en: 'Commodities' },
-  { value: 'index', zh: 'Indices', en: 'Indices' },
-  { value: 'forex', zh: 'FX', en: 'FX' },
+  { value: 'all', zh: '全部市场', en: 'All Markets' },
+  { value: 'stock', zh: '美股', en: 'US Stocks' },
+  { value: 'crypto', zh: '加密货币', en: 'Crypto' },
+  { value: 'commodity', zh: '大宗商品', en: 'Commodities' },
+  { value: 'index', zh: '指数', en: 'Indices' },
+  { value: 'forex', zh: '外汇', en: 'FX' },
   { value: 'pre_ipo', zh: 'Pre-IPO', en: 'Pre-IPO' },
 ]
 
@@ -71,9 +71,9 @@ const profileOptions: Array<{
 }> = [
   {
     value: 'careful',
-    zh: 'Careful',
+    zh: '稳健',
     en: 'Careful',
-    zhNote: 'Fewer trades, only aligned signals',
+    zhNote: '交易更少，只做信号一致的机会',
     enNote: 'Fewer trades, only aligned signals',
     maxPositions: 1,
     leverage: 10,
@@ -83,15 +83,15 @@ const profileOptions: Array<{
     bars: 30,
     margin: 1.0,
     promptZh:
-      'Careful mode: trade only the configured universe; require aligned multi-timeframe confirmation and treat raw candles as the primary context.',
+      '稳健模式：只交易已配置的标的池；要求多周期信号一致确认，并以原始 K 线为主要上下文。',
     promptEn:
       'Careful mode: trade only the configured universe; require aligned multi-timeframe confirmation and treat raw candles as the primary context.',
   },
   {
     value: 'balanced',
-    zh: 'Balanced',
+    zh: '平衡',
     en: 'Balanced',
-    zhNote: 'Recommended balance of opportunity and risk',
+    zhNote: '机会与风险的推荐平衡',
     enNote: 'Recommended balance of opportunity and risk',
     maxPositions: 2,
     leverage: 10,
@@ -101,15 +101,15 @@ const profileOptions: Array<{
     bars: 30,
     margin: 1.0,
     promptZh:
-      'Balanced mode: prioritize the strongest symbols in the configured universe and hold while their trend remains intact.',
+      '平衡模式：优先已配置标的池中最强的标的，趋势完好时持有。',
     promptEn:
       'Balanced mode: prioritize the strongest symbols in the configured universe and hold while their trend remains intact.',
   },
   {
     value: 'active',
-    zh: 'Active',
+    zh: '积极',
     en: 'Active',
-    zhNote: 'Faster trend capture with more positions',
+    zhNote: '更快的趋势捕捉与更多持仓',
     enNote: 'Faster trend capture with more positions',
     maxPositions: 3,
     leverage: 10,
@@ -119,7 +119,7 @@ const profileOptions: Array<{
     bars: 50,
     margin: 1.0,
     promptZh:
-      'Active mode: follow strong trend changes quickly and keep positions until the trend turns, becomes neutral, or the symbol leaves the universe.',
+      '积极模式：快速跟随强趋势变化，持有至趋势反转、转中性或标的离开标的池。',
     promptEn:
       'Active mode: follow strong trend changes quickly and keep positions until the trend turns, becomes neutral, or the symbol leaves the universe.',
   },
@@ -343,7 +343,7 @@ export function StrategyStudioPage() {
         setHasChanges(false)
       } catch (err) {
         notify.error(
-          err instanceof Error ? err.message : 'Failed to load strategies'
+          err instanceof Error ? err.message : text(language, '加载策略失败', 'Failed to load strategies')
         )
       } finally {
         setLoading(false)
@@ -458,10 +458,10 @@ export function StrategyStudioPage() {
         prompt_sections: undefined,
       }
       const created = await api.createStrategy({
-        name: text(language, 'NOFX Auto Strategy', 'NOFX Auto Strategy'),
+        name: text(language, 'NOFX 自动策略', 'NOFX Auto Strategy'),
         description: text(
           language,
-          'The single built-in strategy: trade the configured universe with raw candles.',
+          '唯一的内置策略：用原始 K 线交易已配置的标的池。',
           'The single built-in strategy: trade the configured universe with raw candles.'
         ),
         config: defaultConfig,
@@ -470,7 +470,7 @@ export function StrategyStudioPage() {
       setHasChanges(false)
     } catch (err) {
       notify.error(
-        err instanceof Error ? err.message : 'Failed to create strategy'
+        err instanceof Error ? err.message : text(language, '创建策略失败', 'Failed to create strategy')
       )
     }
   }
@@ -503,7 +503,7 @@ export function StrategyStudioPage() {
           }),
         }
       )
-      if (!response.ok) throw new Error('Failed to save strategy')
+      if (!response.ok) throw new Error(text(language, '保存策略失败', 'Failed to save strategy'))
       if (activateAfter) {
         await api.activateStrategy(selectedStrategy.id)
       }
@@ -513,15 +513,15 @@ export function StrategyStudioPage() {
           (activateAfter
             ? text(
                 language,
-                'Strategy saved and activated',
+                '策略已保存并启用',
                 'Strategy saved and activated'
               )
-            : text(language, 'Strategy saved', 'Strategy saved'))
+            : text(language, '策略已保存', 'Strategy saved'))
       )
       await loadStrategies(selectedStrategy.id)
     } catch (err) {
       notify.error(
-        err instanceof Error ? err.message : 'Failed to save strategy'
+        err instanceof Error ? err.message : text(language, '保存策略失败', 'Failed to save strategy')
       )
     } finally {
       setSaving(false)
@@ -605,7 +605,7 @@ export function StrategyStudioPage() {
       if (outcome.warning) {
         notify.warning(outcome.warning)
       }
-      notify.success('NOFX Autopilot started')
+      notify.success(text(language, 'NOFX Autopilot 已启动', 'NOFX Autopilot started'))
       setHasChanges(false)
       await loadStrategies(selectedStrategy.id)
       navigate(buildDashboardPath(outcome.traderId))
@@ -618,11 +618,11 @@ export function StrategyStudioPage() {
     if (!selectedStrategy) return
     try {
       await api.activateStrategy(selectedStrategy.id)
-      notify.success(text(language, 'Strategy activated', 'Strategy activated'))
+      notify.success(text(language, '策略已启用', 'Strategy activated'))
       await loadStrategies(selectedStrategy.id)
     } catch (err) {
       notify.error(
-        err instanceof Error ? err.message : 'Failed to activate strategy'
+        err instanceof Error ? err.message : text(language, '启用策略失败', 'Failed to activate strategy')
       )
     }
   }
@@ -630,21 +630,21 @@ export function StrategyStudioPage() {
   const deleteStrategy = async () => {
     if (!selectedStrategy || selectedStrategy.is_active) return
     const ok = await confirmToast(
-      text(language, 'Delete this strategy?', 'Delete this strategy?'),
+      text(language, '删除这个策略？', 'Delete this strategy?'),
       {
-        title: text(language, 'Confirm delete', 'Confirm delete'),
-        okText: text(language, 'Delete', 'Delete'),
-        cancelText: text(language, 'Cancel', 'Cancel'),
+        title: text(language, '确认删除', 'Confirm delete'),
+        okText: text(language, '删除', 'Delete'),
+        cancelText: text(language, '取消', 'Cancel'),
       }
     )
     if (!ok) return
     try {
       await api.deleteStrategy(selectedStrategy.id)
-      notify.success(text(language, 'Strategy deleted', 'Strategy deleted'))
+      notify.success(text(language, '策略已删除', 'Strategy deleted'))
       await loadStrategies()
     } catch (err) {
       notify.error(
-        err instanceof Error ? err.message : 'Failed to delete strategy'
+        err instanceof Error ? err.message : text(language, '删除策略失败', 'Failed to delete strategy')
       )
     }
   }
@@ -752,7 +752,7 @@ export function StrategyStudioPage() {
             <p className="mt-1 text-sm text-nofx-text-muted">
               {text(
                 language,
-                'Autonomous market selection over a pinned universe or the Hyperliquid main board.',
+                '在固定标的池或 Hyperliquid 主板上自主选币。',
                 'Autonomous market selection over a pinned universe or the Hyperliquid main board.'
               )}
             </p>
@@ -768,7 +768,7 @@ export function StrategyStudioPage() {
             ) : (
               <Bot className="h-4 w-4" />
             )}
-            {text(language, 'Launch Autopilot', 'Launch Autopilot')}
+            {text(language, '启动 Autopilot', 'Launch Autopilot')}
           </button>
         </div>
       </div>
@@ -776,7 +776,7 @@ export function StrategyStudioPage() {
       <div className="grid min-h-[calc(100vh-137px)] grid-cols-1">
         <aside className="hidden border-r border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3">
           <div className="mb-2 px-2 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
-            {text(language, 'My strategies', 'My strategies')}
+            {text(language, '我的策略', 'My strategies')}
           </div>
           <div className="space-y-2">
             {strategies.map((strategy) => (
@@ -800,7 +800,7 @@ export function StrategyStudioPage() {
                   </span>
                   {strategy.is_active ? (
                     <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-[10px] text-nofx-success">
-                      {text(language, 'Active', 'Active')}
+                      {text(language, '启用中', 'Active')}
                     </span>
                   ) : null}
                 </div>
@@ -842,14 +842,14 @@ export function StrategyStudioPage() {
                       }}
                       placeholder={text(
                         language,
-                        'One-line strategy note',
+                        '一行策略备注',
                         'One-line strategy note'
                       )}
                       className="mt-1 w-full bg-transparent text-sm text-nofx-text-muted outline-hidden placeholder:text-nofx-text-muted/50"
                     />
                     {hasChanges ? (
                       <div className="mt-2 text-xs text-nofx-gold">
-                        {text(language, 'Unsaved changes', 'Unsaved changes')}
+                        {text(language, '有未保存的更改', 'Unsaved changes')}
                       </div>
                     ) : null}
                   </div>
@@ -865,7 +865,7 @@ export function StrategyStudioPage() {
                       ) : (
                         <Check className="h-4 w-4" />
                       )}
-                      {text(language, 'Save and use', 'Save and use')}
+                      {text(language, '保存并使用', 'Save and use')}
                     </button>
                     <button
                       type="button"
@@ -878,7 +878,7 @@ export function StrategyStudioPage() {
                       ) : (
                         <Save className="h-4 w-4" />
                       )}
-                      {text(language, 'Save', 'Save')}
+                      {text(language, '保存', 'Save')}
                     </button>
                     {!selectedStrategy.is_active ? (
                       <button
@@ -887,7 +887,7 @@ export function StrategyStudioPage() {
                         className="inline-flex items-center gap-2 rounded-lg border border-nofx-success/30 bg-nofx-success/10 px-3 py-2 text-sm text-nofx-success hover:bg-nofx-success/15"
                       >
                         <Check className="h-4 w-4" />
-                        {text(language, 'Activate only', 'Activate only')}
+                        {text(language, '仅启用', 'Activate only')}
                       </button>
                     ) : null}
                     {!selectedStrategy.is_active ? (
@@ -897,7 +897,7 @@ export function StrategyStudioPage() {
                         className="inline-flex items-center gap-2 rounded-lg border border-nofx-danger/25 bg-nofx-danger/10 px-3 py-2 text-sm text-nofx-danger hover:bg-nofx-danger/15"
                       >
                         <Trash2 className="h-4 w-4" />
-                        {text(language, 'Delete', 'Delete')}
+                        {text(language, '删除', 'Delete')}
                       </button>
                     ) : null}
                   </div>
@@ -1086,7 +1086,7 @@ export function StrategyStudioPage() {
                           </span>
                         </div>
                         <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-nofx-text-muted">
-                          <span>{categoryLabel(item.category, 'en')}</span>
+                          <span>{categoryLabel(item.category, language)}</span>
                           <span>
                             {item.mark_price
                               ? `$${item.mark_price.toFixed(2)}`
@@ -1107,11 +1107,11 @@ export function StrategyStudioPage() {
 
               <details className="hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
                 <summary className="cursor-pointer text-sm font-semibold text-nofx-text">
-                  {text(language, 'Advanced settings', 'Advanced settings')}
+                  {text(language, '高级设置', 'Advanced settings')}
                 </summary>
                 <div className="mt-4 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                   <div className="mb-3 text-sm font-semibold text-nofx-text">
-                    {text(language, 'Trading style', 'Trading style')}
+                    {text(language, '交易风格', 'Trading style')}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {profileOptions.map((profile) => (
@@ -1134,12 +1134,12 @@ export function StrategyStudioPage() {
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                     <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-nofx-text">
                       <Sparkles className="h-4 w-4 text-nofx-gold" />
-                      {text(language, 'Raw candles', 'Raw candles')}
+                      {text(language, '原始 K 线', 'Raw candles')}
                     </div>
                     <div className="space-y-4">
                       <div>
                         <div className="mb-2 text-xs text-nofx-text-muted">
-                          {text(language, 'Timeframe', 'Timeframe')}
+                          {text(language, '时间周期', 'Timeframe')}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {timeframeOptions.map((timeframe) => (
@@ -1161,7 +1161,7 @@ export function StrategyStudioPage() {
                       </div>
                       <div>
                         <div className="mb-2 text-xs text-nofx-text-muted">
-                          {text(language, 'Bars', 'Bars')}
+                          {text(language, 'K 线数量', 'Bars')}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {barCountOptions.map((count) => (
@@ -1186,7 +1186,7 @@ export function StrategyStudioPage() {
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                     <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-nofx-text">
                       <Sparkles className="h-4 w-4 text-nofx-gold" />
-                      {text(language, 'Decision context', 'Decision context')}
+                      {text(language, '决策上下文', 'Decision context')}
                     </div>
                     <label className="flex cursor-pointer items-start gap-2 text-sm text-nofx-text">
                       <input
@@ -1200,13 +1200,13 @@ export function StrategyStudioPage() {
                       <span>
                         {text(
                           language,
-                          'Cost/liquidation structure digest (model estimate)',
+                          '成本/爆仓结构摘要（模型估算）',
                           'Cost/liquidation structure digest (model estimate)'
                         )}
                         <span className="mt-1 block text-xs text-nofx-text-muted">
                           {text(
                             language,
-                            'Appends the local cost-map summary (densest cost, trapped pressure, liquidation fuel) to the AI decision prompt for each candidate and position coin. Estimates only — never gates execution. Default off.',
+                            '把本地成本图摘要（最密集成本、套牢压力、爆仓燃料）附加到每个候选与持仓币种的 AI 决策提示中。仅为估算 — 从不拦截执行。默认关闭。',
                             'Appends the local cost-map summary (densest cost, trapped pressure, liquidation fuel) to the AI decision prompt for each candidate and position coin. Estimates only — never gates execution. Default off.'
                           )}
                         </span>
@@ -1219,14 +1219,14 @@ export function StrategyStudioPage() {
                       <Shield className="h-4 w-4 text-nofx-success" />
                       {text(
                         language,
-                        'Trading parameters',
+                        '交易参数',
                         'Trading parameters'
                       )}
                     </div>
                     <div className="grid gap-4 sm:grid-cols-3">
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
-                          {text(language, 'Max positions', 'Max positions')}
+                          {text(language, '最大持仓数', 'Max positions')}
                         </span>
                         <select
                           value={risk.max_positions}
@@ -1246,7 +1246,7 @@ export function StrategyStudioPage() {
                       </label>
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
-                          {text(language, 'Leverage', 'Leverage')}
+                          {text(language, '杠杆', 'Leverage')}
                         </span>
                         <select
                           value={risk.altcoin_max_leverage}
@@ -1266,7 +1266,7 @@ export function StrategyStudioPage() {
                         <span className="text-xs text-nofx-text-muted">
                           {text(
                             language,
-                            'Entry confidence',
+                            '入场置信度',
                             'Entry confidence'
                           )}
                         </span>
@@ -1292,7 +1292,7 @@ export function StrategyStudioPage() {
 
                 <div className="mt-4 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                   <div className="mb-2 text-sm font-semibold text-nofx-text">
-                    {text(language, 'Strategy note', 'Strategy note')}
+                    {text(language, '策略备注', 'Strategy note')}
                   </div>
                   <textarea
                     value={aiConfig.custom_prompt || ''}
@@ -1301,7 +1301,7 @@ export function StrategyStudioPage() {
                     }
                     placeholder={text(
                       language,
-                      'Example: only trade clean trends; skip entries when the trend conflicts with candles.',
+                      '例如：只交易干净的趋势；趋势与 K 线冲突时跳过入场。',
                       'Example: only trade clean trends; skip entries when the trend conflicts with candles.'
                     )}
                     className="h-28 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
@@ -1317,7 +1317,7 @@ export function StrategyStudioPage() {
                 className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
               >
                 <Plus className="h-4 w-4" />
-                {text(language, 'Initialize Autopilot', 'Initialize Autopilot')}
+                {text(language, '初始化 Autopilot', 'Initialize Autopilot')}
               </button>
             </div>
           )}
