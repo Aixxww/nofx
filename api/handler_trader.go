@@ -36,9 +36,11 @@ type CreateTraderRequest struct {
 	TradingSymbols       string `json:"trading_symbols"`
 	CustomPrompt         string `json:"custom_prompt"`
 	OverrideBasePrompt   bool   `json:"override_base_prompt"`
-	SystemPromptTemplate string `json:"system_prompt_template"` // System prompt template name
 	UseAI500             bool   `json:"use_ai500"`
 	UseOITop             bool   `json:"use_oi_top"`
+	// MaxDailyLoss is the daily-loss circuit-breaker limit (% of UTC
+	// day-start equity). 0 = disabled.
+	MaxDailyLoss float64 `json:"max_daily_loss"`
 }
 
 // UpdateTraderRequest Update trader request
@@ -57,7 +59,22 @@ type UpdateTraderRequest struct {
 	TradingSymbols       string `json:"trading_symbols"`
 	CustomPrompt         string `json:"custom_prompt"`
 	OverrideBasePrompt   bool   `json:"override_base_prompt"`
-	SystemPromptTemplate string `json:"system_prompt_template"`
+	// MaxDailyLoss is the daily-loss circuit-breaker limit (% of UTC
+	// day-start equity). Sent explicitly by the config UI; 0 = disabled.
+	MaxDailyLoss float64 `json:"max_daily_loss"`
+}
+
+// clampMaxDailyLoss normalizes the daily-loss limit: negative disables the
+// breaker, and anything above 100% is meaningless for an equity-based
+// measure, so it is capped at 100.
+func clampMaxDailyLoss(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
 }
 
 func formatTraderCreationError(reason, nextStep string) string {
@@ -408,12 +425,6 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		altcoinLeverage = req.AltcoinLeverage
 	}
 
-	// Set system prompt template default value
-	systemPromptTemplate := "default"
-	if req.SystemPromptTemplate != "" {
-		systemPromptTemplate = req.SystemPromptTemplate
-	}
-
 	// Set scan interval default value
 	scanIntervalMinutes := req.ScanIntervalMinutes
 	if scanIntervalMinutes <= 0 {
@@ -491,7 +502,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		UseOITop:             req.UseOITop,
 		CustomPrompt:         req.CustomPrompt,
 		OverrideBasePrompt:   req.OverrideBasePrompt,
-		SystemPromptTemplate: systemPromptTemplate,
+		MaxDailyLoss:         clampMaxDailyLoss(req.MaxDailyLoss),
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    showInCompetition,
 		ScanIntervalMinutes:  scanIntervalMinutes,
@@ -615,12 +626,6 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 	}
 	logger.Infof("📊 Final scan_interval_minutes: %d", scanIntervalMinutes)
 
-	// Set system prompt template
-	systemPromptTemplate := req.SystemPromptTemplate
-	if systemPromptTemplate == "" {
-		systemPromptTemplate = existingTrader.SystemPromptTemplate // Keep original value
-	}
-
 	// Handle strategy ID (if not provided, keep original value)
 	strategyID := req.StrategyID
 	if strategyID == "" {
@@ -652,7 +657,7 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		TradingSymbols:       req.TradingSymbols,
 		CustomPrompt:         req.CustomPrompt,
 		OverrideBasePrompt:   req.OverrideBasePrompt,
-		SystemPromptTemplate: systemPromptTemplate,
+		MaxDailyLoss:         clampMaxDailyLoss(req.MaxDailyLoss),
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    showInCompetition,
 		ScanIntervalMinutes:  scanIntervalMinutes,

@@ -95,15 +95,20 @@ func (s *Server) handleGetTraderConfig(c *gin.Context) {
 		"strategy_id":           traderConfig.StrategyID,
 		"initial_balance":       traderConfig.InitialBalance,
 		"scan_interval_minutes": traderConfig.ScanIntervalMinutes,
-		"btc_eth_leverage":      traderConfig.BTCETHLeverage,
-		"altcoin_leverage":      traderConfig.AltcoinLeverage,
-		"trading_symbols":       traderConfig.TradingSymbols,
-		"custom_prompt":         traderConfig.CustomPrompt,
-		"override_base_prompt":  traderConfig.OverrideBasePrompt,
-		"is_cross_margin":       traderConfig.IsCrossMargin,
-		"use_ai500":             traderConfig.UseAI500,
-		"use_oi_top":            traderConfig.UseOITop,
-		"is_running":            isRunning,
+		// DEPRECATED (kept only because the terminal RiskRadar still reads
+		// them): the engine ignores these legacy trader-level fields — real
+		// leverage caps live in the strategy's risk_control. Do not add new
+		// consumers.
+		"btc_eth_leverage":     traderConfig.BTCETHLeverage,
+		"altcoin_leverage":     traderConfig.AltcoinLeverage,
+		"custom_prompt":        traderConfig.CustomPrompt,
+		"override_base_prompt": traderConfig.OverrideBasePrompt,
+		"is_cross_margin":      traderConfig.IsCrossMargin,
+		"max_daily_loss":       traderConfig.MaxDailyLoss,
+		"is_running":           isRunning,
+		// Removed in P24a (dead surface, zero frontend consumers):
+		// trading_symbols, use_ai500, use_oi_top — the engine never read
+		// the trader-level copies; coin sources live in the strategy.
 	}
 
 	c.JSON(http.StatusOK, result)

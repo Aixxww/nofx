@@ -85,6 +85,24 @@ func (at *AutoTrader) runCycle() error {
 	// NOTE: Must be called BEFORE candidate coins check to ensure equity is always recorded
 	at.saveEquitySnapshot(ctx)
 
+	// Daily-loss circuit breaker: fold this cycle's equity into the breaker.
+	// When tripped, the execution gate below blocks new opens for the rest of
+	// the UTC day (closes and holds still execute; nothing is force-closed).
+	// A nil breaker (no limit configured) skips this entirely.
+	if at.dailyLossBreaker != nil {
+		dlStatus := at.dailyLossBreaker.Evaluate(ctx.Account.TotalEquity)
+		dlLine := fmt.Sprintf("Daily-loss breaker: day-start equity %.2f → current %.2f (loss %.2f%%, limit %.2f%%)",
+			dlStatus.DayStartEquity, dlStatus.CurrentEquity, dlStatus.LossPct, dlStatus.LimitPct)
+		if dlStatus.Tripped {
+			dlLine += " — TRIPPED: new opens blocked until next UTC day"
+		}
+		record.ExecutionLog = append(record.ExecutionLog, dlLine)
+		if dlStatus.JustTripped {
+			at.logErrorf("🛑 DAILY LOSS LIMIT REACHED — loss %.2f%% of day-start equity %.2f (limit %.2f%%). New opens are blocked until the next UTC day; closes and position protection continue.",
+				dlStatus.LossPct, dlStatus.DayStartEquity, dlStatus.LimitPct)
+		}
+	}
+
 	// If no candidate coins available, log but do not error
 	if len(ctx.CandidateCoins) == 0 {
 		at.logInfof("ℹ️ No candidate coins available, skipping this cycle")
@@ -296,6 +314,17 @@ func (at *AutoTrader) runCycle() error {
 			Success:    false,
 		}
 
+		// Daily-loss gate: a tripped breaker blocks new opens only.
+		if at.dailyLossBreaker != nil && at.dailyLossBreaker.BlocksAction(d.Action) {
+			dlStatus := at.dailyLossBreaker.Status()
+			reason := fmt.Sprintf("daily loss limit reached (loss %.2f%% ≥ limit %.2f%% of day-start equity %.2f) — new opens blocked until next UTC day",
+				dlStatus.LossPct, dlStatus.LimitPct, dlStatus.DayStartEquity)
+			at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)
+			actionRecord.Error = reason
+			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
+			record.Decisions = append(record.Decisions, actionRecord)
+			continue
+		}
 		if reason := at.tradeThrottleReason(d, ctx); reason != "" {
 			at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
 			actionRecord.Error = reason

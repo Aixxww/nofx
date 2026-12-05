@@ -76,11 +76,15 @@ type AutoTraderConfig struct {
 	// Binance API configuration
 	BinanceAPIKey    string
 	BinanceSecretKey string
+	// BinanceTestnet routes the futures client to the USD-M testnet.
+	BinanceTestnet bool
 
 	// OKX API configuration
 	OKXAPIKey     string
 	OKXSecretKey  string
 	OKXPassphrase string
+	// OKXTestnet enables OKX demo trading (x-simulated-trading: 1).
+	OKXTestnet bool
 
 	// Hyperliquid configuration
 	HyperliquidPrivateKey  string
@@ -105,7 +109,11 @@ type AutoTraderConfig struct {
 	InitialBalance float64 // Initial balance (for P&L calculation, must be set manually)
 
 	// Risk control (only as hints, AI can make autonomous decisions)
-	MaxDailyLoss    float64       // Maximum daily loss percentage (hint)
+	// MaxDailyLoss is the exception: it is a hard, code-enforced limit.
+	// When > 0, the daily-loss circuit breaker (daily_loss_breaker.go)
+	// blocks new opens once the day's equity loss versus the UTC day-start
+	// equity reaches this percentage. 0 = disabled.
+	MaxDailyLoss    float64
 	MaxDrawdown     float64       // Maximum drawdown percentage (hint)
 	StopTradingTime time.Duration // Pause duration after risk control triggers
 
@@ -159,6 +167,10 @@ type AutoTrader struct {
 	tradingCheckedAt      time.Time
 	safeMode              bool   // Safe mode: no new positions, protect existing ones
 	safeModeReason        string // Why safe mode was activated
+
+	// Daily-loss circuit breaker (nil when no limit is configured, in which
+	// case it has zero effect on the trading loop).
+	dailyLossBreaker *DailyLossBreaker
 }
 
 // NewAutoTrader creates an automatic trader
@@ -255,10 +267,16 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	switch config.Exchange {
 	case "binance":
 		logger.Infof("🏦 [%s] Using Binance Futures trading", config.Name)
-		trader = binance.NewFuturesTrader(config.BinanceAPIKey, config.BinanceSecretKey, userID)
+		if config.BinanceTestnet {
+			logger.Infof("🧪 [%s] Binance TESTNET enabled — orders go to the futures testnet, not live", config.Name)
+		}
+		trader = binance.NewFuturesTraderWithTestnet(config.BinanceAPIKey, config.BinanceSecretKey, userID, config.BinanceTestnet)
 	case "okx":
 		logger.Infof("🏦 [%s] Using OKX trading", config.Name)
-		trader = okx.NewOKXTrader(config.OKXAPIKey, config.OKXSecretKey, config.OKXPassphrase)
+		if config.OKXTestnet {
+			logger.Infof("🧪 [%s] OKX DEMO trading enabled — requests carry x-simulated-trading: 1", config.Name)
+		}
+		trader = okx.NewOKXTraderWithTestnet(config.OKXAPIKey, config.OKXSecretKey, config.OKXPassphrase, config.OKXTestnet)
 	case "hyperliquid":
 		logger.Infof("🏦 [%s] Using Hyperliquid trading", config.Name)
 		trader, err = hyperliquid.NewHyperliquidTrader(config.HyperliquidPrivateKey, config.HyperliquidWalletAddr, config.HyperliquidTestnet, config.HyperliquidUnifiedAcct)
@@ -308,6 +326,18 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
 
+	// Daily-loss circuit breaker: only constructed when a limit is set, so
+	// unconfigured traders keep the exact pre-existing behavior.
+	var dailyLossBreaker *DailyLossBreaker
+	if config.MaxDailyLoss > 0 {
+		var kv dailyLossKV
+		if st != nil {
+			kv = st
+		}
+		dailyLossBreaker = NewDailyLossBreaker(config.ID, config.MaxDailyLoss, kv)
+		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed: limit %.2f%% of UTC day-start equity", config.Name, config.MaxDailyLoss)
+	}
+
 	return &AutoTrader{
 		id:                    config.ID,
 		name:                  config.Name,
@@ -320,6 +350,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		mcpClient:             mcpClient,
 		store:                 st,
 		strategyEngine:        strategyEngine,
+		dailyLossBreaker:      dailyLossBreaker,
 		cycleNumber:           cycleNumber,
 		initialBalance:        config.InitialBalance,
 		lastResetTime:         time.Now(),

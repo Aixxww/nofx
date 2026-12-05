@@ -30,6 +30,10 @@ type Trader struct {
 	IsRunning           bool      `gorm:"column:is_running;default:false" json:"is_running"`
 	IsCrossMargin       bool      `gorm:"column:is_cross_margin;default:true" json:"is_cross_margin"`
 	ShowInCompetition   bool      `gorm:"column:show_in_competition;default:true" json:"show_in_competition"`
+	// MaxDailyLoss is the daily-loss circuit-breaker limit, as a percentage
+	// of the UTC day-start equity. 0 = disabled (default; no behavior
+	// change). Enforced by trader.DailyLossBreaker.
+	MaxDailyLoss float64 `gorm:"column:max_daily_loss;default:0" json:"max_daily_loss"`
 	CreatedAt           time.Time `gorm:"column:created_at;autoCreateTime" json:"created_at"`
 	UpdatedAt           time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updated_at"`
 

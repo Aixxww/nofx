@@ -126,6 +126,21 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		result["safe_mode_reason"] = safeModeReason
 	}
 
+	// Daily-loss circuit breaker state (only present when a limit is
+	// configured; absence means disabled, matching the zero-change rule).
+	if at.dailyLossBreaker != nil {
+		dl := at.dailyLossBreaker.Status()
+		result["daily_loss_limit_pct"] = dl.LimitPct
+		result["daily_loss_day"] = dl.Day
+		result["daily_loss_day_start_equity"] = dl.DayStartEquity
+		result["daily_loss_current_equity"] = dl.CurrentEquity
+		result["daily_loss_pct"] = dl.LossPct
+		result["daily_loss_tripped"] = dl.Tripped
+		if dl.Tripped && !dl.TrippedAt.IsZero() {
+			result["daily_loss_tripped_at"] = dl.TrippedAt.Format(time.RFC3339)
+		}
+	}
+
 	return result
 }
 
