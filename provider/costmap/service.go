@@ -39,11 +39,11 @@ type Service struct {
 	cfg     Config
 	sources Sources
 
-	mu       sync.Mutex
-	cache    map[string]*Payload
-	cacheAt  map[string]time.Time
-	watch    map[string]time.Time // symbol → last request time
-	locks    map[string]*sync.Mutex
+	mu      sync.Mutex
+	cache   map[string]*Payload
+	cacheAt map[string]time.Time
+	watch   map[string]time.Time // symbol → last request time
+	locks   map[string]*sync.Mutex
 }
 
 // NewService builds a Service over the given sources.
@@ -56,7 +56,7 @@ func NewService(cfg Config, sources Sources) *Service {
 		sources: sources,
 		cache:   make(map[string]*Payload),
 		cacheAt: make(map[string]time.Time),
-		watch:    make(map[string]time.Time),
+		watch:   make(map[string]time.Time),
 		locks:   make(map[string]*sync.Mutex),
 	}
 }

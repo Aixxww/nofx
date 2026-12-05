@@ -10,6 +10,7 @@ import (
 
 	"nofx/market"
 	"nofx/provider/costmap"
+	"nofx/store"
 
 	"github.com/gin-gonic/gin"
 )
@@ -49,9 +50,15 @@ func TestHandleCostMapEndToEnd(t *testing.T) {
 	costmap.SetDefault(costmap.NewService(costmap.DefaultConfig, costmapFixtureSources{}))
 	defer costmap.SetDefault(nil)
 
-	s := &Server{}
-	router := gin.New()
-	router.GET("/api/market/costmap", s.handleCostMap)
+	// Full server: the request travels the real route table (the costmap
+	// route is registered in the public market-data block).
+	st, err := store.New(t.TempDir() + "/costmap.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	s := NewServer(nil, st, nil, 0)
+	router := s.router
 
 	// Missing symbol → 400.
 	w := httptest.NewRecorder()

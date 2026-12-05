@@ -105,12 +105,12 @@ const (
 // the mark are latent sell pressure, trapped shorts below it are latent
 // buyback support.
 type TrappedPressure struct {
-	Lean              Lean    `json:"lean"`
-	LongPnL           float64 `json:"long_pnl"`           // aggregate unrealized PnL of longs (USD, estimate)
-	ShortPnL          float64 `json:"short_pnl"`          // aggregate unrealized PnL of shorts (USD, estimate)
-	NetPnL            float64 `json:"net_pnl"`            // long + short
-	TrappedLong       float64 `json:"trapped_long"`  // long cost notional above mark
-	TrappedShort      float64 `json:"trapped_short"` // short cost notional below mark
+	Lean         Lean    `json:"lean"`
+	LongPnL      float64 `json:"longPnl"`      // aggregate unrealized PnL of longs (USD, estimate)
+	ShortPnL     float64 `json:"shortPnl"`     // aggregate unrealized PnL of shorts (USD, estimate)
+	NetPnL       float64 `json:"netPnl"`       // long + short
+	TrappedLong  float64 `json:"trappedLong"`  // long cost notional above mark
+	TrappedShort float64 `json:"trappedShort"` // short cost notional below mark
 }
 
 // DensestCost is the heaviest cost bucket ("fair value" anchor) and the
@@ -118,16 +118,16 @@ type TrappedPressure struct {
 type DensestCost struct {
 	Lean        Lean    `json:"lean"`
 	Price       float64 `json:"price"`
-	DistancePct float64 `json:"distance_pct"` // (price/mark − 1) × 100
-	ZoneLow     float64 `json:"zone_low"`
-	ZoneHigh    float64 `json:"zone_high"`
+	DistancePct float64 `json:"distancePct"` // (price/mark − 1) × 100
+	ZoneLow     float64 `json:"zoneLow"`
+	ZoneHigh    float64 `json:"zoneHigh"`
 }
 
 // ClusterRef points at one trapped-cost cluster.
 type ClusterRef struct {
 	Price       float64 `json:"price"`
 	Notional    float64 `json:"notional"`
-	DistancePct float64 `json:"distance_pct"` // signed: + above mark, − below mark
+	DistancePct float64 `json:"distancePct"` // signed: + above mark, − below mark
 }
 
 // NearestTrapped compares the nearest significant trapped cluster above
@@ -144,9 +144,9 @@ type NearestTrapped struct {
 // liquidations below fuel a drop (forced selling).
 type LiquidationFuel struct {
 	Lean     Lean    `json:"lean"`
-	FuelUp   float64 `json:"fuel_up"`   // Σ shortLiq above mark (USD, estimate)
-	FuelDown float64 `json:"fuel_down"` // Σ longLiq below mark (USD, estimate)
-	Ratio    float64 `json:"ratio"`     // fuelUp / fuelDown (0 when fuelDown is 0 and fuelUp is 0; +Inf avoided)
+	FuelUp   float64 `json:"fuelUp"`   // Σ shortLiq above mark (USD, estimate)
+	FuelDown float64 `json:"fuelDown"` // Σ longLiq below mark (USD, estimate)
+	Ratio    float64 `json:"ratio"`    // fuelUp / fuelDown (0 when fuelDown is 0 and fuelUp is 0; +Inf avoided)
 }
 
 // SupportResistance restates the nearest trapped clusters as tradeable
@@ -162,43 +162,45 @@ type SupportResistance struct {
 // carries its own lean on purpose: the panel juxtaposes contradictions
 // instead of collapsing them into one verdict.
 type Signals struct {
-	TrappedPressure   TrappedPressure   `json:"trapped_pressure"`
-	DensestCost       DensestCost       `json:"densest_cost"`
-	NearestTrapped    NearestTrapped    `json:"nearest_trapped"`
-	LiquidationFuel   LiquidationFuel   `json:"liquidation_fuel"`
-	SupportResistance SupportResistance `json:"support_resistance"`
+	TrappedPressure   TrappedPressure   `json:"trappedPressure"`
+	DensestCost       DensestCost       `json:"densestCost"`
+	NearestTrapped    NearestTrapped    `json:"nearestTrapped"`
+	LiquidationFuel   LiquidationFuel   `json:"liquidationFuel"`
+	SupportResistance SupportResistance `json:"supportResistance"`
 }
 
 // KeyLevels are the two headline prices of the map.
 type KeyLevels struct {
-	DensestCostPrice         float64 `json:"densest_cost_price"`
-	DensestCostDistancePct   float64 `json:"densest_cost_distance_pct"`
-	MaxLiquidationPrice      float64 `json:"max_liquidation_price"`
-	MaxLiquidationDistancePct float64 `json:"max_liquidation_distance_pct"`
+	DensestCostPrice          float64 `json:"densestCostPrice"`
+	DensestCostDistancePct    float64 `json:"densestCostDistancePct"`
+	MaxLiquidationPrice       float64 `json:"maxLiquidationPrice"`
+	MaxLiquidationDistancePct float64 `json:"maxLiquidationDistancePct"`
 }
 
 // Meta describes the model run that produced a payload.
 type Meta struct {
-	Model             string    `json:"model"` // "vap-costmap"
-	AssumptionsVersion string   `json:"assumptions_version"`
-	LookbackDays      int       `json:"lookback_days"`
-	Timeframe         string    `json:"timeframe"`
-	BinCount          int       `json:"bin_count"`
-	BinStep           float64   `json:"bin_step"`
-	RangePct          float64   `json:"range_pct"`
-	OICalibrated      bool      `json:"oi_calibrated"` // totals scaled to measured OI notional
-	OIUsed            float64   `json:"oi_used,omitempty"`
-	ComputedAt        time.Time `json:"computed_at"`
-	Cached            bool      `json:"cached"`
+	Model              string    `json:"model"` // "vap-costmap"
+	AssumptionsVersion string    `json:"assumptionsVersion"`
+	LookbackDays       int       `json:"lookbackDays"`
+	Timeframe          string    `json:"timeframe"`
+	BinCount           int       `json:"binCount"`
+	BinStep            float64   `json:"binStep"`
+	RangePct           float64   `json:"rangePct"`
+	OICalibrated       bool      `json:"oiCalibrated"` // totals scaled to measured OI notional
+	OIUsed             float64   `json:"oiUsed,omitempty"`
+	ComputedAt         time.Time `json:"computedAt"`
+	Cached             bool      `json:"cached"`
 }
 
-// Payload is the full cost-map response for one symbol.
+// Payload is the full cost-map response for one symbol. JSON field names
+// are camelCase throughout, matching the ladder shape the terminal
+// panel has always consumed.
 type Payload struct {
 	Symbol    string    `json:"symbol"`
-	MarkPrice float64   `json:"mark_price"`
+	MarkPrice float64   `json:"markPrice"`
 	Estimate  bool      `json:"estimate"` // always true — modelled, never measured
 	Meta      Meta      `json:"meta"`
 	Bins      []Bin     `json:"bins"`
 	Signals   Signals   `json:"signals"`
-	KeyLevels KeyLevels `json:"key_levels"`
+	KeyLevels KeyLevels `json:"keyLevels"`
 }

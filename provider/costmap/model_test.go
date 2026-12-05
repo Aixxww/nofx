@@ -77,8 +77,8 @@ func bucketIndexForTest(bins []Bin, px float64) int {
 func TestLongShortSplitFollowsCandleDirection(t *testing.T) {
 	cfg := testCfg()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	bull := candle(now.Add(-time.Hour), 100, 101, 99.9, 101, 1000)  // strong up body
-	bear := candle(now.Add(-time.Hour), 100, 100.1, 99, 99, 1000)   // strong down body
+	bull := candle(now.Add(-time.Hour), 100, 101, 99.9, 101, 1000) // strong up body
+	bear := candle(now.Add(-time.Hour), 100, 100.1, 99, 99, 1000)  // strong down body
 	bl := BuildCostProfile([]market.Kline{bull}, 100, nil, now, cfg)
 	br := BuildCostProfile([]market.Kline{bear}, 100, nil, now, cfg)
 	blL := sumSide(bl, func(b Bin) float64 { return b.LongCost })
@@ -97,7 +97,7 @@ func TestOIWeightingTiltsProfile(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	hour := now.Add(-2 * time.Hour).Truncate(time.Hour)
 	k := candle(hour, 100, 102, 98, 101, 1000)
-	up := []OIHourPoint{{HourStart: hour, OIStart: 100, OIEnd: 140}}   // +40% → weight 1.4
+	up := []OIHourPoint{{HourStart: hour, OIStart: 100, OIEnd: 140}}  // +40% → weight 1.4
 	down := []OIHourPoint{{HourStart: hour, OIStart: 100, OIEnd: 60}} // −40% → weight 0.6
 	bUp := BuildCostProfile([]market.Kline{k}, 100, up, now, cfg)
 	bDown := BuildCostProfile([]market.Kline{k}, 100, down, now, cfg)
