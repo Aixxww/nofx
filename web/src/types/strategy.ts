@@ -120,11 +120,8 @@ export interface CoinSourceConfig {
   hyper_rank_category?: 'stock' | 'commodity' | 'index' | 'forex' | 'pre_ipo' | 'crypto' | 'all';
   hyper_rank_direction?: 'gainers' | 'losers' | 'volume';
   hyper_rank_limit?: number;
-  vergex_limit?: number;
-  vergex_market_type?: string;
-  vergex_chain?: string;
-  vergex_liq_band?: string;
-  // Note: API URLs are now built automatically using nofxos_api_key from IndicatorConfig
+  // P24a: vergex_* fields removed — the backend dropped them (nothing read
+  // them since the Vergex service removal); stored values are ignored.
 }
 
 export interface IndicatorConfig {
@@ -148,10 +145,6 @@ export interface IndicatorConfig {
   atr_periods?: number[];
   boll_periods?: number[];
   external_data_sources?: ExternalDataSource[];
-
-  // ========== Unified NofxOS data source configuration ==========
-  // Unified NofxOS API Key - used for all NofxOS data sources
-  nofxos_api_key?: string;
 
   // Quant data sources (fund flow, open interest changes, price changes)
   enable_quant_data?: boolean;
@@ -192,6 +185,8 @@ export interface ExternalDataSource {
   headers?: Record<string, string>;
   data_path?: string;
   refresh_secs?: number;
+  /** P24a: when true the engine skips this source at fetch time. */
+  disabled?: boolean;
 }
 
 export interface RiskControlConfig {

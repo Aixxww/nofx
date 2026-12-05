@@ -149,6 +149,9 @@ export const translations = {
     configureExchanges: 'Configure Exchanges',
     aiScanInterval: 'AI Scan Decision Interval (minutes)',
     scanIntervalRecommend: 'Recommended: 15-30 minutes',
+    maxDailyLoss: 'Daily Loss Limit (%)',
+    maxDailyLossHint:
+      'Circuit breaker: when the day\u2019s equity loss (UTC day, vs day-start equity, incl. unrealized P&L) reaches this %, new opens are blocked until the next UTC day. Closes still execute. 0 = disabled.',
     useTestnet: 'Use Testnet',
     enabled: 'Enabled',
     save: 'Save',
@@ -2579,6 +2582,9 @@ export const translations = {
     configureExchanges: '配置交易所',
     aiScanInterval: 'AI 扫描决策间隔 (分钟)',
     scanIntervalRecommend: '建议: 15-30分钟',
+    maxDailyLoss: '每日亏损上限 (%)',
+    maxDailyLossHint:
+      '熔断开关：当日权益亏损（UTC 日界、相对日初权益、含未实现盈亏）达到该百分比时，禁止新开仓直至下一个 UTC 日；平仓照常执行。0 = 关闭。',
     useTestnet: '使用测试网',
     enabled: '启用',
     save: '保存',
@@ -4859,6 +4865,9 @@ export const translations = {
     configureExchanges: 'Konfigurasi Bursa',
     aiScanInterval: 'Interval Keputusan AI (menit)',
     scanIntervalRecommend: 'Disarankan: 15-30 menit',
+    maxDailyLoss: 'Daily Loss Limit (%)',
+    maxDailyLossHint:
+      'Circuit breaker: when the day\u2019s equity loss (UTC day, vs day-start equity, incl. unrealized P&L) reaches this %, new opens are blocked until the next UTC day. Closes still execute. 0 = disabled.',
     useTestnet: 'Gunakan Testnet',
     enabled: 'Aktif',
     save: 'Simpan',

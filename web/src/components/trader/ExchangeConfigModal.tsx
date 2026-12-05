@@ -793,6 +793,52 @@ export function ExchangeConfigModal({
                     </div>
                   )}
 
+                  {/* Testnet / demo trading. Now honored by every venue:
+                      Binance routes to the USD-M futures testnet, OKX uses
+                      demo trading (x-simulated-trading), Hyperliquid uses
+                      its testnet. Never enable this on a live account you
+                      expect to trade real funds with. */}
+                  {(currentExchangeType === 'binance' ||
+                    currentExchangeType === 'okx') && (
+                    <label
+                      className="flex cursor-pointer items-start gap-3 p-4 rounded-xl"
+                      style={{
+                        background: 'var(--background-secondary, rgba(127,127,127,0.06))',
+                        border: '1px solid var(--panel-border)',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={testnet}
+                        onChange={(e) => setTestnet(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span
+                          className="block text-sm font-semibold"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {currentExchangeType === 'binance'
+                            ? language === 'zh'
+                              ? '币安测试网（USD-M 合约测试网）'
+                              : 'Binance testnet (USD-M futures testnet)'
+                            : language === 'zh'
+                              ? 'OKX 模拟交易（Demo Trading）'
+                              : 'OKX demo trading'}
+                        </span>
+                        <span
+                          className="mt-1 block text-xs"
+                          style={{ color: 'var(--text-tertiary)' }}
+                        >
+                          {t('testnetDescription', language)}
+                          {language === 'zh'
+                            ? ' 需要使用对应测试环境签发的 API 密钥；开启后该账户的行情与下单都走测试环境，不会动用真实资金。'
+                            : ' Requires API keys issued by that test environment; quotes and orders for this account then run against the test environment, never real funds.'}
+                        </span>
+                      </span>
+                    </label>
+                  )}
+
                   {currentExchangeType === 'binance' && (
                     <div
                       className="p-4 rounded-xl"

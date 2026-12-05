@@ -56,6 +56,7 @@ interface FormState {
   is_cross_margin: boolean
   show_in_competition: boolean
   scan_interval_minutes: number
+  max_daily_loss: number
 }
 
 interface TraderConfigModalProps {
@@ -86,6 +87,7 @@ export function TraderConfigModal({
     is_cross_margin: true,
     show_in_competition: true,
     scan_interval_minutes: 15,
+    max_daily_loss: 0,
   })
   const [isSaving, setIsSaving] = useState(false)
   const [strategies, setStrategies] = useState<Strategy[]>([])
@@ -135,6 +137,7 @@ export function TraderConfigModal({
       setFormData({
         ...traderData,
         strategy_id: traderData.strategy_id || '',
+        max_daily_loss: traderData.max_daily_loss || 0,
       })
       setPromptText(traderData.custom_prompt || '')
       setPromptOverride(!!traderData.override_base_prompt)
@@ -147,6 +150,7 @@ export function TraderConfigModal({
         is_cross_margin: true,
         show_in_competition: true,
         scan_interval_minutes: 15,
+        max_daily_loss: 0,
       })
     }
   }, [traderData, isEditMode, availableModels, availableExchanges])
@@ -174,6 +178,7 @@ export function TraderConfigModal({
         is_cross_margin: formData.is_cross_margin,
         show_in_competition: formData.show_in_competition,
         scan_interval_minutes: formData.scan_interval_minutes,
+        max_daily_loss: formData.max_daily_loss,
       }
 
       await onSave(saveData)
@@ -517,6 +522,31 @@ export function TraderConfigModal({
                     {t('scanIntervalRecommend', language)}
                   </p>
                 </div>
+              </div>
+
+              {/* Daily-loss circuit breaker */}
+              <div>
+                <label className="text-sm text-nofx-text block mb-2">
+                  {t('maxDailyLoss', language)}
+                </label>
+                <input
+                  type="number"
+                  value={formData.max_daily_loss}
+                  onChange={(e) => {
+                    const parsedValue = Number(e.target.value)
+                    const safeValue = Number.isFinite(parsedValue)
+                      ? Math.min(100, Math.max(0, parsedValue))
+                      : 0
+                    handleInputChange('max_daily_loss', safeValue)
+                  }}
+                  className="w-full px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden"
+                  min="0"
+                  max="100"
+                  step="0.5"
+                />
+                <p className="text-xs text-nofx-text-muted mt-1">
+                  {t('maxDailyLossHint', language)}
+                </p>
               </div>
 
               {/* Competition visibility */}

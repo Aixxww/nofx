@@ -710,6 +710,9 @@ func (e *StrategyEngine) FetchExternalData() (map[string]interface{}, error) {
 	externalData := make(map[string]interface{})
 
 	for _, source := range e.config.Indicators.ExternalDataSources {
+		if source.Disabled {
+			continue
+		}
 		data, err := e.fetchSingleExternalSource(source)
 		if err != nil {
 			logger.Infof("⚠️  Failed to fetch external data source [%s]: %v", source.Name, err)

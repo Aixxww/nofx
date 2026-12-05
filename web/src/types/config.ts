@@ -95,15 +95,17 @@ export interface CreateTraderRequest {
   scan_interval_minutes?: number
   is_cross_margin?: boolean
   show_in_competition?: boolean // Whether to show in the competition arena
+  /** Daily-loss circuit-breaker limit (% of UTC day-start equity).
+   * 0 or omitted = disabled. Enforced by the backend breaker (P24a). */
+  max_daily_loss?: number
   // Fields below are kept for backward compatibility; new version uses strategy config
   btc_eth_leverage?: number
   altcoin_leverage?: number
-  trading_symbols?: string
   custom_prompt?: string
   override_base_prompt?: boolean
-  system_prompt_template?: string
-  use_ai500?: boolean
-  use_oi_top?: boolean
+  // P24a: system_prompt_template / trading_symbols / use_ai500 / use_oi_top
+  // removed — the backend dropped that dead API surface (the engine never
+  // read them; the template name shown in lists is derived server-side).
 }
 
 export interface UpdateModelConfigRequest {

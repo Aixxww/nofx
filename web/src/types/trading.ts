@@ -225,15 +225,17 @@ export interface TraderConfigData {
   scan_interval_minutes: number
   initial_balance: number
   is_running: boolean
-  // Legacy fields below (kept for backward compatibility)
+  /** Daily-loss circuit-breaker limit (% of UTC day-start equity); 0 = off. */
+  max_daily_loss?: number
+  // DEPRECATED legacy fields: the engine ignores them (real leverage caps
+  // live in the strategy's risk_control). Still returned by the API only
+  // because the terminal RiskRadar reads them; do not add new consumers.
   btc_eth_leverage?: number
   altcoin_leverage?: number
-  trading_symbols?: string
   custom_prompt?: string
   override_base_prompt?: boolean
-  system_prompt_template?: string
-  use_ai500?: boolean
-  use_oi_top?: boolean
+  // P24a: trading_symbols / system_prompt_template / use_ai500 / use_oi_top
+  // removed together with the dead backend surface.
 }
 
 // Position History Types

@@ -18,6 +18,8 @@ import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
 import { StrategyValidationPanel } from '../components/strategy/StrategyValidationPanel'
+import { PromptSectionsEditor } from '../components/strategy/PromptSectionsEditor'
+import { ExternalDataSourcesEditor } from '../components/strategy/ExternalDataSourcesEditor'
 import {
   GridConfigEditor,
   defaultGridConfig,
@@ -216,13 +218,12 @@ const hyperRankDirections: Array<{ value: string; zh: string; en: string }> = [
   { value: 'volume', zh: '成交量', en: 'Volume' },
 ]
 
-// Limit choices for the ranked/local boards. The backend caps the
-// candidate count at 10 for these sources (store.ClampLimits), and the
-// hyper_rank engine caps at 10 as well.
-// Candidate-count options for board sources. The backend clamps
-// ai500/oi board limits to store.MaxCandidateCoins (10) on save, so a
-// larger pick round-trips as 10; hyper_rank is not clamped that way.
-const boardLimitOptions = [3, 5, 8, 10, 20]
+// Candidate-count options for board sources, aligned with the real
+// backend caps: store.ClampLimits clamps ai500/oi board limits to
+// store.MaxCandidateCoins (10) on save, and the engine clamps the
+// hyper_rank limit to 10 as well (clampHyperRankLimit). Offering more
+// than 10 would silently round-trip as 10, so 10 is the maximum here.
+const boardLimitOptions = [3, 5, 8, 10]
 
 // Merge the currently stored value into an option list so a select never
 // silently jumps to a different value when the stored number is custom.
@@ -375,10 +376,6 @@ function defaultCoinSource(
     hyper_rank_category: source?.hyper_rank_category || 'all',
     hyper_rank_direction: source?.hyper_rank_direction || 'gainers',
     hyper_rank_limit: source?.hyper_rank_limit ?? 0,
-    vergex_limit: source?.vergex_limit ?? 0,
-    vergex_market_type: source?.vergex_market_type || 'all',
-    vergex_chain: source?.vergex_chain || 'hyperliquid',
-    vergex_liq_band: source?.vergex_liq_band || '',
   }
 }
 
@@ -426,7 +423,6 @@ function defaultIndicators(
     atr_periods: indicators?.atr_periods,
     boll_periods: indicators?.boll_periods,
     external_data_sources: indicators?.external_data_sources,
-    nofxos_api_key: indicators?.nofxos_api_key,
     enable_quant_data: indicators?.enable_quant_data ?? false,
     enable_quant_oi: indicators?.enable_quant_oi ?? false,
     enable_quant_netflow: indicators?.enable_quant_netflow ?? false,
@@ -727,13 +723,21 @@ export function StrategyStudioPage() {
       const base = simplifyConfig(prev)
       return {
         ...base,
-        language: language as 'zh' | 'en',
+        // Keep the loaded strategy language (see saveStrategy): any edit
+        // used to stamp the UI language over it, silently flipping which
+        // prompt sections the engine applies.
+        language: (prev?.language as 'zh' | 'en') || (language as 'zh' | 'en'),
         ai_config: {
           ...base.ai_config!,
           ...patch,
         },
       }
     })
+    setHasChanges(true)
+  }
+
+  const setPromptLanguage = (next: 'zh' | 'en') => {
+    setEditingConfig((prev) => (prev ? { ...prev, language: next } : prev))
     setHasChanges(true)
   }
 
@@ -886,7 +890,13 @@ export function StrategyStudioPage() {
     setSaving(true)
     try {
       const config = normalizeConfig(overrideConfig || editingConfig)
-      config.language = language as 'zh' | 'en'
+      // Preserve the strategy's own prompt language: it decides whether
+      // the engine composes the custom prompt sections, so saving from a
+      // UI in another language must not silently rewrite it. The language
+      // is changed explicitly via the prompt-sections editor.
+      config.language =
+        ((overrideConfig || editingConfig)?.language as 'zh' | 'en') ||
+        (language as 'zh' | 'en')
       const response = await fetch(
         `${API_BASE}/api/strategies/${selectedStrategy.id}`,
         {
@@ -931,7 +941,9 @@ export function StrategyStudioPage() {
 
   const buildAutopilotConfig = (): StrategyConfig => {
     const base = simplifyConfig(editingConfig)
-    base.language = language as 'zh' | 'en'
+    // Preserve the strategy's prompt language (see saveStrategy).
+    base.language =
+      (editingConfig?.language as 'zh' | 'en') || (language as 'zh' | 'en')
     base.ai_config = {
       ...base.ai_config!,
       // Keep the user's pinned symbols: launching must not silently reset
@@ -963,7 +975,10 @@ export function StrategyStudioPage() {
       }),
       custom_prompt:
         'Run NOFX Autopilot: trade the configured universe, open with the prevailing trend, and hold until the trend changes, becomes neutral, or the symbol leaves the universe.',
-      prompt_sections: undefined,
+      // Keep the user's structured prompt sections: launching autopilot
+      // replaces the free-form prompt by design, but must not silently
+      // delete the sections the user composed.
+      prompt_sections: base.ai_config?.prompt_sections,
     }
     return base
   }
@@ -1150,7 +1165,8 @@ export function StrategyStudioPage() {
       const currentAI = base.ai_config!
       return {
         ...base,
-        language: language as 'zh' | 'en',
+        // Preserve the strategy language (see saveStrategy).
+        language: (prev?.language as 'zh' | 'en') || (language as 'zh' | 'en'),
         ai_config: {
           ...currentAI,
           coin_source: defaultCoinSource({
@@ -1175,7 +1191,11 @@ export function StrategyStudioPage() {
             min_confidence: profile.confidence,
           }),
           custom_prompt: text(language, profile.promptZh, profile.promptEn),
-          prompt_sections: undefined,
+          // A style preset replaces the free-form prompt and the risk /
+          // universe parameters — that is its visible purpose — but it
+          // must not silently delete the user's structured prompt
+          // sections, so they are carried over untouched.
+          prompt_sections: currentAI.prompt_sections,
         },
       }
     })
@@ -1527,6 +1547,14 @@ export function StrategyStudioPage() {
                 />
               </section>
 
+              <PromptSectionsEditor
+                sections={aiConfig.prompt_sections}
+                onChange={(sections) => patchAI({ prompt_sections: sections })}
+                promptLanguage={editingConfig.language || 'en'}
+                onPromptLanguageChange={setPromptLanguage}
+                language={language}
+              />
+
               <StrategyValidationPanel
                 key={selectedStrategy.id}
                 config={simplifyConfig(editingConfig)}
@@ -1756,6 +1784,13 @@ export function StrategyStudioPage() {
                         ))}
                       </select>
                     </label>
+                    <span className="text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '引擎硬上限 10 个候选。',
+                        'The engine hard-caps this at 10 candidates.'
+                      )}
+                    </span>
                   </div>
                 ) : null}
 
@@ -1912,6 +1947,13 @@ export function StrategyStudioPage() {
                   <div className="mb-3 text-sm font-semibold text-nofx-text">
                     {text(language, '交易风格', 'Trading style')}
                   </div>
+                  <p className="mb-3 text-xs text-nofx-text-muted">
+                    {text(
+                      language,
+                      '应用风格会替换策略提示词、主板条数、周期与风控参数；你在上方编辑的结构化提示词分段会保留、不受影响。',
+                      'Applying a style replaces the strategy prompt, board size, timeframe and risk parameters. Your structured prompt sections above are preserved and unaffected.'
+                    )}
+                  </p>
                   <div className="flex flex-wrap gap-2">
                     {profileOptions.map((profile) => (
                       <button
@@ -2081,6 +2123,7 @@ export function StrategyStudioPage() {
                       </span>
                     </label>
                   </div>
+
 
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                     <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-nofx-text">
@@ -2570,6 +2613,17 @@ export function StrategyStudioPage() {
                       </label>
                     </div>
                   </div>
+                </div>
+
+                <div className="mt-4">
+                  <ExternalDataSourcesEditor
+                    key={selectedStrategy.id}
+                    initialSources={indicators.external_data_sources}
+                    onChange={(sources) =>
+                      patchIndicators({ external_data_sources: sources })
+                    }
+                    language={language}
+                  />
                 </div>
 
               </details>

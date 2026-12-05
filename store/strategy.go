@@ -930,6 +930,9 @@ type ExternalDataSource struct {
 	Headers     map[string]string `json:"headers,omitempty"`
 	DataPath    string            `json:"data_path,omitempty"`    // JSON data path
 	RefreshSecs int               `json:"refresh_secs,omitempty"` // refresh interval (seconds)
+	// Disabled skips this source at fetch time. Defaults to false so
+	// sources stored before the field existed stay enabled (P24a).
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // RiskControlConfig risk control configuration
