@@ -32,9 +32,15 @@ import (
 //   - external_data_sources (URLs + credential headers)
 //   - any API keys / endpoints / secrets of any kind
 //
-// The full config crosses the trust boundary only when a logged-in user
-// explicitly clones a public strategy: the clone becomes THEIR strategy
-// (new owner), which is the same trust level as reading their own config.
+// Cloning is the one path where config content moves between users, and
+// it is sanitized, never raw (P26, closing the hole the P25/agy review
+// confirmed): the AUTHOR's credentials stay the author's. External data
+// source endpoints and ALL their header values are stripped from every
+// clone, and when the author kept config_visible=false the prompt IP
+// (custom_prompt, prompt_sections) is stripped as well — a hidden config
+// is not clonable beyond its tradable skeleton. Clones always start
+// private with config_visible=false, and an unparseable source config is
+// refused outright instead of copied verbatim.
 //
 // All market endpoints sit behind authMiddleware: "public" here means
 // published to the market for other signed-in users, not anonymous access.
@@ -61,7 +67,7 @@ type PublicStrategyView struct {
 	ID            string               `json:"id"`
 	Name          string               `json:"name"`
 	Description   string               `json:"description"`
-	Author        string               `json:"author"` // display name (email local part)
+	Author        string               `json:"author"` // pseudonymous label derived from the author's user id
 	StrategyType  string               `json:"strategy_type"`
 	ConfigVisible bool                 `json:"config_visible"`
 	UsedBy        int                  `json:"used_by"`
@@ -70,13 +76,17 @@ type PublicStrategyView struct {
 	ConfigSummary *PublicConfigSummary `json:"config_summary,omitempty"`
 }
 
-// authorDisplay derives a display name from an email address without
-// exposing the full address.
-func authorDisplay(email string) string {
-	if i := strings.Index(email, "@"); i > 0 {
-		return email[:i]
+// authorDisplay derives a pseudonymous display label from the author's
+// user id. It deliberately contains NO part of the author's email: the
+// local part is often a real name (or the whole address, for malformed
+// emails), which the P25/agy review flagged as an identity leak to every
+// signed-in user (P26).
+func authorDisplay(userID string) string {
+	short := userID
+	if len(short) > 8 {
+		short = short[:8]
 	}
-	return email
+	return "Trader #" + short
 }
 
 // enabledIndicatorNames lists the json names of the enable_* switches that
@@ -144,9 +154,7 @@ func (s *Server) toPublicStrategyView(st *store.Strategy, usedBy int, includeSum
 		UpdatedAt:     st.UpdatedAt,
 		StrategyType:  "ai_trading",
 	}
-	if author, err := s.store.User().GetByID(st.UserID); err == nil && author != nil {
-		view.Author = authorDisplay(author.Email)
-	}
+	view.Author = authorDisplay(st.UserID)
 	cfg, err := st.ParseConfig()
 	if err == nil && cfg != nil {
 		if cfg.StrategyType != "" {
@@ -197,26 +205,64 @@ func (s *Server) handleGetPublicStrategy(c *gin.Context) {
 	c.JSON(http.StatusOK, s.toPublicStrategyView(st, usage[st.ID], true))
 }
 
+// sanitizeCloneConfig produces the config a clone may carry. The rules
+// are unconditional where credentials are concerned and visibility-gated
+// where the author's prompt IP is concerned:
+//
+//   - External data sources keep only their shape (name, type, method,
+//     data path): the endpoint URL and ALL header values are stripped.
+//     URLs routinely embed API tokens, and headers ARE credentials; the
+//     cloner supplies their own endpoint and keys.
+//   - When the source's config_visible is false, custom_prompt and
+//     prompt_sections are stripped too: the cloner gets the tradable
+//     skeleton (coin source, timeframes, indicators, risk caps), not the
+//     author's prompt craft.
+//   - Publish flags are reset: the clone is private, config_visible off.
+//
+// An unparseable source config is an error — the clone is refused rather
+// than falling back to copying the raw JSON (the pre-P26 behavior, which
+// silently bypassed every rule above).
+func sanitizeCloneConfig(source *store.Strategy) (string, error) {
+	var cfg store.StrategyConfig
+	if err := json.Unmarshal([]byte(source.Config), &cfg); err != nil {
+		return "", err
+	}
+	for i := range cfg.Indicators.ExternalDataSources {
+		cfg.Indicators.ExternalDataSources[i].URL = ""
+		cfg.Indicators.ExternalDataSources[i].Headers = nil
+	}
+	if !source.ConfigVisible {
+		cfg.CustomPrompt = ""
+		cfg.PromptSections = store.PromptSectionsConfig{}
+	}
+	cfg.PublishConfig = &store.PublishStrategyConfig{IsPublic: false, ConfigVisible: false}
+	b, err := json.Marshal(&cfg)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // handleClonePublicStrategy imports a published strategy into the
 // caller's own strategy list. The clone is a fresh, private, inactive
-// strategy owned by the caller; the full config is copied because the
-// caller becomes its owner (same trust level as their own strategies).
+// strategy owned by the caller, carrying the SANITIZED config produced
+// by sanitizeCloneConfig — never the author's raw config.
 func (s *Server) handleClonePublicStrategy(c *gin.Context) {
 	userID := c.GetString("user_id")
+	if userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Authentication required"})
+		return
+	}
 	source, err := s.store.Strategy().GetPublicByID(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Strategy not found"})
 		return
 	}
 
-	// Copy the config but reset its publish flags: a clone starts private.
-	configJSON := source.Config
-	var cfg store.StrategyConfig
-	if err := json.Unmarshal([]byte(source.Config), &cfg); err == nil {
-		cfg.PublishConfig = &store.PublishStrategyConfig{IsPublic: false, ConfigVisible: true}
-		if b, err := json.Marshal(&cfg); err == nil {
-			configJSON = string(b)
-		}
+	configJSON, err := sanitizeCloneConfig(source)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "This strategy's configuration is invalid and cannot be cloned"})
+		return
 	}
 
 	clone := &store.Strategy{
@@ -227,7 +273,7 @@ func (s *Server) handleClonePublicStrategy(c *gin.Context) {
 		IsActive:      false,
 		IsDefault:     false,
 		IsPublic:      false,
-		ConfigVisible: true,
+		ConfigVisible: false,
 		Config:        configJSON,
 	}
 	if err := s.store.Strategy().Create(clone); err != nil {
