@@ -2,6 +2,8 @@ package localdata
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -13,6 +15,82 @@ type fakeServiceStore struct {
 	batches [][]store.MarketSnapshot
 	pools   [][]store.AI500PoolEntry
 	pruned  int
+	flow    map[string]*store.FlowStatsSnapshot // key: exchange|symbol|ts
+}
+
+// SaveFlowStats mirrors the real store's column-scoped upsert: only the
+// named column groups are copied onto the merged row.
+func (f *fakeServiceStore) SaveFlowStats(rows []store.FlowStatsSnapshot, updateColumns []string) error {
+	if f.flow == nil {
+		f.flow = make(map[string]*store.FlowStatsSnapshot)
+	}
+	cols := make(map[string]bool, len(updateColumns))
+	for _, c := range updateColumns {
+		cols[c] = true
+	}
+	for _, row := range rows {
+		key := row.Exchange + "|" + row.Symbol + "|" + fmt.Sprint(row.Ts)
+		cur, ok := f.flow[key]
+		if !ok {
+			cp := row
+			f.flow[key] = &cp
+			continue
+		}
+		if cols["open_interest"] {
+			cur.OpenInterest, cur.OpenInterestValue = row.OpenInterest, row.OpenInterestValue
+		}
+		if cols["global_ls_account"] {
+			cur.GlobalLSAccount = row.GlobalLSAccount
+		}
+		if cols["top_ls_account"] {
+			cur.TopLSAccount = row.TopLSAccount
+		}
+		if cols["top_ls_position"] {
+			cur.TopLSPosition = row.TopLSPosition
+		}
+		if cols["taker_ls_ratio"] {
+			cur.TakerLSRatio, cur.TakerBuyVol, cur.TakerSellVol = row.TakerLSRatio, row.TakerBuyVol, row.TakerSellVol
+		}
+		if cols["net_flow_quote"] {
+			cur.NetFlowQuote = row.NetFlowQuote
+		}
+		if cols["cvd_quote"] {
+			cur.CVDQuote = row.CVDQuote
+		}
+		if cols["bucket_quote_volume"] {
+			cur.BucketQuoteVolume, cur.BucketTakerBuyQuote = row.BucketQuoteVolume, row.BucketTakerBuyQuote
+			cur.BucketNetSmall, cur.BucketNetMid, cur.BucketNetLarge = row.BucketNetSmall, row.BucketNetMid, row.BucketNetLarge
+			cur.BucketComplete, cur.BucketSource = row.BucketComplete, row.BucketSource
+		}
+	}
+	return nil
+}
+
+func (f *fakeServiceStore) FlowCVDAnchor(exchange, symbol string, before time.Time) (float64, bool, error) {
+	var best *store.FlowStatsSnapshot
+	for _, r := range f.flow {
+		if r.Exchange == exchange && r.Symbol == symbol && r.CVDQuote != nil && r.Ts < before.Unix() {
+			if best == nil || r.Ts > best.Ts {
+				best = r
+			}
+		}
+	}
+	if best == nil {
+		return 0, false, nil
+	}
+	return *best.CVDQuote, true, nil
+}
+
+// flowRows returns the merged flow rows for assertions, ts ascending.
+func (f *fakeServiceStore) flowRows(exchange, symbol string) []store.FlowStatsSnapshot {
+	var out []store.FlowStatsSnapshot
+	for _, r := range f.flow {
+		if r.Exchange == exchange && r.Symbol == symbol {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Ts < out[j].Ts })
+	return out
 }
 
 func (f *fakeServiceStore) SaveSnapshots(rows []store.MarketSnapshot) error {

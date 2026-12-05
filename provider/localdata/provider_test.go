@@ -16,6 +16,17 @@ func approxEq(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 type fakeRepo struct {
 	batches [][]store.MarketSnapshot
 	pool    []store.AI500PoolEntry
+	flow    []store.FlowStatsSnapshot
+}
+
+func (f *fakeRepo) FlowStatsSince(exchange, symbol string, since time.Time) ([]store.FlowStatsSnapshot, error) {
+	var out []store.FlowStatsSnapshot
+	for _, r := range f.flow {
+		if r.Exchange == exchange && r.Symbol == symbol && r.Ts >= since.Unix() {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeRepo) LatestSnapshots() ([]store.MarketSnapshot, error) {

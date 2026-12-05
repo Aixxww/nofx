@@ -11,6 +11,13 @@
 // fund flow (NetFlow). Binance does not publish flow split by trader class,
 // so NetFlow reads return ErrNetFlowUnavailable instead of fabricated data;
 // callers already degrade to "no data" on error.
+//
+// P11 adds the free substitute stack for that gap (see
+// NETFLOW-ALTERNATIVES.md) under a separate, provenance-labeled surface —
+// QuantData.Flow / CoinFlowData: exchange-published statistics (official),
+// kline-derived taker order flow (computed), and aggTrade size-bucket flow
+// (estimate). The institution/personal NetFlow shapes above remain
+// unpopulated; nothing in the flow stack claims account identity.
 package localdata
 
 import (
@@ -185,6 +192,7 @@ type QuantData struct {
 	Netflow     *NetflowData       `json:"netflow,omitempty"`
 	OI          map[string]*OIData `json:"oi,omitempty"`           // keyed by exchange: "binance"
 	PriceChange map[string]float64 `json:"price_change,omitempty"` // keyed by duration: "1h", "4h", "24h" (decimal fractions)
+	Flow        *CoinFlowData      `json:"flow,omitempty"`         // P11 provenance-labeled flow stack; nil until flow snapshots exist
 }
 
 // NetflowData contains fund flow data
@@ -212,4 +220,70 @@ type OIDeltaData struct {
 	OIDelta        float64 `json:"oi_delta"`
 	OIDeltaValue   float64 `json:"oi_delta_value"`
 	OIDeltaPercent float64 `json:"oi_delta_percent"` // Already x100
+}
+
+// ---------------------------------------------------------------------------
+// Flow stack (P11): provenance-labeled substitutes for the NetFlow gap
+// ---------------------------------------------------------------------------
+
+// Flow provenance values. Every section of CoinFlowData carries one, and
+// renderers must show it: the three layers are NOT interchangeable in
+// fidelity (official statistics > computed order flow > size estimates).
+const (
+	ProvenanceOfficial = "official" // exchange-published statistics
+	ProvenanceComputed = "computed" // arithmetic over official kline fields
+	ProvenanceEstimate = "estimate" // size-tier heuristic over the trade stream
+)
+
+// ExchangeFlowStats is one exchange's latest official flow statistics for
+// a coin: the Binance /futures/data five-pack or the OKX Rubik
+// equivalents. Fields are nil when that exchange did not report them.
+type ExchangeFlowStats struct {
+	Exchange        string   `json:"exchange"` // "binance" | "okx"
+	Provenance      string   `json:"provenance"`
+	Ts              int64    `json:"ts"` // bucket start, Unix seconds
+	OpenInterest    *float64 `json:"open_interest,omitempty"`
+	OIValue         *float64 `json:"open_interest_value,omitempty"`
+	GlobalLSAccount *float64 `json:"global_ls_account,omitempty"`
+	TopLSAccount    *float64 `json:"top_ls_account,omitempty"`
+	TopLSPosition   *float64 `json:"top_ls_position,omitempty"`
+	TakerLSRatio    *float64 `json:"taker_ls_ratio,omitempty"`
+	TakerBuyVol     *float64 `json:"taker_buy_vol,omitempty"`
+	TakerSellVol    *float64 `json:"taker_sell_vol,omitempty"`
+}
+
+// OrderFlowData is the kline-derived taker order flow for a coin
+// (provenance "computed"): per-window net flow sums, the cumulative CVD
+// level, and its slope over the recent window.
+type OrderFlowData struct {
+	Provenance      string             `json:"provenance"`
+	NetFlowQuote    map[string]float64 `json:"net_flow_quote,omitempty"` // keyed by window: "5m" (latest bucket), "1h", "4h" — USDT
+	CVDQuote        *float64           `json:"cvd_quote,omitempty"`      // cumulative net flow since the first archived bucket, USDT
+	CVDSlopePerHour *float64           `json:"cvd_slope_per_hour,omitempty"`
+	Ts              int64              `json:"ts"` // newest bucket included, Unix seconds
+}
+
+// SizeBucketFlow is the aggTrade size-tier flow for the newest finalized
+// bucket (provenance "estimate"). The tiers split taker net flow by
+// single-trade quote size — a size proxy with no account identity. UI copy
+// must use neutral size wording （小单/中单/大单）, never account classes.
+type SizeBucketFlow struct {
+	Provenance    string   `json:"provenance"`
+	Ts            int64    `json:"ts"` // bucket start, Unix seconds
+	Complete      bool     `json:"complete"`
+	QuoteVolume   *float64 `json:"quote_volume,omitempty"`
+	TakerBuyQuote *float64 `json:"taker_buy_quote,omitempty"`
+	NetSmall      *float64 `json:"net_small,omitempty"` // trades < $10k
+	NetMid        *float64 `json:"net_mid,omitempty"`   // trades $10k-$100k
+	NetLarge      *float64 `json:"net_large,omitempty"` // trades > $100k
+}
+
+// CoinFlowData is one coin's flow section: official statistics per
+// exchange, computed order flow, and the estimated size-bucket flow.
+// Sections are omitted when their source has no data yet.
+type CoinFlowData struct {
+	Symbol      string              `json:"symbol"`
+	Official    []ExchangeFlowStats `json:"official,omitempty"`
+	OrderFlow   *OrderFlowData      `json:"order_flow,omitempty"`
+	SizeBuckets *SizeBucketFlow     `json:"size_buckets,omitempty"`
 }

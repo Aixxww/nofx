@@ -17,6 +17,8 @@ type ServiceStore interface {
 	LatestPool() ([]store.AI500PoolEntry, error)
 	SavePool(entries []store.AI500PoolEntry) error
 	PruneMarketData(before time.Time) error
+	SaveFlowStats(rows []store.FlowStatsSnapshot, updateColumns []string) error
+	FlowCVDAnchor(exchange, symbol string, before time.Time) (float64, bool, error)
 }
 
 // ServiceConfig controls the refresh loop.
@@ -24,6 +26,13 @@ type ServiceConfig struct {
 	RefreshInterval time.Duration // snapshot cadence
 	Retention       time.Duration // snapshot/pool history kept in the DB
 	Score           ScoreConfig
+	// FlowStatsLimit bounds the Binance five-pack history per symbol per
+	// cycle (5m points; 12 = the last hour, re-fetched each cycle so the
+	// dedupe upsert backfills any missed buckets).
+	FlowStatsLimit int
+	// KlineFlowLimit bounds the 5m klines reduced to taker net flow per
+	// symbol per cycle (13 requested, the still-open candle is dropped).
+	KlineFlowLimit int
 }
 
 // DefaultServiceConfig is the shipped configuration: a 5-minute cadence
@@ -32,6 +41,8 @@ var DefaultServiceConfig = ServiceConfig{
 	RefreshInterval: 5 * time.Minute,
 	Retention:       7 * 24 * time.Hour,
 	Score:           DefaultScoreConfig,
+	FlowStatsLimit:  12,
+	KlineFlowLimit:  13,
 }
 
 // Service keeps the local market snapshots and the AI500 pool fresh. It is
@@ -42,6 +53,11 @@ type Service struct {
 	store   ServiceStore
 	fetcher *Fetcher
 	cfg     ServiceConfig
+
+	// P11 flow stack: OKX second leg + aggTrade bucket collector. Both
+	// are auxiliary — their failures never fail a refresh cycle.
+	okx       *OKXClient
+	collector *AggTradeCollector
 
 	// lastPool carries board tenure state (start/max) between computations;
 	// seeded from the store on the first refresh after a restart.
@@ -56,14 +72,27 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 	if cfg.Retention <= 0 {
 		cfg.Retention = DefaultServiceConfig.Retention
 	}
-	return &Service{store: st, fetcher: NewFetcher(), cfg: cfg}
+	if cfg.FlowStatsLimit <= 0 {
+		cfg.FlowStatsLimit = DefaultServiceConfig.FlowStatsLimit
+	}
+	if cfg.KlineFlowLimit <= 0 {
+		cfg.KlineFlowLimit = DefaultServiceConfig.KlineFlowLimit
+	}
+	return &Service{
+		store:     st,
+		fetcher:   NewFetcher(),
+		cfg:       cfg,
+		okx:       NewOKXClient(),
+		collector: NewAggTradeCollector(),
+	}
 }
 
 // Run refreshes immediately, then on every tick, until ctx is cancelled.
+// The aggTrade collector runs alongside for the service's whole lifetime;
+// each cycle is the P6 snapshot refresh followed by the P11 flow leg.
 func (s *Service) Run(ctx context.Context) {
-	if err := s.RefreshOnce(ctx); err != nil {
-		log.Printf("⚠️ local market data: initial refresh failed (board serves last good data): %v", err)
-	}
+	go s.collector.Run(ctx)
+	s.runCycle(ctx)
 	ticker := time.NewTicker(s.cfg.RefreshInterval)
 	defer ticker.Stop()
 	for {
@@ -72,10 +101,20 @@ func (s *Service) Run(ctx context.Context) {
 			log.Printf("📴 local market data service stopped")
 			return
 		case <-ticker.C:
-			if err := s.RefreshOnce(ctx); err != nil {
-				log.Printf("⚠️ local market data: refresh failed (board serves last good data): %v", err)
-			}
+			s.runCycle(ctx)
 		}
+	}
+}
+
+// runCycle is one full refresh: board first (it defines the pool the flow
+// leg then covers), flow leg second; each logs its own failures and never
+// blocks the other beyond sharing the cycle.
+func (s *Service) runCycle(ctx context.Context) {
+	if err := s.RefreshOnce(ctx); err != nil {
+		log.Printf("⚠️ local market data: refresh failed (board serves last good data): %v", err)
+	}
+	if err := s.RefreshFlowOnce(ctx); err != nil {
+		log.Printf("⚠️ local flow stats: refresh failed (last good flow data keeps serving): %v", err)
 	}
 }
 

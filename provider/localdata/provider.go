@@ -15,6 +15,7 @@ type Repository interface {
 	LatestSnapshots() ([]store.MarketSnapshot, error)
 	SnapshotsNear(t time.Time) ([]store.MarketSnapshot, error)
 	LatestPool() ([]store.AI500PoolEntry, error)
+	FlowStatsSince(exchange, symbol string, since time.Time) ([]store.FlowStatsSnapshot, error)
 }
 
 // Provider serves the local AI500 board, OI/price rankings and per-coin
@@ -444,6 +445,11 @@ func (p *Provider) GetCoinData(symbol string, include string) (*QuantData, error
 		Symbol:      pair,
 		Price:       row.LastPrice,
 		PriceChange: map[string]float64{"24h": row.PriceChangePct / 100},
+	}
+	// P11 flow section: additive and best-effort — a flow read failure or
+	// an empty flow archive leaves Flow nil, exactly the pre-P11 shape.
+	if flow, err := p.GetCoinFlow(pair); err == nil && flow != nil {
+		data.Flow = flow
 	}
 	latestAt := batchTime(latest)
 	for _, window := range []struct {
