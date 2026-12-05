@@ -9,6 +9,7 @@ import (
 	"nofx/logger"
 	"nofx/manager"
 	_ "nofx/mcp/provider"
+	"nofx/provider/costmap"
 	"nofx/provider/localdata"
 	"nofx/store"
 	"nofx/tracker"
@@ -105,6 +106,15 @@ func main() {
 	go tracker.NewService(st, tracker.DefaultConfig).Run(scorerCtx)
 	logger.Info("🎯 Signal scorer service started (post-hoc candidate grading)")
 
+	// Cost/liquidation map (P10): local model-estimated cost-basis and
+	// liquidation structure per symbol (volume-at-price profile +
+	// assumed leverage mix, calibrated to snapshot OI). Display and LLM
+	// context only — it never gates execution. The refresher keeps the
+	// symbols the kernel and terminal actually request warm in cache.
+	costmapCtx, stopCostmap := context.WithCancel(context.Background())
+	go costmap.Init(st).Run(costmapCtx)
+	logger.Info("🗺️  Cost/liquidation map service started (local estimate, 5m cadence)")
+
 	// Set JWT secret
 	auth.SetJWTSecret(cfg.JWTSecret)
 	logger.Info("🔑 JWT secret configured")
@@ -173,6 +183,9 @@ func main() {
 
 	stopScorer()
 	logger.Info("✅ Signal scorer service stopped")
+
+	stopCostmap()
+	logger.Info("✅ Cost/liquidation map service stopped")
 
 	if err := server.Shutdown(); err != nil {
 		logger.Warnf("⚠️ HTTP server shutdown error: %v", err)
