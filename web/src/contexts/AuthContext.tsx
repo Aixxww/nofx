@@ -5,12 +5,29 @@ import { toast } from 'sonner'
 import { getSystemConfig, invalidateSystemConfig } from '../lib/config'
 import { reset401Flag, httpClient } from '../lib/httpClient'
 import { getPostAuthPath, setUserMode, type UserMode } from '../lib/onboarding'
+import { mfaApi, type MfaReason } from '../lib/mfa'
 import { ROUTES } from '../router/paths'
 import { useLanguage } from './LanguageContext'
 
 interface User {
   id: string
   email: string
+}
+
+export interface LoginResult {
+  success: boolean
+  message?: string
+  /** True when the account has MFA on: continue with verifyMfa. */
+  mfaRequired?: boolean
+  mfaToken?: string
+}
+
+export interface MfaVerifyResult {
+  success: boolean
+  message?: string
+  reason?: MfaReason
+  attemptsLeft?: number
+  status?: number
 }
 
 interface AuthContextType {
@@ -20,10 +37,13 @@ interface AuthContextType {
     email: string,
     password: string,
     mode?: UserMode
-  ) => Promise<{
-    success: boolean
-    message?: string
-  }>
+  ) => Promise<LoginResult>
+  verifyMfa: (
+    mfaToken: string,
+    code: string,
+    mode?: UserMode
+  ) => Promise<MfaVerifyResult>
+  refreshSessionToken: (token: string) => void
   register: (
     email: string,
     password: string,
@@ -131,6 +151,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const data = await response.json()
 
+      // MFA challenge (HTTP 202): the password was right, but the account
+      // opted into a second factor. No session exists yet — the caller
+      // collects the code and finishes via verifyMfa.
+      if (data.mfa_required && data.mfa_token) {
+        return {
+          success: false,
+          mfaRequired: true,
+          mfaToken: data.mfa_token,
+          message: data.message,
+        }
+      }
+
       if (response.ok) {
         if (data.token) {
           const userInfo = { id: data.user_id, email: data.email }
@@ -153,6 +185,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       return { success: false, message: 'Login failed, please try again' }
     }
+  }
+
+  // Completes an MFA login challenge. Uses the raw-fetch mfaApi on purpose:
+  // a wrong code legitimately answers 401 and must NOT trip httpClient's
+  // session-clearing interceptor.
+  const verifyMfa = async (
+    mfaToken: string,
+    code: string,
+    mode?: UserMode
+  ): Promise<MfaVerifyResult> => {
+    const result = await mfaApi.verifyLogin(mfaToken, code)
+    if (!result.ok) {
+      return {
+        success: false,
+        message: result.error,
+        reason: result.reason,
+        attemptsLeft: result.attemptsLeft,
+        status: result.status,
+      }
+    }
+    const userInfo = { id: result.data.user_id, email: result.data.email }
+    handlePostAuthSuccess(result.data.token, userInfo, mode)
+    return { success: true, message: result.data.message }
+  }
+
+  // Replaces the stored session token without touching the user identity
+  // (the server mints a fresh JWT when MFA is enabled).
+  const refreshSessionToken = (newToken: string) => {
+    localStorage.setItem('auth_token', newToken)
+    setToken(newToken)
   }
 
   const register = async (
@@ -246,6 +308,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         token,
         login,
+        verifyMfa,
+        refreshSessionToken,
         register,
         logout,
         isLoading,

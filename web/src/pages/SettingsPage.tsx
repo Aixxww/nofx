@@ -10,6 +10,8 @@ import {
   ChevronRight,
   Plus,
   Pencil,
+  ShieldCheck,
+  Send,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
@@ -17,9 +19,11 @@ import { t } from '../i18n/translations'
 import { api } from '../lib/api'
 import { ExchangeConfigModal } from '../components/trader/ExchangeConfigModal'
 import { ModelConfigModal } from '../components/trader/ModelConfigModal'
+import { SecuritySettings } from '../components/settings/SecuritySettings'
+import { TelegramSettings } from '../components/settings/TelegramSettings'
 import type { Exchange, AIModel, ExchangeAccountState } from '../types'
 
-type Tab = 'account' | 'models' | 'exchanges'
+type Tab = 'account' | 'models' | 'exchanges' | 'security' | 'notifications'
 
 function configBadge(label: string, active: boolean) {
   return (
@@ -43,7 +47,12 @@ export function SettingsPage() {
   const [searchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     const tab = searchParams.get('tab')
-    return tab === 'models' || tab === 'exchanges' ? tab : 'account'
+    return tab === 'models' ||
+      tab === 'exchanges' ||
+      tab === 'security' ||
+      tab === 'notifications'
+      ? tab
+      : 'account'
   })
 
   // Account state
@@ -321,6 +330,16 @@ export function SettingsPage() {
     { key: 'account', label: ts('tabAccount'), icon: <User size={16} /> },
     { key: 'models', label: ts('tabModels'), icon: <Cpu size={16} /> },
     { key: 'exchanges', label: ts('tabExchanges'), icon: <Building2 size={16} /> },
+    {
+      key: 'security',
+      label: t('p24b.settings.tabSecurity', language),
+      icon: <ShieldCheck size={16} />,
+    },
+    {
+      key: 'notifications',
+      label: t('p24b.settings.tabNotifications', language),
+      icon: <Send size={16} />,
+    },
   ]
 
   return (
@@ -595,6 +614,12 @@ export function SettingsPage() {
               )}
             </div>
           )}
+
+          {/* Security Tab (P24b: TOTP MFA) */}
+          {activeTab === 'security' && <SecuritySettings />}
+
+          {/* Notifications Tab (P24b: Telegram) */}
+          {activeTab === 'notifications' && <TelegramSettings />}
         </div>
       </div>
 
