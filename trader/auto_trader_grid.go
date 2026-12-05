@@ -180,6 +180,28 @@ func (at *AutoTrader) checkMaxDrawdown() (bool, float64) {
 	return drawdown >= gridConfig.MaxDrawdownPct, drawdown
 }
 
+// gridCurrentEquity reads the account's total equity (including
+// unrealized P&L) the same way checkMaxDrawdown does, for the
+// trader-level daily-loss breaker. ok=false means "no valid reading".
+func (at *AutoTrader) gridCurrentEquity() (float64, bool) {
+	balance, err := at.trader.GetBalance()
+	if err != nil {
+		return 0, false
+	}
+	if equity, ok := balance["total_equity"].(float64); ok && equity > 0 {
+		return equity, true
+	}
+	total, ok := balance["totalWalletBalance"].(float64)
+	if !ok {
+		return 0, false
+	}
+	unrealized, _ := balance["totalUnrealizedProfit"].(float64)
+	if equity := total + unrealized; equity > 0 {
+		return equity, true
+	}
+	return 0, false
+}
+
 // checkDailyLossLimit checks if daily loss exceeds limit
 // Returns: (exceeded bool, dailyLossPct float64)
 func (at *AutoTrader) checkDailyLossLimit() (bool, float64) {
@@ -390,6 +412,21 @@ func (at *AutoTrader) RunGridCycle() error {
 		return fmt.Errorf("daily loss limit exceeded: %.2f%%", dailyLossPct)
 	}
 
+	// Trader-level daily-loss circuit breaker (P26, M1b): the grid cycle
+	// replaces the AI cycle for grid traders, so the breaker is folded
+	// HERE with the grid's own equity reading — MaxDailyLoss has ONE
+	// account-level semantic across both engines. A trip does not pause
+	// or exit the grid; it only stops NEW open orders at the decision
+	// gate in executeGridDecision (closes and cancels still execute).
+	if at.dailyLossBreaker != nil {
+		if equity, ok := at.gridCurrentEquity(); ok {
+			if st := at.dailyLossBreaker.Evaluate(equity); st.Tripped {
+				logger.Warnf("[Grid] Daily-loss circuit breaker TRIPPED (loss %.2f%% of day-start equity %.2f, limit %.2f%%): grid opens blocked until next UTC day",
+					st.LossPct, st.DayStartEquity, st.LimitPct)
+			}
+		}
+	}
+
 	// Check multi-period box breakout
 	if err := at.checkBoxBreakout(); err != nil {
 		logger.Infof("Box breakout check error: %v", err)
@@ -526,8 +563,23 @@ func (at *AutoTrader) buildGridContext() (*kernel.GridContext, error) {
 	return ctx, nil
 }
 
+// gridOpenBlocked reports whether the trader-level daily-loss breaker
+// currently forbids this grid action (P26, M1b). Only decisions that
+// place NEW orders are forbidden; cancels, pauses and position closes
+// are risk-reducing and always execute.
+func (at *AutoTrader) gridOpenBlocked(action string) bool {
+	if action != "place_buy_limit" && action != "place_sell_limit" {
+		return false
+	}
+	return at.dailyLossBreaker != nil && at.dailyLossBreaker.Status().Tripped
+}
+
 // executeGridDecision executes a single grid decision
 func (at *AutoTrader) executeGridDecision(d *kernel.Decision) error {
+	// Trader-level daily-loss breaker gate (P26, M1b).
+	if at.gridOpenBlocked(d.Action) {
+		return fmt.Errorf("daily-loss circuit breaker tripped: grid open order %s blocked until next UTC day", d.Action)
+	}
 	switch d.Action {
 	case "place_buy_limit":
 		return at.placeGridLimitOrder(d, "BUY")
