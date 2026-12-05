@@ -3,6 +3,7 @@ import { strategyApi } from './strategies'
 import { configApi } from './config'
 import { dataApi } from './data'
 import { walletApi } from './wallet'
+import { backtestApi } from './backtest'
 
 export const api = {
   ...traderApi,
@@ -10,4 +11,5 @@ export const api = {
   ...configApi,
   ...dataApi,
   ...walletApi,
+  ...backtestApi,
 }

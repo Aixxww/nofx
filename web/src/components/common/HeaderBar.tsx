@@ -94,6 +94,12 @@ export default function HeaderBar({
       auth: true,
     },
     {
+      page: 'backtest',
+      path: ROUTES.backtest,
+      label: t('backtest', language),
+      auth: true,
+    },
+    {
       page: 'competition',
       path: ROUTES.competition,
       label: t('realtimeNav', language),
