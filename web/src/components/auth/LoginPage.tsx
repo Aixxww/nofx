@@ -109,34 +109,20 @@ export function LoginPage() {
             </h2>
             <p className="mt-5 text-nofx-text-muted text-base leading-relaxed max-w-md">
               {language === 'zh'
-                ? '接入 10+ 家交易所，包括 Hyperliquid、OKX、Aster，以及 7 个 LLM 模型。用自然语言部署 24/7 自动化策略。'
-                : language === 'id'
-                  ? 'Hubungkan ke 10+ bursa termasuk Hyperliquid, OKX, Aster dan 7 model LLM. Terapkan strategi otomatis 24/7 dengan bahasa alami.'
-                  : 'Plug into 10+ exchanges including Hyperliquid, OKX, Aster, and 7 LLM models. Deploy 24/7 automated strategies with natural language.'}
+                ? '在币安、OKX 与 Hyperliquid 上，由 AI 智能体 24/7 自动交易。使用你自己的交易所与 AI 密钥——自托管部署，完全由你掌控。'
+                : 'Trade Binance, OKX and Hyperliquid with an AI agent that runs 24/7. Bring your own exchange and AI keys — self-hosted and fully under your control.'}
             </p>
           </div>
 
           {/* Stats strip */}
           <div className="relative grid grid-cols-3 gap-8 max-w-md">
             <Stat
-              value="10+"
-              label={
-                language === 'zh'
-                  ? '交易所'
-                  : language === 'id'
-                    ? 'Bursa'
-                    : 'Exchanges'
-              }
+              value="3"
+              label={language === 'zh' ? '交易所' : 'Exchanges'}
             />
             <Stat
-              value="7"
-              label={
-                language === 'zh'
-                  ? 'AI 模型'
-                  : language === 'id'
-                    ? 'Model AI'
-                    : 'AI Models'
-              }
+              value="8+"
+              label={language === 'zh' ? 'AI 服务商' : 'AI Providers'}
             />
             <Stat
               value="24/7"
