@@ -576,6 +576,12 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		}
 	}
 
+	// 3b. Tradability pre-check (P22): drop candidates that are not
+	// listed on this trader's own exchange before they reach the AI
+	// (e.g. xyz:SP500 for a Binance trader), so the LLM never spends a
+	// decision on a symbol the exchange would reject at order time.
+	candidateCoins = at.applyTradabilityFilter(candidateCoins)
+
 	// 4. Calculate total P&L
 	totalPnL := totalEquity - at.initialBalance
 	totalPnLPct := 0.0
