@@ -3,6 +3,7 @@ package kernel
 import (
 	"fmt"
 	"nofx/market"
+	"nofx/provider/costmap"
 	"nofx/provider/localdata"
 	"nofx/store"
 	"strings"
@@ -506,6 +507,9 @@ func (e *StrategyEngine) writeAvailableIndicators(sb *strings.Builder, zh bool) 
 	if indicators.EnableQuantData {
 		sb.WriteString("- " + label("Quantitative data (institutional/retail fund flow, position changes, multi-period price changes)", "Quantitative data (institutional/retail fund flow, position changes, multi-period price changes)") + "\n")
 	}
+	if indicators.EnableCostMap {
+		sb.WriteString("- " + label("Cost/liquidation structure digest (local MODEL ESTIMATE from a volume-at-price profile + assumed leverage mix — NOT measured positions: densest cost price, trapped-position pressure, nearest trapped clusters, liquidation fuel; read magnitudes as classes, not exact figures)", "Cost/liquidation structure digest (local MODEL ESTIMATE from a volume-at-price profile + assumed leverage mix — NOT measured positions: densest cost price, trapped-position pressure, nearest trapped clusters, liquidation fuel; read magnitudes as classes, not exact figures)") + "\n")
+	}
 }
 
 // ============================================================================
@@ -656,6 +660,9 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 				sb.WriteString(e.formatQuantData(quantData))
 			}
 		}
+		if summary := e.formatCostMapSummary(coin.Symbol); summary != "" {
+			sb.WriteString(summary)
+		}
 		sb.WriteString("\n")
 	}
 	sb.WriteString("\n")
@@ -721,10 +728,30 @@ func (e *StrategyEngine) formatPositionInfo(index int, pos PositionInfo, ctx *Co
 				sb.WriteString(e.formatQuantData(quantData))
 			}
 		}
+		if summary := e.formatCostMapSummary(pos.Symbol); summary != "" {
+			sb.WriteString(summary)
+		}
 		sb.WriteString("\n")
 	}
 
 	return sb.String()
+}
+
+// formatCostMapSummary returns the P10 cost/liquidation structure
+// digest for a symbol when the strategy enables it
+// (indicators.enable_cost_map — default OFF, so default prompts are
+// byte-identical to before). The digest labels itself a model estimate
+// in its first line. Empty when disabled, uninitialised, or no map can
+// be computed — it is auxiliary context and must never break a cycle.
+func (e *StrategyEngine) formatCostMapSummary(symbol string) string {
+	if e.config == nil || !e.config.Indicators.EnableCostMap {
+		return ""
+	}
+	svc := costmap.Default()
+	if svc == nil {
+		return ""
+	}
+	return svc.SummaryFor(symbol)
 }
 
 func (e *StrategyEngine) formatCoinSourceTag(sources []string) string {

@@ -873,6 +873,11 @@ type IndicatorConfig struct {
 	EnableVolume      bool `json:"enable_volume"`
 	EnableOI          bool `json:"enable_oi"`           // open interest
 	EnableFundingRate bool `json:"enable_funding_rate"` // funding rate
+	// Cost/liquidation structure digest (P10): appends the local
+	// model-estimated cost-basis / liquidation summary (provider/costmap)
+	// to the decision prompt for candidate and position coins. Default
+	// OFF — enabling it changes prompt content, never execution rules.
+	EnableCostMap bool `json:"enable_cost_map"`
 	// EMA period configuration
 	EMAPeriods []int `json:"ema_periods,omitempty"` // default [20, 50]
 	// RSI period configuration

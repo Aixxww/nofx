@@ -344,6 +344,7 @@ StrategyConfig fields:
   indicators.enable_volume: ALWAYS true
   indicators.enable_oi: ALWAYS true (open interest data)
   indicators.enable_funding_rate: ALWAYS true
+  indicators.enable_cost_map: true only when the user explicitly wants the local model-estimated cost/liquidation structure digest in the decision prompt (default false; estimates, display/context value only)
   indicators.ema_periods: [20,50] default, [9,21] for faster signals
   indicators.rsi_periods: [7,14] default
   indicators.atr_periods: [14] default
