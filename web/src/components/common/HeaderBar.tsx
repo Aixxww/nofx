@@ -1,15 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import {
-  ChevronDown,
-  Settings,
-  LogOut,
-  ExternalLink,
-  Menu,
-  X,
-} from 'lucide-react'
+import { ChevronDown, Settings, LogOut, Menu, X } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
-import { OFFICIAL_LINKS } from '../../constants/branding'
 import { getCurrentPageForPath, ROUTES, type Page } from '../../router/paths'
 import { HyperliquidWalletConnect } from './HyperliquidWalletConnect'
 import { BrandLogo } from './BrandLogo'
@@ -161,24 +153,6 @@ export default function HeaderBar({
                   >
                     <Settings size={16} /> Account settings
                   </button>
-                  {[
-                    { name: 'GitHub', href: OFFICIAL_LINKS.github },
-                    { name: 'X / Twitter', href: OFFICIAL_LINKS.twitter },
-                    {
-                      name: 'Telegram Community',
-                      href: OFFICIAL_LINKS.telegram,
-                    },
-                  ].map((link) => (
-                    <a
-                      key={link.name}
-                      href={link.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {link.name}
-                      <ExternalLink size={14} />
-                    </a>
-                  ))}
                   {onLogout && (
                     <button
                       className="nofx-sign-out"

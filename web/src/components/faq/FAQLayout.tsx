@@ -102,35 +102,6 @@ export function FAQLayout() {
             )}
           </main>
         </div>
-
-        {/* still stuck */}
-        <div className="mt-12 rounded-xl border border-nofx-gold/20 bg-nofx-bg-lighter p-6 text-center md:p-8">
-          <h3 className="font-sans text-sm font-bold tracking-normal text-nofx-text">
-            Still have questions?
-          </h3>
-          <p className="mt-2 text-sm text-nofx-text-muted">
-            Ask in the community or open an issue — both are answered by the
-            people building NOFX.
-          </p>
-          <div className="mt-5 flex items-center justify-center gap-3">
-            <a
-              href="https://github.com/NoFxAiOS/nofx"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-5 py-2.5 font-sans text-xs font-bold tracking-normal text-nofx-text hover:border-nofx-gold/40"
-            >
-              GitHub
-            </a>
-            <a
-              href="https://t.me/nofx_dev_community"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-lg bg-nofx-gold px-5 py-2.5 font-sans text-xs font-bold tracking-normal text-white hover:bg-nofx-accent"
-            >
-              Telegram community
-            </a>
-          </div>
-        </div>
       </div>
     </DeepVoidBackground>
   )

@@ -1,6 +1,5 @@
 import {
   BookOpen,
-  GitBranch,
   Monitor,
   Shield,
   TrendingUp,
@@ -542,93 +541,6 @@ export const faqCategories: FAQCategory[] = [
           {
             type: 'p',
             text: 'Stop the conflicting service or remap the published ports in your compose file (e.g. `"3100:80"` for the frontend, `"8180:8080"` for the API), then restart the containers.',
-          },
-        ],
-      },
-    ],
-  },
-
-  // ───────────────────────── Contributing ─────────────────────────
-  {
-    id: 'contributing',
-    title: 'Contributing',
-    icon: GitBranch,
-    items: [
-      {
-        id: 'how-to-contribute',
-        question: 'How do I contribute code?',
-        blocks: [
-          {
-            type: 'links',
-            links: [
-              {
-                label: 'Roadmap',
-                href: 'https://github.com/orgs/NoFxAiOS/projects/3',
-              },
-              {
-                label: 'Task Dashboard',
-                href: 'https://github.com/orgs/NoFxAiOS/projects/5',
-              },
-              {
-                label: 'CONTRIBUTING.md',
-                href: 'https://github.com/NoFxAiOS/nofx/blob/dev/CONTRIBUTING.md',
-              },
-            ],
-          },
-          {
-            type: 'steps',
-            items: [
-              'Pick a task from the boards above (filter by good first issue / help wanted) and comment "assign me".',
-              'Fork the repo and branch from `dev`: `git checkout -b feat/your-topic`.',
-              'Follow Conventional Commits; run `npm --prefix web run lint && npm --prefix web run build` before pushing.',
-              'Open a PR against `NoFxAiOS/nofx:dev`, reference the issue (`Closes #123`), and attach screenshots for UI changes.',
-            ],
-          },
-        ],
-      },
-      {
-        id: 'bounty-program',
-        question: 'Is there a bounty program?',
-        blocks: [
-          {
-            type: 'p',
-            text: 'Yes — selected issues carry cash bounties, plus badges, priority review, and beta access for regular contributors.',
-          },
-          {
-            type: 'links',
-            links: [
-              {
-                label: 'Issues with bounty label',
-                href: 'https://github.com/NoFxAiOS/nofx/labels/bounty',
-              },
-              {
-                label: 'Bounty claim template',
-                href: 'https://github.com/NoFxAiOS/nofx/blob/dev/.github/ISSUE_TEMPLATE/bounty_claim.md',
-              },
-            ],
-          },
-        ],
-      },
-      {
-        id: 'report-bugs',
-        question: 'How do I report a bug?',
-        blocks: [
-          {
-            type: 'p',
-            text: 'Open a GitHub issue with the template: what you did, what happened, backend logs (`docker logs nofx-trading`), and screenshots. For suspected security issues, please follow the responsible-disclosure notes in SECURITY.md instead of a public issue.',
-          },
-          {
-            type: 'links',
-            links: [
-              {
-                label: 'New issue',
-                href: 'https://github.com/NoFxAiOS/nofx/issues/new/choose',
-              },
-              {
-                label: 'SECURITY.md',
-                href: 'https://github.com/NoFxAiOS/nofx/blob/dev/SECURITY.md',
-              },
-            ],
           },
         ],
       },
