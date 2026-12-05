@@ -85,26 +85,53 @@ func (b *DailyLossBreaker) storageKey() string {
 	return fmt.Sprintf("daily_loss_breaker:%s", b.traderID)
 }
 
-func (b *DailyLossBreaker) loadLocked() {
+// loadLocked loads the persisted state once and reports whether the
+// in-memory state is KNOWN afterwards:
+//
+//   - no kv, or the key is absent (the store returns ("", nil) for a
+//     missing key): known — a fresh state is legitimate (first run).
+//   - a stored value that parses: known.
+//   - a read error or an unparseable stored value: NOT known. loaded
+//     stays false so the next call retries, and callers must fail
+//     closed. The pre-P26 code marked the state loaded BEFORE reading
+//     and treated errors as a fresh state, so one failed read after a
+//     restart silently cleared a latched trip and re-based the day at
+//     the already-reduced equity (P25/agy M1a).
+func (b *DailyLossBreaker) loadLocked() bool {
 	if b.loaded {
-		return
+		return true
 	}
-	b.loaded = true
 	if b.kv == nil {
-		return
+		b.loaded = true
+		return true
 	}
 	raw, err := b.kv.GetSystemConfig(b.storageKey())
-	if err != nil || raw == "" {
-		return
+	if err != nil {
+		return false
+	}
+	if raw == "" {
+		b.loaded = true
+		return true
 	}
 	var st dailyLossState
-	if err := json.Unmarshal([]byte(raw), &st); err == nil {
-		b.state = st
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return false
 	}
+	b.state = st
+	b.loaded = true
+	return true
+}
+
+// unknownStatus is the fail-closed snapshot used while the persisted
+// state cannot be read: opens are blocked (Tripped), closes never are
+// (BlocksAction only ever blocks opens).
+func (b *DailyLossBreaker) unknownStatus() DailyLossStatus {
+	return DailyLossStatus{Enabled: true, LimitPct: b.limitPct, Tripped: true}
 }
 
 func (b *DailyLossBreaker) persistLocked() {
-	if b.kv == nil {
+	if b.kv == nil || !b.loaded {
+		// Never persist over a stored state we failed to read.
 		return
 	}
 	raw, err := json.Marshal(b.state)
@@ -139,7 +166,10 @@ func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.loadLocked()
+	if !b.loadLocked() {
+		// State unknown: mutate nothing, persist nothing, fail closed.
+		return b.unknownStatus()
+	}
 
 	now := b.nowFn().UTC()
 	today := now.Format("2006-01-02")
@@ -182,7 +212,9 @@ func (b *DailyLossBreaker) Status() DailyLossStatus {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.loadLocked()
+	if !b.loadLocked() {
+		return b.unknownStatus()
+	}
 	// A stored trip from a previous UTC day no longer blocks.
 	st := b.snapshotLocked(false)
 	if st.Day != b.nowFn().UTC().Format("2006-01-02") {
