@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,6 +107,19 @@ func wrongTOTP(t *testing.T, secret string) string {
 	return "999999"
 }
 
+// nextStepTOTP returns the code for the step AFTER the current one. It
+// is inside the ±1 acceptance window, and — unlike the current step's
+// code — it has not been consumed by an enrollment confirmation, so a
+// post-enable login can use it (P26, M3d one-use semantics).
+func nextStepTOTP(t *testing.T, secret string) string {
+	t.Helper()
+	code, err := totpCodeAt(secret, uint64(time.Now().Unix()/30)+1)
+	if err != nil {
+		t.Fatalf("totpCodeAt(next): %v", err)
+	}
+	return code
+}
+
 // --- TOTP core ---------------------------------------------------------------
 
 // RFC 6238 Appendix B test vectors (SHA-1, secret "12345678901234567890").
@@ -188,13 +202,13 @@ func TestMFAFullFlow(t *testing.T) {
 	if uri, _ := resp["otpauth_uri"].(string); uri == "" {
 		t.Fatal("setup returned no otpauth uri")
 	}
-	code, _ = callP24bHandler(t, s.handleMFAEnable, map[string]string{"secret": secret, "code": wrongTOTP(t, secret)}, authCtx, nil)
+	code, _ = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": wrongTOTP(t, secret), "password": password}, authCtx, nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("enable with wrong code: got %d, want 400", code)
 	}
 
 	// 4. Enable with the correct code → recovery codes issued once.
-	code, resp = callP24bHandler(t, s.handleMFAEnable, map[string]string{"secret": secret, "code": currentTOTP(t, secret)}, authCtx, nil)
+	code, resp = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, secret), "password": password}, authCtx, nil)
 	if code != http.StatusOK {
 		t.Fatalf("enable: got %d %v", code, resp)
 	}
@@ -225,12 +239,14 @@ func TestMFAFullFlow(t *testing.T) {
 		t.Fatalf("verify wrong code: got %d %v", code, resp)
 	}
 
-	// 7. Correct code → session token; the challenge is single-use.
-	code, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": currentTOTP(t, secret)}, nil, nil)
+	// 7. Correct code → session token; the challenge is single-use. The
+	//    code belongs to the NEXT step: the enrollment confirmation
+	//    already consumed the current step's code (P26, M3d).
+	code, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": nextStepTOTP(t, secret)}, nil, nil)
 	if code != http.StatusOK || resp["token"] == nil {
 		t.Fatalf("verify correct code: got %d %v", code, resp)
 	}
-	code, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": currentTOTP(t, secret)}, nil, nil)
+	code, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": nextStepTOTP(t, secret)}, nil, nil)
 	if code != http.StatusUnauthorized || resp["reason"] != "expired" {
 		t.Fatalf("verify replayed challenge: got %d %v", code, resp)
 	}
@@ -275,5 +291,312 @@ func TestMFAFullFlow(t *testing.T) {
 	code, resp = login()
 	if code != http.StatusOK || resp["mfa_required"] != nil {
 		t.Fatalf("login after disable: got %d %v", code, resp)
+	}
+}
+
+// --- P26 hardening -----------------------------------------------------------
+
+// enrollP26 runs setup+enable for a fresh user and returns the
+// server-issued secret and the recovery codes.
+func enrollP26(t *testing.T, s *Server, userID, email, password string) (string, []string) {
+	t.Helper()
+	createP24bUser(t, s, userID, email, password)
+	authCtx := map[string]interface{}{"user_id": userID, "email": email}
+	code, resp := callP24bHandler(t, s.handleMFASetup, nil, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("setup: got %d %v", code, resp)
+	}
+	secret, _ := resp["secret"].(string)
+	code, resp = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, secret), "password": password}, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("enable: got %d %v", code, resp)
+	}
+	rawCodes, _ := resp["recovery_codes"].([]interface{})
+	codes := make([]string, 0, len(rawCodes))
+	for _, rc := range rawCodes {
+		if str, ok := rc.(string); ok {
+			codes = append(codes, str)
+		}
+	}
+	return secret, codes
+}
+
+func loginChallenge(t *testing.T, s *Server, email, password string) string {
+	t.Helper()
+	code, resp := callP24bHandler(t, s.handleLogin, map[string]string{"email": email, "password": password}, nil, nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("login: got %d %v, want 202 MFA challenge", code, resp)
+	}
+	token, _ := resp["mfa_token"].(string)
+	if token == "" {
+		t.Fatal("login returned no mfa_token")
+	}
+	return token
+}
+
+// M3a: enable consumes the SERVER-side pending secret, demands the
+// password, and can never overwrite an existing enrollment.
+func TestMFAEnableHardening(t *testing.T) {
+	s := newP24bTestServer(t)
+	const (
+		userID   = "user-mfa-hard"
+		email    = "hard@example.com"
+		password = "hard password 123"
+	)
+	createP24bUser(t, s, userID, email, password)
+	authCtx := map[string]interface{}{"user_id": userID, "email": email}
+
+	// Enable without setup → refused (no pending enrollment).
+	code, _ := callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": "123456", "password": password}, authCtx, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("enable without setup: got %d, want 400", code)
+	}
+
+	// Setup issues the server-side secret.
+	code, resp := callP24bHandler(t, s.handleMFASetup, nil, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("setup: got %d %v", code, resp)
+	}
+	serverSecret, _ := resp["secret"].(string)
+	if serverSecret == "" {
+		t.Fatal("setup returned no secret")
+	}
+
+	// Wrong password → refused even with a valid code.
+	code, _ = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, serverSecret), "password": "wrong password"}, authCtx, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("enable with wrong password: got %d, want 401", code)
+	}
+
+	// A code computed for an ATTACKER-chosen secret must not enable:
+	// the client-supplied secret is ignored entirely.
+	attackerSecret, err := newMFASecret()
+	if err != nil {
+		t.Fatalf("newMFASecret: %v", err)
+	}
+	code, _ = callP24bHandler(t, s.handleMFAEnable, map[string]string{"secret": attackerSecret, "code": currentTOTP(t, attackerSecret), "password": password}, authCtx, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("enable with attacker secret: got %d, want 400", code)
+	}
+	code, resp = callP24bHandler(t, s.handleMFAStatus, nil, authCtx, nil)
+	if code != http.StatusOK || resp["enabled"] != false {
+		t.Fatalf("MFA must still be off after attacker-secret attempt: %d %v", code, resp)
+	}
+
+	// Correct code + password against the server secret → enabled.
+	code, resp = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, serverSecret), "password": password}, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("enable: got %d %v", code, resp)
+	}
+
+	// Once enabled, neither a fresh setup nor another enable may
+	// overwrite the enrollment (the pre-P26 takeover path).
+	code, _ = callP24bHandler(t, s.handleMFASetup, nil, authCtx, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("setup while enabled: got %d, want 400", code)
+	}
+	code, _ = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, serverSecret), "password": password}, authCtx, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("enable while enabled: got %d, want 400", code)
+	}
+
+	// The stored secret is the server-issued one: a login challenge
+	// verifies against it.
+	mfaToken := loginChallenge(t, s, email, password)
+	code, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": nextStepTOTP(t, serverSecret)}, nil, nil)
+	if code != http.StatusOK || resp["token"] == nil {
+		t.Fatalf("login verify with server secret: got %d %v", code, resp)
+	}
+}
+
+// M3d: a TOTP code is single-use — replaying the very same code on a
+// fresh challenge is rejected even inside its validity window.
+func TestMFATOTPReuseRejected(t *testing.T) {
+	s := newP24bTestServer(t)
+	const (
+		email    = "reuse@example.com"
+		password = "reuse password 123"
+	)
+	secret, _ := enrollP26(t, s, "user-mfa-reuse", email, password)
+
+	code := nextStepTOTP(t, secret)
+	mfaToken := loginChallenge(t, s, email, password)
+	st, resp := callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": code}, nil, nil)
+	if st != http.StatusOK || resp["token"] == nil {
+		t.Fatalf("first use: got %d %v", st, resp)
+	}
+
+	mfaToken = loginChallenge(t, s, email, password)
+	st, resp = callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": code}, nil, nil)
+	if st != http.StatusUnauthorized || resp["reason"] != "invalid_code" {
+		t.Fatalf("replayed code: got %d %v, want 401 invalid_code", st, resp)
+	}
+}
+
+// M3b (unit level): the claim helper hands out exactly maxMFAAttempts
+// evaluation slots, then reports the challenge spent, then gone.
+func TestMFAChallengeClaimCap(t *testing.T) {
+	s := newP24bTestServer(t)
+	_ = s
+	token := s.createMFAChallenge("user-claim", "claim@example.com", 1)
+	for want := 1; want <= maxMFAAttempts; want++ {
+		_, attempts, ok, spent := claimMFAChallengeAttempt(token)
+		if !ok || spent || attempts != want {
+			t.Fatalf("claim %d: attempts=%d ok=%v spent=%v", want, attempts, ok, spent)
+		}
+	}
+	_, _, ok, spent := claimMFAChallengeAttempt(token)
+	if !ok || !spent {
+		t.Fatalf("claim past cap: ok=%v spent=%v, want spent", ok, spent)
+	}
+	_, _, ok, _ = claimMFAChallengeAttempt(token)
+	if ok {
+		t.Fatal("spent challenge must be dropped")
+	}
+}
+
+// M3b (handler level): 20 parallel wrong guesses against one challenge
+// evaluate at most maxMFAAttempts codes — the rest are refused as
+// spent/expired without evaluation.
+func TestMFALoginVerifyConcurrentCap(t *testing.T) {
+	s := newP24bTestServer(t)
+	const (
+		email    = "race@example.com"
+		password = "race password 123"
+	)
+	secret, _ := enrollP26(t, s, "user-mfa-race", email, password)
+	mfaToken := loginChallenge(t, s, email, password)
+	wrong := wrongTOTP(t, secret)
+
+	const parallel = 20
+	results := make([]int, parallel)
+	reasons := make([]string, parallel)
+	var wg sync.WaitGroup
+	for i := 0; i < parallel; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			code, resp := callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": wrong}, nil, nil)
+			results[idx] = code
+			reasons[idx], _ = resp["reason"].(string)
+		}(i)
+	}
+	wg.Wait()
+
+	invalid, tooMany, expired := 0, 0, 0
+	for i := 0; i < parallel; i++ {
+		if results[i] == http.StatusOK {
+			t.Fatalf("parallel wrong guess %d unexpectedly succeeded", i)
+		}
+		switch reasons[i] {
+		case "invalid_code":
+			invalid++
+		case "too_many_attempts":
+			tooMany++
+		case "expired":
+			expired++
+		}
+	}
+	// Only attempts 1..max-1 can answer invalid_code; the evaluated set
+	// (invalid + the final too_many) plus at most one spent-gate refusal
+	// bounds the non-expired answers.
+	if invalid > maxMFAAttempts-1 {
+		t.Errorf("invalid_code responses = %d, want <= %d (cap bypassed)", invalid, maxMFAAttempts-1)
+	}
+	if invalid+tooMany > maxMFAAttempts+1 {
+		t.Errorf("evaluated/refused-at-gate = %d, want <= %d", invalid+tooMany, maxMFAAttempts+1)
+	}
+	if expired == 0 {
+		t.Error("expected the excess parallel guesses to be refused as expired")
+	}
+	// The challenge is gone afterwards.
+	code, resp := callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": wrong}, nil, nil)
+	if code != http.StatusUnauthorized || resp["reason"] != "expired" {
+		t.Errorf("post-barrage verify: got %d %v, want expired", code, resp)
+	}
+}
+
+// M3c: the same recovery code presented on two challenges concurrently
+// is honored exactly once — the CAS consume lets a single request win.
+func TestMFARecoveryCodeConcurrentConsume(t *testing.T) {
+	s := newP24bTestServer(t)
+	const (
+		email    = "cas@example.com"
+		password = "cas password 123"
+	)
+	_, codes := enrollP26(t, s, "user-mfa-cas", email, password)
+	if len(codes) == 0 {
+		t.Fatal("enrollment issued no recovery codes")
+	}
+	recovery := codes[0]
+	tokenA := loginChallenge(t, s, email, password)
+	tokenB := loginChallenge(t, s, email, password)
+
+	results := make([]int, 2)
+	var wg sync.WaitGroup
+	for i, token := range []string{tokenA, tokenB} {
+		wg.Add(1)
+		go func(idx int, mfaToken string) {
+			defer wg.Done()
+			code, _ := callP24bHandler(t, s.handleMFALoginVerify, map[string]string{"mfa_token": mfaToken, "code": recovery}, nil, nil)
+			results[idx] = code
+		}(i, token)
+	}
+	wg.Wait()
+
+	successes := 0
+	for _, code := range results {
+		if code == http.StatusOK {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("same recovery code honored %d times, want exactly 1 (results=%v)", successes, results)
+	}
+}
+
+// M3e: enabling and disabling MFA both bump the user's AuthVersion, so
+// sessions issued before the change stop validating.
+func TestMFAAuthVersionBump(t *testing.T) {
+	s := newP24bTestServer(t)
+	const (
+		userID   = "user-mfa-ver"
+		email    = "ver@example.com"
+		password = "ver password 123"
+	)
+	createP24bUser(t, s, userID, email, password)
+	authCtx := map[string]interface{}{"user_id": userID, "email": email}
+	version := func() int64 {
+		u, err := s.store.User().GetByID(userID)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		return u.AuthVersion
+	}
+	v0 := version()
+
+	code, resp := callP24bHandler(t, s.handleMFASetup, nil, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("setup: got %d %v", code, resp)
+	}
+	secret, _ := resp["secret"].(string)
+	code, resp = callP24bHandler(t, s.handleMFAEnable, map[string]string{"code": currentTOTP(t, secret), "password": password}, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("enable: got %d %v", code, resp)
+	}
+	v1 := version()
+	if v1 <= v0 {
+		t.Fatalf("enable must bump AuthVersion: %d -> %d", v0, v1)
+	}
+
+	code, resp = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": currentTOTP(t, secret)}, authCtx, nil)
+	if code != http.StatusOK {
+		t.Fatalf("disable: got %d %v", code, resp)
+	}
+	if resp["token"] == nil {
+		t.Error("disable should return a fresh token at the new AuthVersion")
+	}
+	if v2 := version(); v2 <= v1 {
+		t.Fatalf("disable must bump AuthVersion again: after-enable=%d now=%d", v1, v2)
 	}
 }

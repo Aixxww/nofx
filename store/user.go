@@ -172,6 +172,26 @@ func (s *UserStore) UpdatePassword(userID, passwordHash string) error {
 	return nil
 }
 
+// BumpAuthVersion invalidates every session token issued so far for the
+// user and returns the new version. The password-change path does this
+// inline in UpdatePassword; MFA enable/disable call this instead (P26,
+// M3e) so an MFA state change also kills existing sessions.
+func (s *UserStore) BumpAuthVersion(userID string) (int64, error) {
+	result := s.db.Model(&User{}).Where("id = ?", userID).
+		Update("auth_version", gorm.Expr("auth_version + 1"))
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return 0, gorm.ErrRecordNotFound
+	}
+	u, err := s.GetByID(userID)
+	if err != nil {
+		return 0, err
+	}
+	return u.AuthVersion, nil
+}
+
 // DeleteAll deletes all users (reset system to uninitialized state)
 func (s *UserStore) DeleteAll() error {
 	return s.db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&User{}).Error

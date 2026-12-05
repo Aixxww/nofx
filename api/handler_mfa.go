@@ -59,43 +59,18 @@ func newMFASecret() (string, error) {
 	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b), nil
 }
 
-// validTOTP checks a 6-digit code against the base32 secret at time `now`,
-// accepting the previous and next 30s steps for clock skew.
-func validTOTP(secret, code string, now time.Time) bool {
-	code = strings.TrimSpace(code)
-	if len(code) != 6 {
-		return false
-	}
-	key, e := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
-	if e != nil {
-		return false
-	}
-	for _, offset := range []int64{-1, 0, 1} {
-		c := uint64(now.Unix()/30 + offset)
-		msg := make([]byte, 8)
-		for i := 7; i >= 0; i-- {
-			msg[i] = byte(c)
-			c >>= 8
-		}
-		h := hmac.New(sha1.New, key)
-		h.Write(msg)
-		sum := h.Sum(nil)
-		o := sum[len(sum)-1] & 15
-		n := (uint32(sum[o])&127)<<24 | uint32(sum[o+1])<<16 | uint32(sum[o+2])<<8 | uint32(sum[o+3])
-		if fmt.Sprintf("%06d", n%1000000) == code {
-			return true
-		}
-	}
-	return false
+// minMFASecretBytes is the shortest HMAC key an enrollment may use
+// (P26, M3a). Server-generated secrets are 20 bytes; the floor exists so
+// a degenerate (e.g. empty) key can never validate.
+const minMFASecretBytes = 16
+
+func decodeMFASecret(secret string) ([]byte, error) {
+	return base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
 }
 
-// totpCodeAt computes the expected code for a step counter — used by tests
-// to prove validTOTP against the RFC 6238 test vectors.
-func totpCodeAt(secret string, counter uint64) (string, error) {
-	key, e := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(strings.ReplaceAll(secret, " ", "")))
-	if e != nil {
-		return "", e
-	}
+// totpCodeForStep computes the 6-digit code for one step counter from a
+// raw HMAC key.
+func totpCodeForStep(key []byte, counter uint64) string {
 	msg := make([]byte, 8)
 	c := counter
 	for i := 7; i >= 0; i-- {
@@ -107,7 +82,48 @@ func totpCodeAt(secret string, counter uint64) (string, error) {
 	sum := h.Sum(nil)
 	o := sum[len(sum)-1] & 15
 	n := (uint32(sum[o])&127)<<24 | uint32(sum[o+1])<<16 | uint32(sum[o+2])<<8 | uint32(sum[o+3])
-	return fmt.Sprintf("%06d", n%1000000), nil
+	return fmt.Sprintf("%06d", n%1000000)
+}
+
+// matchTOTPStep reports whether a 6-digit code is valid for the secret
+// at time `now` (accepting the previous and next 30s steps for clock
+// skew) and, if so, WHICH step it belongs to. The login path needs the
+// step to enforce one-use semantics (RFC 6238 §5.2, P26 M3d): a step
+// that was already accepted once must never validate again.
+func matchTOTPStep(secret, code string, now time.Time) (int64, bool) {
+	code = strings.TrimSpace(code)
+	if len(code) != 6 {
+		return 0, false
+	}
+	key, e := decodeMFASecret(secret)
+	if e != nil || len(key) < minMFASecretBytes {
+		return 0, false
+	}
+	cur := now.Unix() / 30
+	for _, offset := range []int64{-1, 0, 1} {
+		step := cur + offset
+		if totpCodeForStep(key, uint64(step)) == code {
+			return step, true
+		}
+	}
+	return 0, false
+}
+
+// validTOTP checks a 6-digit code against the base32 secret at time `now`,
+// accepting the previous and next 30s steps for clock skew.
+func validTOTP(secret, code string, now time.Time) bool {
+	_, ok := matchTOTPStep(secret, code, now)
+	return ok
+}
+
+// totpCodeAt computes the expected code for a step counter — used by tests
+// to prove validTOTP against the RFC 6238 test vectors.
+func totpCodeAt(secret string, counter uint64) (string, error) {
+	key, e := decodeMFASecret(secret)
+	if e != nil {
+		return "", e
+	}
+	return totpCodeForStep(key, counter), nil
 }
 
 func (s *Server) mfaConfig(userID string) (*store.MFAConfig, error) {
@@ -132,9 +148,33 @@ func (s *Server) handleMFAStatus(c *gin.Context) {
 }
 
 func (s *Server) handleMFASetup(c *gin.Context) {
+	uid := c.GetString("user_id")
+	cfg, e := s.mfaConfig(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load MFA status"})
+		return
+	}
+	if cfg != nil && cfg.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "MFA is already enabled; disable it before setting up a new authenticator"})
+		return
+	}
+	// The secret is generated AND kept server-side (P26, M3a): enable
+	// consumes the pending enrollment, so a client can never substitute
+	// a secret of its own choosing (the pre-P26 flow accepted any
+	// client-posted secret — including an empty one — and overwrote any
+	// existing enrollment with nothing but a session token).
 	secret, e := newMFASecret()
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create MFA secret"})
+		return
+	}
+	enc, e := s.cryptoHandler.cryptoService.EncryptForStorage(secret, "mfa", uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to protect MFA secret"})
+		return
+	}
+	if e = s.store.MFA().SavePending(uid, enc); e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to start MFA setup"})
 		return
 	}
 	email := c.GetString("email")
@@ -144,19 +184,51 @@ func (s *Server) handleMFASetup(c *gin.Context) {
 
 func (s *Server) handleMFAEnable(c *gin.Context) {
 	var r struct {
-		Secret string `json:"secret"`
-		Code   string `json:"code"`
+		Code     string `json:"code"`
+		Password string `json:"password"`
 	}
-	if c.ShouldBindJSON(&r) != nil || !validTOTP(r.Secret, r.Code, time.Now()) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid authenticator code"})
+	if c.ShouldBindJSON(&r) != nil || strings.TrimSpace(r.Code) == "" || r.Password == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Authenticator code and password are required"})
 		return
 	}
 	uid := c.GetString("user_id")
-	enc, e := s.cryptoHandler.cryptoService.EncryptForStorage(r.Secret, "mfa", uid)
+
+	// Re-authentication (P26, M3a): enabling a second factor changes the
+	// account's security posture, so a bare session token is not enough.
+	user, e := s.store.User().GetByID(uid)
 	if e != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to protect MFA secret"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load account"})
 		return
 	}
+	if !auth.CheckPassword(r.Password, user.PasswordHash) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid password"})
+		return
+	}
+
+	cfg, e := s.mfaConfig(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load MFA status"})
+		return
+	}
+	if cfg != nil && cfg.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "MFA is already enabled; disable it before enabling a new authenticator"})
+		return
+	}
+	if cfg == nil || cfg.PendingSecretEncrypted == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No MFA setup in progress; start setup first"})
+		return
+	}
+	pendingSecret, e := s.cryptoHandler.cryptoService.DecryptFromStorage(cfg.PendingSecretEncrypted, "mfa", uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load pending MFA secret"})
+		return
+	}
+	step, ok := matchTOTPStep(pendingSecret, r.Code, time.Now())
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid authenticator code"})
+		return
+	}
+
 	raw := make([]string, 10)
 	hashes := make([]string, 10)
 	for i := range raw {
@@ -171,19 +243,28 @@ func (s *Server) handleMFAEnable(c *gin.Context) {
 	}
 	data, _ := json.Marshal(hashes)
 	now := time.Now().UTC()
-	cfg := &store.MFAConfig{UserID: uid, SecretEncrypted: enc, RecoveryCodesJSON: string(data), Enabled: true, EnabledAt: now}
-	if e = s.store.MFA().Save(cfg); e != nil {
+	// Atomic promotion, guarded on the verified pending secret: if a
+	// disable or a fresher setup landed in between, this misses and the
+	// enable is refused instead of resurrecting stale state. The
+	// confirming code's step is recorded as consumed so it cannot be
+	// replayed at the very next login (M3d).
+	activated, e := s.store.MFA().Activate(uid, cfg.PendingSecretEncrypted, string(data), now, step)
+	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to enable MFA"})
 		return
 	}
-	// Return a fresh token (same claims the login flow would mint) so the
-	// client session stays consistent after the MFA state change.
-	user, e := s.store.User().GetByID(uid)
+	if !activated {
+		c.JSON(http.StatusConflict, gin.H{"error": "MFA setup changed while enabling; please start over"})
+		return
+	}
+	// Enabling MFA invalidates every previously issued session (M3e);
+	// return a fresh token at the new version so THIS session survives.
+	newVersion, e := s.store.User().BumpAuthVersion(uid)
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
 		return
 	}
-	token, e := auth.GenerateJWT(uid, user.Email, user.AuthVersion)
+	token, e := auth.GenerateJWT(uid, user.Email, newVersion)
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
 		return
@@ -214,7 +295,24 @@ func (s *Server) handleMFADisable(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to disable MFA"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "MFA disabled"})
+	// Disabling MFA invalidates every previously issued session (M3e);
+	// return a fresh token at the new version so THIS session survives.
+	newVersion, e := s.store.User().BumpAuthVersion(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
+		return
+	}
+	user, e := s.store.User().GetByID(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
+		return
+	}
+	token, e := auth.GenerateJWT(uid, user.Email, newVersion)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "MFA disabled", "token": token})
 }
 
 func (s *Server) createMFAChallenge(uid, email string, authVersion int64) string {
@@ -239,22 +337,36 @@ func dropMFAChallenge(token string) {
 	mfaChallenges.Unlock()
 }
 
-// bumpMFAChallengeAttempts records a wrong code. It reports the new attempt
-// count and whether the challenge has been exhausted (and dropped).
-func bumpMFAChallengeAttempts(token string) (int, bool) {
+// claimMFAChallengeAttempt atomically claims one verification slot on a
+// challenge BEFORE any code is evaluated (P26, M3b). The pre-P26 flow
+// peeked, validated (including up to 10 bcrypt compares), and only then
+// counted the attempt — so parallel requests could evaluate far more
+// than maxMFAAttempts codes against one challenge. Now the counter
+// moves first, under the same lock, and once the cap is reached the
+// challenge is spent: late claims are refused WITHOUT evaluation.
+//
+// Returns the challenge and the claimed attempt number. ok=false means
+// the challenge is unknown or expired (both surface as "expired").
+// spent=true means the cap was already reached: the challenge has been
+// dropped and the caller must refuse without evaluating the code.
+func claimMFAChallengeAttempt(token string) (ch mfaLoginChallenge, attempts int, ok bool, spent bool) {
 	mfaChallenges.Lock()
 	defer mfaChallenges.Unlock()
-	ch, ok := mfaChallenges.m[token]
+	ch, ok = mfaChallenges.m[token]
 	if !ok {
-		return maxMFAAttempts, true
+		return ch, 0, false, false
 	}
-	ch.Attempts++
+	if time.Now().After(ch.ExpiresAt) {
+		delete(mfaChallenges.m, token)
+		return ch, 0, false, false
+	}
 	if ch.Attempts >= maxMFAAttempts {
 		delete(mfaChallenges.m, token)
-		return ch.Attempts, true
+		return ch, ch.Attempts, true, true
 	}
+	ch.Attempts++
 	mfaChallenges.m[token] = ch
-	return ch.Attempts, false
+	return ch, ch.Attempts, true, false
 }
 
 func (s *Server) handleMFALoginVerify(c *gin.Context) {
@@ -266,17 +378,18 @@ func (s *Server) handleMFALoginVerify(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Verification code is required"})
 		return
 	}
-	// Peek only: the challenge must survive a wrong code so a typo does not
-	// force the user back through the password step.
-	mfaChallenges.Lock()
-	ch, ok := mfaChallenges.m[r.MFAToken]
-	expired := ok && time.Now().After(ch.ExpiresAt)
-	if expired {
-		delete(mfaChallenges.m, r.MFAToken)
-	}
-	mfaChallenges.Unlock()
-	if !ok || expired {
+	// Claim the attempt slot FIRST (P26, M3b): the guess is counted
+	// before any validation work happens, so concurrency cannot smuggle
+	// extra evaluations past the cap. The challenge survives a wrong
+	// code below the cap, so a typo does not force the user back through
+	// the password step.
+	ch, attempts, ok, spent := claimMFAChallengeAttempt(r.MFAToken)
+	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "MFA verification expired; sign in again", "reason": "expired"})
+		return
+	}
+	if spent {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many invalid codes; sign in again", "reason": "too_many_attempts", "attempts_left": 0})
 		return
 	}
 	cfg, e := s.mfaConfig(ch.UserID)
@@ -286,26 +399,37 @@ func (s *Server) handleMFALoginVerify(c *gin.Context) {
 		return
 	}
 	secret, e := s.decryptMFASecret(cfg)
-	valid := e == nil && validTOTP(secret, r.Code, time.Now())
-	if !valid {
-		var hs []string
-		_ = json.Unmarshal([]byte(cfg.RecoveryCodesJSON), &hs)
-		for i, h := range hs {
-			if bcrypt.CompareHashAndPassword([]byte(h), []byte(strings.ToUpper(strings.TrimSpace(r.Code)))) == nil {
-				hs = append(hs[:i], hs[i+1:]...)
-				b, _ := json.Marshal(hs)
-				cfg.RecoveryCodesJSON = string(b)
-				_ = s.store.MFA().Save(cfg)
-				valid = true
-				break
+	valid := false
+	if e == nil {
+		// TOTP first (P26, M3b): the cheap HMAC check runs before any
+		// bcrypt work, and a matching code must also win the one-use
+		// step race (M3d) — a step at or below the last accepted one is
+		// a replay and never validates again.
+		if step, isTOTP := matchTOTPStep(secret, r.Code, time.Now()); isTOTP {
+			advanced, aerr := s.store.MFA().AdvanceTOTPStep(ch.UserID, step)
+			valid = aerr == nil && advanced
+		} else {
+			// Recovery code: consume it with a compare-and-swap on the
+			// stored hash list (P26, M3c). If a concurrent request spent
+			// the code first, or a disable wiped the list, or the write
+			// fails, the login FAILS — the code is never honored twice
+			// and a save error is never swallowed.
+			var hs []string
+			_ = json.Unmarshal([]byte(cfg.RecoveryCodesJSON), &hs)
+			for i, h := range hs {
+				if bcrypt.CompareHashAndPassword([]byte(h), []byte(strings.ToUpper(strings.TrimSpace(r.Code)))) == nil {
+					rest := append(hs[:i:i], hs[i+1:]...)
+					b, _ := json.Marshal(rest)
+					consumed, cerr := s.store.MFA().ConsumeRecoveryCodes(ch.UserID, cfg.RecoveryCodesJSON, string(b))
+					valid = cerr == nil && consumed
+					break
+				}
 			}
 		}
 	}
 	if !valid {
-		// Cap the guesses so the six-digit code cannot be brute-forced, but
-		// let a simple typo retry without restarting the whole login.
-		attempts, exhausted := bumpMFAChallengeAttempts(r.MFAToken)
-		if exhausted {
+		if attempts >= maxMFAAttempts {
+			dropMFAChallenge(r.MFAToken)
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many invalid codes; sign in again", "reason": "too_many_attempts", "attempts_left": 0})
 			return
 		}
