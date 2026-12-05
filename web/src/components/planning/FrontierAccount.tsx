@@ -18,6 +18,8 @@ import {
 import { accountLabel } from '../../lib/frontierAccounts'
 import type { Exchange } from '../../types'
 import type { AccountObservation } from '../../lib/frontierWorkspace'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 interface OpenOrder {
   order_id: string
@@ -31,14 +33,14 @@ interface OpenOrder {
 }
 const format = (value: number | string) =>
   Number(value).toLocaleString('en-US', { maximumFractionDigits: 8 })
-const amount = (value: number) =>
+const amount = (value: number, unavailable = 'Unavailable') =>
   Number.isFinite(value)
     ? value.toLocaleString('en-US', {
         minimumFractionDigits: 2,
         maximumFractionDigits:
           Math.abs(value) > 0 && Math.abs(value) < 0.01 ? 4 : 2,
       })
-    : 'Unavailable'
+    : unavailable
 const exchangeURL = (venue: string) =>
   venue === 'hyperliquid'
     ? 'https://app.hyperliquid.xyz/'
@@ -81,6 +83,13 @@ export function FrontierAccount({
   onCheck?: (run: LiveRun) => Promise<void>
   onObserve?: (snapshot: AccountObservation | null) => void
 }) {
+  const { language } = useLanguage()
+  const ta = (key: string, params?: Record<string, string | number>) =>
+    t('p14.acct.' + key, language, params)
+  const sideWord = (side: string) =>
+    side === 'long'
+      ? t('p14.term.longWord', language)
+      : t('p14.term.shortWord', language)
   const [snapshot, setSnapshot] = useState<{
     accountID: string
     positions: AccountPosition[]
@@ -173,7 +182,7 @@ export function FrontierAccount({
       } catch {
         if (version === generation.current) {
           setOrders(null)
-          setOrderError('Current exchange orders could not be verified.')
+          setOrderError(ta('ordersVerifyError'))
         }
       } finally {
         clearTimeout(orderDeadline)
@@ -187,7 +196,7 @@ export function FrontierAccount({
         inFlight.current = false
       }
     }
-  }, [accountID, symbol])
+  }, [accountID, symbol, language])
   useEffect(() => {
     generation.current++
     inFlight.current = false
@@ -263,7 +272,7 @@ export function FrontierAccount({
     setAttempted(new Set(attemptLatch.current))
     setConfirm(null)
     onBusy(true)
-    setNotice('Stopping remaining entries before closing the position…')
+    setNotice(ta('noticeStopping'))
     let closeSent = false
     let closeMessage = ''
     try {
@@ -274,13 +283,9 @@ export function FrontierAccount({
           (t) => t.trader_id === traderID && t.exchange_id === accountID
         )
       )
-        throw new Error(
-          'The NOFX account binding changed. Refresh before closing.'
-        )
+        throw new Error(ta('bindingChanged'))
       if (traders.some((t) => t.exchange_id === accountID && t.is_running))
-        throw new Error(
-          'Stop Autopilot for this account in Dashboard before manually closing.'
-        )
+        throw new Error(ta('stopAutopilotFirst'))
       await closeAccountPosition(accountID, venue, position, runs, {
         stop: (run) =>
           planningAPI('stop', { id: run.id, hash: run.approval_hash }),
@@ -293,14 +298,12 @@ export function FrontierAccount({
             (p) => p.symbol === position.symbol && p.side === position.side
           )
           if (!fresh)
-            throw new Error('Position is no longer open; no close was sent.')
+            throw new Error(ta('noLongerOpen'))
           if (
             fresh.quantity > position.quantity ||
             fresh.entry !== position.entry
           )
-            throw new Error(
-              'Position changed. Refresh and review its size before closing.'
-            )
+            throw new Error(ta('positionChanged'))
           if (apiKeyVenues.includes(venue)) {
             const quantity = positionDecimal(fresh.quantity)
             const entryPrice = positionDecimal(fresh.entry)
@@ -327,10 +330,7 @@ export function FrontierAccount({
           )
         },
       })
-      setNotice(
-        closeMessage ||
-          'Close request accepted. Verify the refreshed position below; no automatic repeat will be sent.'
-      )
+      setNotice(closeMessage || ta('closeAccepted'))
     } catch (e) {
       const notSubmitted = !closeSent || e instanceof CloseNotSubmittedError
       if (notSubmitted) {
@@ -339,9 +339,7 @@ export function FrontierAccount({
       }
       setNotice(
         (e instanceof Error ? e.message : String(e)) +
-          (notSubmitted
-            ? ' No close order was submitted. Refresh the account, then review the position again.'
-            : ' Check the exchange before sending another close.')
+          (notSubmitted ? ta('noCloseSuffix') : ta('checkExchangeSuffix'))
       )
     } finally {
       onBusy(false)
@@ -352,12 +350,12 @@ export function FrontierAccount({
   return (
     <section
       className="frontier-account"
-      aria-label="Account positions and orders"
+      aria-label={ta('aria')}
     >
       <header>
         <div>
           <h2>
-            Positions & orders{' '}
+            {ta('title')}{' '}
             <span className="frontier-count">
               {snapshot?.accountID === accountID ? positions.length : '—'}
             </span>
@@ -365,20 +363,20 @@ export function FrontierAccount({
           <p>
             {account
               ? `${accountLabel(account, accounts)} · ${venueName(venue)}${account.hyperliquidWalletAddr ? ' · ' + account.hyperliquidWalletAddr.slice(0, 8) + '…' + account.hyperliquidWalletAddr.slice(-4) : ''}`
-              : 'Select a trading account to see all its positions.'}
+              : ta('selectAccount')}
           </p>
         </div>
         <div className="frontier-account-actions">
           {accountID && (
             <a href={exchangeURL(venue)} target="_blank" rel="noreferrer">
-              Open exchange ↗
+              {ta('openExchange')}
             </a>
           )}
           <button
             disabled={!accountID || busy || loading}
             onClick={() => void refresh()}
           >
-            {loading ? 'Checking…' : 'Refresh account'}
+            {loading ? ta('checking') : ta('refreshAccount')}
           </button>
           <button
             className="frontier-long"
@@ -387,7 +385,7 @@ export function FrontierAccount({
             }
             onClick={() => onManual('long')}
           >
-            Buy / Long
+            {ta('buyLong')}
           </button>
           <button
             className="frontier-short"
@@ -396,20 +394,18 @@ export function FrontierAccount({
             }
             onClick={() => onManual('short')}
           >
-            Sell / Short
+            {ta('sellShort')}
           </button>
         </div>
       </header>
       {currentBinding?.running && (
         <p className="frontier-notice">
-          Autopilot is running. Stop it in Dashboard before manual trading.
+          {ta('autopilotNotice')}
         </p>
       )}
       {hasPosition && (
         <small>
-          You have a position in {symbol}. You can still generate new drafts.
-          Independent entries cannot execute alongside this position; drafts do
-          not modify existing positions or exit orders.
+          {ta('hasPositionNote', { symbol })}
         </small>
       )}
       {hasPosition &&
@@ -419,10 +415,9 @@ export function FrontierAccount({
         orders.symbol === symbol &&
         open.length === 0 && (
           <p role="alert" className="frontier-notice">
-            {symbol} position is open, but no working orders were reported.
-            Stop-loss and take-profit protection is not confirmed.{' '}
+            {ta('protectionAlert', { symbol })}{' '}
             <a href={exchangeURL(venue)} target="_blank" rel="noreferrer">
-              Check protection at the exchange ↗
+              {ta('checkProtection')}
             </a>
           </p>
         )}
@@ -433,20 +428,26 @@ export function FrontierAccount({
       )}
       {error && (
         <p role="alert" className="frontier-notice">
-          Positions unavailable: {error}
-          {snapshot
-            ? ' Last received values below may be stale.'
-            : ' No empty-account assumption was made.'}
+          {ta('positionsUnavailable', {
+            error,
+            suffix: snapshot ? ta('staleSuffix') : ta('noAssumptionSuffix'),
+          })}
         </p>
       )}
       {accountID && (
         <>
           <div className="frontier-account-subhead">
-            <span>All markets · selected account</span>
+            <span>{ta('allMarkets')}</span>
             <span>
               {snapshot?.accountID === accountID
-                ? `${error ? 'Last received' : 'Received'} ${new Date(snapshot.at).toLocaleTimeString()}`
-                : 'Waiting for exchange response'}
+                ? (error
+                    ? ta('lastReceived', {
+                        time: new Date(snapshot.at).toLocaleTimeString(),
+                      })
+                    : ta('received', {
+                        time: new Date(snapshot.at).toLocaleTimeString(),
+                      }))
+                : ta('waitingResponse')}
             </span>
           </div>
           {positions.length > 0 ? (
@@ -454,15 +455,13 @@ export function FrontierAccount({
               <table>
                 <thead>
                   <tr>
-                    <th>Market</th>
-                    <th>Position value</th>
-                    <th title="Position value divided by leverage. This estimate is not the exchange-reported margin balance.">
-                      Est. initial margin
-                    </th>
-                    <th>Quantity</th>
-                    <th>Average entry</th>
-                    <th>Mark price</th>
-                    <th>Unrealized PnL</th>
+                    <th>{ta('colMarket')}</th>
+                    <th>{ta('colValue')}</th>
+                    <th title={ta('marginTitle1')}>{ta('colMargin')}</th>
+                    <th>{ta('colQty')}</th>
+                    <th>{ta('colEntry')}</th>
+                    <th>{ta('colMark')}</th>
+                    <th>{ta('colPnl')}</th>
                     <th />
                   </tr>
                 </thead>
@@ -472,26 +471,29 @@ export function FrontierAccount({
                       <td>
                         <strong>{nativeMarket(p.symbol, venue)}</strong>
                         <span className={'frontier-position-badge ' + p.side}>
-                          {p.side === 'long' ? 'Long' : 'Short'}{' '}
+                          {sideWord(p.side)}{' '}
                           <b>{p.leverage}x</b>
                         </span>
                       </td>
                       <td className="frontier-position-value">
                         <strong>{amount(p.quantity * p.mark)}</strong>
                         <small>
-                          {venue === 'hyperliquid' ? 'USDC' : 'USDT'} notional
+                          {ta('notionalSuffix', {
+                            unit: venue === 'hyperliquid' ? 'USDC' : 'USDT',
+                          })}
                         </small>
                       </td>
                       <td
                         className="frontier-position-margin"
-                        title="Current notional / leverage. Cross margin, added collateral and exchange rules can change actual margin requirements."
+                        title={ta('marginTitle2')}
                       >
                         <strong>
                           ≈ {amount((p.quantity * p.mark) / p.leverage)}
                         </strong>
                         <small>
-                          {venue === 'hyperliquid' ? 'USDC' : 'USDT'} ·
-                          estimated
+                          {ta('estimatedSuffix', {
+                            unit: venue === 'hyperliquid' ? 'USDC' : 'USDT',
+                          })}
                         </small>
                       </td>
                       <td>
@@ -514,7 +516,7 @@ export function FrontierAccount({
                             target="_blank"
                             rel="noreferrer"
                           >
-                            Close on exchange ↗
+                            {ta('closeOnExchange')}
                           </a>
                         ) : (
                           <button
@@ -527,8 +529,8 @@ export function FrontierAccount({
                             onClick={() => setConfirm(p)}
                           >
                             {attempted.has(key(p))
-                              ? 'Verify close at exchange'
-                              : 'Close position'}
+                              ? ta('verifyClose')
+                              : ta('closePositionBtn')}
                           </button>
                         )}
                       </td>
@@ -539,28 +541,27 @@ export function FrontierAccount({
             </div>
           ) : snapshot?.accountID === accountID && !error ? (
             <p className="frontier-flat">
-              No open positions reported by this account.
+              {ta('noPositions')}
             </p>
           ) : loading ? (
-            <p>Reading positions…</p>
+            <p>{ta('readingPositions')}</p>
           ) : null}
           {positions.length > 0 && (
             <p className="frontier-margin-note">
-              Position value = quantity × mark price. Estimated initial margin =
-              position value ÷ leverage; actual exchange margin may differ.
+              {ta('marginNote')}
             </p>
           )}
           {open.filter((o) => /STOP|TAKE_PROFIT/.test(o.type)).length > 0 && (
             <div className="frontier-protection">
-              <strong>Exchange exit orders · {symbol}</strong>
+              <strong>{ta('exitOrders', { symbol })}</strong>
               {open
                 .filter((o) => /STOP|TAKE_PROFIT/.test(o.type))
                 .map((o) => (
                   <span key={o.order_id}>
                     {o.type.includes('TAKE_PROFIT')
-                      ? 'Take profit'
-                      : 'Stop loss'}{' '}
-                    <b>{format(o.stop_price || o.price)}</b> · size{' '}
+                      ? ta('takeProfit')
+                      : ta('stopLoss')}{' '}
+                    <b>{format(o.stop_price || o.price)}</b> · {ta('sizeWord')}{' '}
                     {format(o.quantity)}
                   </span>
                 ))}
@@ -568,10 +569,13 @@ export function FrontierAccount({
           )}
           <details className="frontier-native-orders" open>
             <summary>
-              Exchange orders · {symbol}
-              {orders?.accountID === accountID && orders.symbol === symbol
-                ? ` · ${open.length}`
-                : ' · not verified'}
+              {ta('ordersSummary', {
+                symbol,
+                suffix:
+                  orders?.accountID === accountID && orders.symbol === symbol
+                    ? ` · ${open.length}`
+                    : ta('notVerifiedSuffix'),
+              })}
             </summary>
             {orderError ? (
               <p>{orderError}</p>
@@ -581,12 +585,12 @@ export function FrontierAccount({
                   <table>
                     <thead>
                       <tr>
-                        <th>Type</th>
-                        <th>Side</th>
-                        <th>Price / trigger</th>
-                        <th>Size</th>
-                        <th>Status</th>
-                        <th>Exchange order ID</th>
+                        <th>{ta('colType')}</th>
+                        <th>{ta('colSide')}</th>
+                        <th>{ta('colPriceTrigger')}</th>
+                        <th>{ta('colSize')}</th>
+                        <th>{ta('colStatus')}</th>
+                        <th>{ta('colOrderId')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -604,10 +608,10 @@ export function FrontierAccount({
                   </table>
                 </div>
               ) : (
-                <p>No open orders reported for {symbol}.</p>
+                <p>{ta('noOpenOrders', { symbol })}</p>
               )
             ) : (
-              <p>Orders have not been verified.</p>
+              <p>{ta('ordersNotVerified')}</p>
             )}
           </details>
         </>
@@ -623,7 +627,7 @@ export function FrontierAccount({
         )
         const name =
           accounts.find((a) => a.id === run.exchange_id)?.name ||
-          'Account not loaded'
+          ta('accountNotLoaded')
         const accountVerified =
           snapshot?.accountID === run.exchange_id && !error
         const nativePosition = accountVerified
@@ -637,18 +641,18 @@ export function FrontierAccount({
             )
           : undefined
         const label = unconfirmed
-          ? 'Submission unconfirmed — do not resend'
+          ? ta('labelUnconfirmed')
           : filled > 0
             ? nativePosition
-              ? 'Position open · entry filled'
+              ? ta('labelPositionOpen')
               : accountVerified
-                ? 'Entry filled earlier · no position in latest account snapshot'
-                : 'Entry filled · current position not verified'
+                ? ta('labelFilledNoPosition')
+                : ta('labelFilledUnverified')
             : accepted
-              ? 'Entry order is working'
+              ? ta('labelWorking')
               : run.state === 'approved' && !entries.length
-                ? 'Approved only — no order submitted'
-                : 'No confirmed entry fill'
+                ? ta('labelApprovedOnly')
+                : ta('labelNoFill')
         return (
           <details
             className={
@@ -662,9 +666,9 @@ export function FrontierAccount({
             <summary className="frontier-record-toggle">
               <span>
                 {run.plan.snapshot.symbol} ·{' '}
-                {run.plan.idea.side === 'long' ? 'Long' : 'Short'}{' '}
+                {sideWord(run.plan.idea.side)}{' '}
                 <span className="frontier-record-label">
-                  Execution record · {name}
+                  {ta('execRecord', { name })}
                 </span>
               </span>
               <span
@@ -675,16 +679,16 @@ export function FrontierAccount({
                 }
               >
                 {unconfirmed
-                  ? 'Submission unconfirmed'
+                  ? ta('badgeUnconfirmed')
                   : run.state === 'needs_attention'
-                    ? 'Monitor needs review'
+                    ? ta('badgeReview')
                     : label}
               </span>
             </summary>
             <div>
               <strong>
                 {run.plan.snapshot.symbol} ·{' '}
-                {run.plan.idea.side === 'long' ? 'Long' : 'Short'}
+                {sideWord(run.plan.idea.side)}
               </strong>
               <p>
                 {name} · {run.plan.snapshot.venue} · {label}
@@ -695,9 +699,8 @@ export function FrontierAccount({
               {run.state === 'needs_attention' && (
                 <p className="frontier-monitor-alert">
                   {run.error?.startsWith('Service restarted')
-                    ? 'The server restarted, so this order monitor is paused. Check the live position and exit orders above.'
-                    : run.error ||
-                      'Order monitoring needs review. Check the live position and exit orders above.'}
+                    ? ta('restartedNote')
+                    : run.error || ta('monitorFallback')}
                 </p>
               )}
             </div>
@@ -707,23 +710,23 @@ export function FrontierAccount({
                   run.state
                 ) && (
                   <button disabled={busy} onClick={() => void onCheck(run)}>
-                    Check trade status
+                    {ta('checkStatus')}
                   </button>
                 )}
               <button disabled={busy} onClick={() => onView(run)}>
-                View trade on chart
+                {ta('viewOnChart')}
               </button>
               <a
                 href={exchangeURL(run.plan.snapshot.venue)}
                 target="_blank"
                 rel="noreferrer"
               >
-                Open exchange ↗
+                {ta('openExchange')}
               </a>
             </div>
             <details>
               <summary>
-                Recorded orders
+                {ta('recordedOrders')}
                 {run.updated_at
                   ? ' · ' + new Date(run.updated_at).toLocaleTimeString()
                   : ''}
@@ -731,11 +734,11 @@ export function FrontierAccount({
               <table>
                 <thead>
                   <tr>
-                    <th>Order</th>
-                    <th>Price</th>
-                    <th>Filled / size</th>
-                    <th>Last recorded state</th>
-                    <th>Exchange ID</th>
+                    <th>{ta('colOrder')}</th>
+                    <th>{ta('colPrice')}</th>
+                    <th>{ta('colFilledSize')}</th>
+                    <th>{ta('colLastState')}</th>
+                    <th>{ta('colExchangeId')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -743,57 +746,58 @@ export function FrontierAccount({
                     <tr key={o.client_id}>
                       <td>
                         {o.role === 'entry'
-                          ? 'Entry'
+                          ? ta('roleEntry')
                           : o.role === 'sl'
-                            ? 'Stop loss'
-                            : 'Take profit'}
+                            ? ta('stopLoss')
+                            : ta('takeProfit')}
                       </td>
                       <td>{format(o.average || o.price)}</td>
                       <td>
                         {format(o.filled)} / {format(o.quantity)}
                       </td>
                       <td>{o.status}</td>
-                      <td>{o.order_id || 'Not confirmed'}</td>
+                      <td>{o.order_id || ta('notConfirmed')}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
               <small>
-                Order records are not a substitute for a successful live
-                exchange read.
+                {ta('recordsNote')}
               </small>
             </details>
           </details>
         )
       })}
-      {!importantRuns.length && <small>No active execution.</small>}
+      {!importantRuns.length && <small>{ta('noActive')}</small>}
       {confirm && (
         <div className="planning-modal-backdrop">
           <section
             className="planning-modal"
             role="dialog"
             aria-modal="true"
-            aria-label="Confirm position close"
+            aria-label={ta('confirmAria')}
           >
             <h2>
-              Close {nativeMarket(confirm.symbol, venue)} {confirm.side}?
+              {ta('confirmTitle', {
+                market: nativeMarket(confirm.symbol, venue),
+                side: confirm.side,
+              })}
             </h2>
             <p>
-              {account ? accountLabel(account, accounts) : ''} · {venue} · full
-              position {format(confirm.quantity)}
+              {ta('confirmMeta', {
+                account: account ? accountLabel(account, accounts) : '',
+                venue,
+                qty: format(confirm.quantity),
+              })}
             </p>
-            <p>
-              This sends a market close through NOFX. Remaining Frontier entry
-              orders for this market are stopped first. Slippage and fees apply.
-              No typed phrase is needed.
-            </p>
-            <button onClick={() => setConfirm(null)}>Keep position</button>
+            <p>{ta('confirmBody')}</p>
+            <button onClick={() => setConfirm(null)}>{ta('keepPosition')}</button>
             <button
               className="planning-primary"
               disabled={busy}
               onClick={() => void closePosition()}
             >
-              Confirm market close
+              {ta('confirmClose')}
             </button>
           </section>
         </div>

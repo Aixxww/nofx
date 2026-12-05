@@ -12,6 +12,8 @@ import type { AccountCheck } from '../../lib/frontierWorkspace'
 import { HyperliquidWalletConnect } from '../common/HyperliquidWalletConnect'
 import { ExchangeConfigModal } from '../trader/ExchangeConfigModal'
 import { ModelConfigModal } from '../trader/ModelConfigModal'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 const formatBalance = (value: string | undefined) =>
   Number(value).toLocaleString('en-US', {
@@ -45,6 +47,9 @@ export function FrontierSetup({
   ) => Promise<void>
   onComplete?: (step: 'ai' | 'exchange') => void
 }) {
+  const { language } = useLanguage()
+  const ts = (key: string, params?: Record<string, string | number>) =>
+    t('p14.setup.' + key, language, params)
   const [error, setError] = useState('')
   const [cex, setCex] = useState(false)
   const [addingAccount, setAddingAccount] = useState(false)
@@ -96,9 +101,7 @@ export function FrontierSetup({
           String(next.equity).trim() === '' ||
           String(next.available).trim() === ''
         )
-          throw new Error(
-            'The exchange did not return a complete balance. Retry verification.'
-          )
+          throw new Error(ts('incompleteBalance'))
         if (mounted.current && revision === accountRequest.current)
           setCheck({
             ...next,
@@ -112,7 +115,7 @@ export function FrontierSetup({
             accountID,
             status: 'unavailable',
             error:
-              e instanceof Error ? e.message : 'Could not verify the account.',
+              e instanceof Error ? e.message : ts('verifyFailed'),
           })
       }
     },
@@ -217,34 +220,34 @@ export function FrontierSetup({
   return (
     <>
       {loaded && (
-        <section className="frontier-connections" aria-label="Your connections">
+        <section className="frontier-connections" aria-label={ts('aria')}>
           <button onClick={() => onOpen('ai')}>
-            <span>AI & data</span>
-            <b>{selectedModel ? 'Your API provider' : 'Set up AI'}</b>
+            <span>{ts('aiData')}</span>
+            <b>{selectedModel ? ts('yourProvider') : ts('setUpAI')}</b>
           </button>
           <button
             className="frontier-account-funds"
             onClick={() => onOpen('exchange')}
           >
-            <span>Trading account</span>
+            <span>{ts('tradingAccount')}</span>
             <b>
               {!accountID
-                ? 'Connect to trade'
+                ? t('p14.plan.stConnectTrade', language)
                 : exchangeReady
                   ? currentAccount
                     ? accountLabel(currentAccount, accounts)
-                    : 'Account'
+                    : ts('accountWord')
                   : checked?.status === 'checking'
-                    ? 'Loading balance…'
-                    : 'Balance unavailable · Check connection'}
+                    ? ts('loadingBalance')
+                    : ts('balanceUnavailable')}
             </b>
             {exchangeReady && (
               <>
                 <span
                   className="frontier-funds-metric"
-                  title="Total account equity, including unrealized profit and loss."
+                  title={ts('equityTitle')}
                 >
-                  Account equity{' '}
+                  {ts('accountEquity')}{' '}
                   <b>
                     {formatBalance(checked.equity)}{' '}
                     {venue === 'hyperliquid' ? 'USDC' : 'USDT'}
@@ -252,9 +255,9 @@ export function FrontierSetup({
                 </span>
                 <span
                   className="frontier-funds-metric"
-                  title="Free margin available for new orders, before leverage and execution costs."
+                  title={ts('availableTitle')}
                 >
-                  Available to trade{' '}
+                  {ts('availableToTrade')}{' '}
                   <b>
                     {formatBalance(checked.available)}{' '}
                     {venue === 'hyperliquid' ? 'USDC' : 'USDT'}
@@ -277,17 +280,17 @@ export function FrontierSetup({
             <header>
               <div>
                 <small>
-                  {open === 'ai' ? 'ANALYSIS & DATA' : 'YOUR TRADING FUNDS'}
+                  {open === 'ai' ? ts('analysisData') : ts('yourFunds')}
                 </small>
                 <h2 id="frontier-setup-title">
                   {open === 'ai'
-                    ? 'Set up your AI'
+                    ? ts('setupAITitle')
                     : currentAccount
-                      ? 'Your trading account'
-                      : 'Connect a trading account'}
+                      ? ts('yourAccountTitle')
+                      : ts('connectAccountTitle')}
                 </h2>
               </div>
-              <button aria-label="Close setup" onClick={() => onOpen(null)}>
+              <button aria-label={ts('closeSetup')} onClick={() => onOpen(null)}>
                 ×
               </button>
             </header>
@@ -298,24 +301,15 @@ export function FrontierSetup({
             )}
             {open === 'ai' ? (
               <>
-                <p>
-                  Generate plans first. You only need a trading account when you
-                  want to place an order.
-                </p>
+                <p>{ts('aiIntro')}</p>
                 {selectedModel ? (
                   <div className="frontier-setup-success">
-                    <b>Your AI is configured</b>
-                    <p>
-                      {selectedModel.name} bills through your own provider
-                      account. NOFX never charges per request.
-                    </p>
+                    <b>{ts('aiConfigured')}</b>
+                    <p>{ts('aiConfiguredBody', { name: selectedModel.name })}</p>
                   </div>
                 ) : (
                   <div className="frontier-setup-start">
-                    <p>
-                      Connect an AI provider with your own API key to generate
-                      plans. You pay your provider directly.
-                    </p>
+                    <p>{ts('aiStartBody')}</p>
                   </div>
                 )}
                 {directProviders.length > 0 && (
@@ -323,35 +317,30 @@ export function FrontierSetup({
                     className="frontier-own-ai"
                     onClick={() => setOwnAI(directProviders)}
                   >
-                    {selectedModel
-                      ? 'Use a different API key →'
-                      : 'Use my own API key →'}
+                    {selectedModel ? ts('differentKey') : ts('ownKey')}
                   </button>
                 )}
                 <footer>
-                  <button onClick={() => onOpen(null)}>Keep exploring</button>
+                  <button onClick={() => onOpen(null)}>{ts('keepExploring')}</button>
                   <button
                     className="planning-primary"
                     disabled={!aiReady}
                     onClick={() => finish('ai')}
                   >
-                    Continue with this AI
+                    {ts('continueAI')}
                   </button>
                 </footer>
               </>
             ) : (
               <>
-                <p>
-                  Choose where your orders will go. Connecting does not place an
-                  order or start Autopilot.
-                </p>
+                <p>{ts('exchangeIntro')}</p>
                 <div className="frontier-exchange-choices">
                   <button
                     aria-pressed={choice === 'hyperliquid'}
                     onClick={() => setChoice('hyperliquid')}
                   >
                     <b>Hyperliquid</b>
-                    <span>Connect your wallet</span>
+                    <span>{ts('connectWallet')}</span>
                   </button>
                   {apiKeyVenues.map((exchange) => (
                     <button
@@ -359,9 +348,9 @@ export function FrontierSetup({
                       aria-pressed={choice === exchange}
                       onClick={() => setChoice(exchange)}
                     >
-                      <b>{venueName(exchange)} Futures</b>
+                      <b>{ts('futuresSuffix', { name: venueName(exchange) })}</b>
                       <span>
-                        API key{exchange !== 'binance' ? ' + passphrase' : ''}
+                        {exchange !== 'binance' ? ts('apiKeyPass') : ts('apiKeyOnly')}
                       </span>
                     </button>
                   ))}
@@ -378,44 +367,41 @@ export function FrontierSetup({
                     <b>
                       {currentAccount.name} ·{' '}
                       {exchangeReady
-                        ? 'Account verified'
+                        ? ts('accountVerified')
                         : checked?.status === 'checking'
-                          ? 'Checking the exchange…'
-                          : 'Verification incomplete'}
+                          ? ts('checkingExchange')
+                          : ts('verificationIncomplete')}
                     </b>
                     {exchangeReady ? (
                       <>
                         <p>
-                          Equity {Number(checked.equity).toFixed(2)} · Available
-                          margin {Number(checked.available).toFixed(2)}{' '}
-                          {venue === 'hyperliquid' ? 'USDC' : 'USDT'}
+                          {ts('equityLine', {
+                            equity: Number(checked.equity).toFixed(2),
+                            available: Number(checked.available).toFixed(2),
+                            unit: venue === 'hyperliquid' ? 'USDC' : 'USDT',
+                          })}
                         </p>
                         {Number(checked.available) <= 0 && (
-                          <p>
-                            No free margin right now. You can still generate
-                            plans; add trading funds or free margin before
-                            placing a new order.
-                          </p>
+                          <p>{ts('noMarginBody')}</p>
                         )}
                       </>
                     ) : (
                       <p>
-                        {checked?.error ||
-                          'Checking credentials and reading the live account.'}
+                        {checked?.error || ts('checkingBody')}
                       </p>
                     )}
                     <button
                       onClick={() => void verifyAccount()}
                       disabled={checked?.status === 'checking'}
                     >
-                      Verify account
+                      {ts('verifyAccountBtn')}
                     </button>
                   </div>
                 )}
                 {choice === 'hyperliquid' ? (
                   currentAccount?.exchange_type === 'hyperliquid' ? (
                     <details className="frontier-wallet-details">
-                      <summary>Wallet permissions & funding</summary>
+                      <summary>{ts('walletDetails')}</summary>
                       <HyperliquidWalletConnect
                         key={currentAccount.id}
                         account={{
@@ -423,7 +409,7 @@ export function FrontierSetup({
                           walletAddress:
                             currentAccount.hyperliquidWalletAddr || '',
                         }}
-                        language="en"
+                        language={language}
                         isLoggedIn
                         variant="inline"
                         onSaved={savedExchange}
@@ -431,7 +417,7 @@ export function FrontierSetup({
                     </details>
                   ) : (
                     <HyperliquidWalletConnect
-                      language="en"
+                      language={language}
                       isLoggedIn
                       variant="inline"
                       onSaved={savedExchange}
@@ -439,15 +425,11 @@ export function FrontierSetup({
                   )
                 ) : (
                   <div className="frontier-setup-start">
-                    <b>Connect {venueName(choice)} USDT Futures</b>
+                    <b>{ts('connectFutures', { name: venueName(choice) })}</b>
                     <ol>
-                      <li>Create an API key with Futures trading enabled.</li>
-                      <li>
-                        Allow this NOFX server IP. Keep withdrawals disabled.
-                      </li>
-                      <li>
-                        Save the key here. We then verify the live account.
-                      </li>
+                      <li>{ts('step1')}</li>
+                      <li>{ts('step2')}</li>
+                      <li>{ts('step3')}</li>
                     </ol>
                     <button
                       className="planning-primary"
@@ -457,8 +439,8 @@ export function FrontierSetup({
                       }}
                     >
                       {currentAccount?.exchange_type === choice
-                        ? `Update ${venueName(choice)} connection`
-                        : `Connect ${venueName(choice)}`}
+                        ? ts('updateConnection', { name: venueName(choice) })
+                        : ts('connectName', { name: venueName(choice) })}
                     </button>
                     {currentAccount?.exchange_type === choice && (
                       <button
@@ -467,25 +449,22 @@ export function FrontierSetup({
                           setCex(true)
                         }}
                       >
-                        Add another {venueName(choice)} account
+                        {ts('addAnother', { name: venueName(choice) })}
                       </button>
                     )}
                   </div>
                 )}
-                <p className="frontier-setup-note">
-                  Trading permissions, balances and order details are checked
-                  again before execution. Setup does not approve a trade.
-                </p>
+                <p className="frontier-setup-note">{ts('setupNote')}</p>
                 <footer>
                   <button onClick={() => onOpen(null)}>
-                    {currentAccount ? 'Close' : 'Plan without an account'}
+                    {currentAccount ? ts('closeWord') : ts('planWithout')}
                   </button>
                   <button
                     className="planning-primary"
                     disabled={!exchangeReady || choice !== venue}
                     onClick={() => finish('exchange')}
                   >
-                    Return to my plan
+                    {ts('returnToPlan')}
                   </button>
                 </footer>
               </>
@@ -503,14 +482,12 @@ export function FrontierSetup({
           }
           initialExchangeType={choice}
           allowedExchangeTypes={[choice]}
-          language="en"
+          language={language}
           onClose={() => setCex(false)}
           onDelete={() => {}}
           onSave={async (id, type, name, key, secret, passphrase, testnet) => {
             if (!apiKeyVenues.includes(type) || type !== choice || testnet)
-              throw new Error(
-                'Frontier requires a supported mainnet USDT futures account'
-              )
+              throw new Error(ts('mainnetRequired'))
             if (id) {
               await api.updateExchangeConfigsEncrypted({
                 exchanges: {
@@ -544,7 +521,7 @@ export function FrontierSetup({
           allModels={ownAI}
           configuredModels={models}
           editingModelId={null}
-          language="en"
+          language={language}
           onClose={() => setOwnAI(null)}
           onDelete={() => {}}
           onSave={async (id, key, url, name) => {
@@ -567,7 +544,7 @@ export function FrontierSetup({
               setOwnAI(null)
               setError('')
             } catch {
-              throw new Error('Could not save the AI provider.')
+              throw new Error(ts('saveAiFailed'))
             }
           }}
         />
