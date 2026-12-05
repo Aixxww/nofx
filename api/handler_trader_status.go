@@ -152,7 +152,7 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 	// Convert EncryptedString fields to string
 	switch exchangeCfg.ExchangeType {
 	case "binance":
-		tempTrader = binance.NewFuturesTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID)
+		tempTrader = binance.NewFuturesTraderWithTestnet(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID, exchangeCfg.Testnet)
 	case "hyperliquid":
 		tempTrader, createErr = hyperliquidtrader.NewHyperliquidTrader(
 			string(exchangeCfg.APIKey),
@@ -161,10 +161,11 @@ func (s *Server) handleClosePosition(c *gin.Context) {
 			exchangeCfg.HyperliquidUnifiedAcct,
 		)
 	case "okx":
-		tempTrader = okx.NewAccountTrader(
+		tempTrader = okx.NewAccountTraderWithTestnet(
 			string(exchangeCfg.APIKey),
 			string(exchangeCfg.SecretKey),
 			string(exchangeCfg.Passphrase),
+			exchangeCfg.Testnet,
 		)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Exchange %q is no longer supported (only binance, okx and hyperliquid are supported)", exchangeCfg.ExchangeType)})

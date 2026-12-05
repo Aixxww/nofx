@@ -219,9 +219,9 @@ func probeExchangeAccountState(exchangeCfg *store.Exchange, userID string) Excha
 func buildExchangeProbeTrader(exchangeCfg *store.Exchange, userID string) (trader.Trader, error) {
 	switch exchangeCfg.ExchangeType {
 	case "binance":
-		return binance.NewAccountTrader(context.Background(), string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID)
+		return binance.NewAccountTraderWithTestnet(context.Background(), string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), userID, exchangeCfg.Testnet)
 	case "okx":
-		return okx.NewAccountTrader(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), string(exchangeCfg.Passphrase)), nil
+		return okx.NewAccountTraderWithTestnet(string(exchangeCfg.APIKey), string(exchangeCfg.SecretKey), string(exchangeCfg.Passphrase), exchangeCfg.Testnet), nil
 	case "hyperliquid":
 		return hyperliquidtrader.NewHyperliquidTrader(
 			string(exchangeCfg.APIKey),

@@ -46,10 +46,22 @@ func (b *FuturesTrader) Venue() string { return "binance" }
 
 // NewExecutionTrader initializes NOFX without changing exchange account settings.
 func NewExecutionTrader(key, secret, userID string) *FuturesTrader {
+	return NewExecutionTraderWithTestnet(key, secret, userID, false)
+}
+
+// NewExecutionTraderWithTestnet is NewExecutionTrader with an explicit
+// network choice. testnet=true points the REST client at the Binance USD-M
+// futures testnet (futures.BaseApiTestnetUrl). The endpoint is applied at
+// construction, before any signed call (including server-time sync), so
+// every request the trader makes stays on the chosen network.
+func NewExecutionTraderWithTestnet(key, secret, userID string, testnet bool) *FuturesTrader {
 	c := futures.NewClient(key, secret)
 	c.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	if result := hook.HookExec[hook.NewBinanceTraderResult](hook.NEW_BINANCE_TRADER, userID, c); result != nil && result.GetResult() != nil {
 		c = result.GetResult()
+	}
+	if testnet {
+		c.SetApiEndpoint(futures.BaseApiTestnetUrl)
 	}
 	return &FuturesTrader{client: c, cacheDuration: 15 * time.Second}
 }
@@ -57,7 +69,13 @@ func NewExecutionTrader(key, secret, userID string) *FuturesTrader {
 // NewAccountTrader calibrates signed reads without changing position mode,
 // leverage, margin mode, or orders. Callers replace long-lived cached clients.
 func NewAccountTrader(ctx context.Context, key, secret, userID string) (*FuturesTrader, error) {
-	b := NewExecutionTrader(key, secret, userID)
+	return NewAccountTraderWithTestnet(ctx, key, secret, userID, false)
+}
+
+// NewAccountTraderWithTestnet is NewAccountTrader honoring the exchange's
+// testnet flag (see NewExecutionTraderWithTestnet).
+func NewAccountTraderWithTestnet(ctx context.Context, key, secret, userID string, testnet bool) (*FuturesTrader, error) {
+	b := NewExecutionTraderWithTestnet(key, secret, userID, testnet)
 	if err := b.calibrateClock(ctx); err != nil {
 		return nil, err
 	}

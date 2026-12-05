@@ -85,9 +85,9 @@ func (s *Server) handlePlanningAccountClose(c *gin.Context) {
 	user := c.GetString("user_id")
 	order, err := s.closeFuturesAccount(ctx, user, in, func(ex *store.Exchange) (accountCloser, error) {
 		if ex.ExchangeType == "okx" {
-			return okx.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase)), nil
+			return okx.NewAccountTraderWithTestnet(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase), ex.Testnet), nil
 		}
-		return binance.NewAccountTrader(ctx, string(ex.APIKey), string(ex.SecretKey), ex.UserID)
+		return binance.NewAccountTraderWithTestnet(ctx, string(ex.APIKey), string(ex.SecretKey), ex.UserID, ex.Testnet)
 	})
 	if err != nil {
 		writeAccountCloseError(c, err)

@@ -128,7 +128,7 @@ func (s *Server) planningBroker(ctx context.Context, user, id string) (live.Brok
 		if ex.APIKey == "" || ex.SecretKey == "" {
 			return nil, "", errors.New("Connect a Binance futures account in NOFX settings first")
 		}
-		t, err := binance.NewAccountTrader(ctx, string(ex.APIKey), string(ex.SecretKey), user)
+		t, err := binance.NewAccountTraderWithTestnet(ctx, string(ex.APIKey), string(ex.SecretKey), user, ex.Testnet)
 		if err != nil {
 			return nil, "", err
 		}
@@ -137,7 +137,7 @@ func (s *Server) planningBroker(ctx context.Context, user, id string) (live.Brok
 		if ex.APIKey == "" || ex.SecretKey == "" || ex.Passphrase == "" {
 			return nil, "", errors.New("Connect the exchange API key, secret and passphrase in NOFX first")
 		}
-		return cache(live.NOFXBroker{Trader: okx.NewAccountTrader(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase))}, key)
+		return cache(live.NOFXBroker{Trader: okx.NewAccountTraderWithTestnet(string(ex.APIKey), string(ex.SecretKey), string(ex.Passphrase), ex.Testnet)}, key)
 	case "hyperliquid":
 		if ex.APIKey == "" || ex.HyperliquidWalletAddr == "" || ex.Testnet {
 			return nil, "", errors.New("Complete Hyperliquid mainnet wallet and Agent authorization first")

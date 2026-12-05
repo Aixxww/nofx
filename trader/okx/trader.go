@@ -43,6 +43,10 @@ type OKXTrader struct {
 	secretKey   string
 	passphrase  string
 
+	// simulatedTrading routes every request to OKX demo trading via the
+	// x-simulated-trading header (OKX has no separate demo host).
+	simulatedTrading bool
+
 	// Margin mode setting used for new orders and leverage changes.
 	isCrossMargin bool
 
@@ -105,8 +109,28 @@ func genOkxClOrdID() string {
 	return orderID
 }
 
+// simulatedTradingHeader is the x-simulated-trading value stamped on every
+// OKX request: "1" for demo trading, "0" for live.
+func (t *OKXTrader) simulatedTradingHeader() string {
+	if t.simulatedTrading {
+		return "1"
+	}
+	return "0"
+}
+
 // NewOKXTrader creates OKX trader
 func NewOKXTrader(apiKey, secretKey, passphrase string) *OKXTrader {
+	return newOKXTrader(apiKey, secretKey, passphrase, false)
+}
+
+// NewOKXTraderWithTestnet is NewOKXTrader honoring the exchange's testnet
+// flag: testnet=true enables OKX demo trading (x-simulated-trading: 1 on
+// every request) instead of silently trading live.
+func NewOKXTraderWithTestnet(apiKey, secretKey, passphrase string, testnet bool) *OKXTrader {
+	return newOKXTrader(apiKey, secretKey, passphrase, testnet)
+}
+
+func newOKXTrader(apiKey, secretKey, passphrase string, testnet bool) *OKXTrader {
 	// Use default transport which respects system proxy settings
 	// OKX requires proxy in China due to DNS pollution
 	httpClient := &http.Client{
@@ -118,6 +142,7 @@ func NewOKXTrader(apiKey, secretKey, passphrase string) *OKXTrader {
 		apiKey:           apiKey,
 		secretKey:        secretKey,
 		passphrase:       passphrase,
+		simulatedTrading: testnet,
 		isCrossMargin:    true,
 		httpClient:       httpClient,
 		cacheDuration:    15 * time.Second,
@@ -229,8 +254,9 @@ func (t *OKXTrader) doRequestContext(ctx context.Context, method, path string, b
 	req.Header.Set("OK-ACCESS-TIMESTAMP", timestamp)
 	req.Header.Set("OK-ACCESS-PASSPHRASE", t.passphrase)
 	req.Header.Set("Content-Type", "application/json")
-	// Set request header
-	req.Header.Set("x-simulated-trading", "0")
+	// Demo trading is per-request on OKX: "1" routes to the simulated
+	// environment, "0" is live. Driven by the exchange's testnet flag.
+	req.Header.Set("x-simulated-trading", t.simulatedTradingHeader())
 
 	// Signed credentials must never be forwarded to a redirect destination.
 	client := *t.httpClient
@@ -320,6 +346,13 @@ func (t *OKXTrader) formatSize(sz float64, inst *OKXInstrument) string {
 
 // NewAccountTrader initializes a read-only account client without changing exchange settings.
 func NewAccountTrader(apiKey, secretKey, passphrase string) *OKXTrader {
+	return NewAccountTraderWithTestnet(apiKey, secretKey, passphrase, false)
+}
+
+// NewAccountTraderWithTestnet is NewAccountTrader honoring the exchange's
+// testnet flag, so read-only account views show the demo account when the
+// exchange is configured for demo trading.
+func NewAccountTraderWithTestnet(apiKey, secretKey, passphrase string, testnet bool) *OKXTrader {
 	httpClient := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: http.DefaultTransport,
@@ -329,6 +362,7 @@ func NewAccountTrader(apiKey, secretKey, passphrase string) *OKXTrader {
 		apiKey:           apiKey,
 		secretKey:        secretKey,
 		passphrase:       passphrase,
+		simulatedTrading: testnet,
 		isCrossMargin:    true,
 		httpClient:       httpClient,
 		cacheDuration:    15 * time.Second,

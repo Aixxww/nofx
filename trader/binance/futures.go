@@ -64,7 +64,18 @@ type FuturesTrader struct {
 
 // NewFuturesTrader creates futures trader
 func NewFuturesTrader(apiKey, secretKey string, userId string) *FuturesTrader {
-	trader := NewExecutionTrader(apiKey, secretKey, userId)
+	return newFuturesTrader(apiKey, secretKey, userId, false)
+}
+
+// NewFuturesTraderWithTestnet is NewFuturesTrader honoring the exchange's
+// testnet flag: the REST endpoint is switched to the futures testnet before
+// the server-time sync, so calibration and trading stay on one network.
+func NewFuturesTraderWithTestnet(apiKey, secretKey string, userId string, testnet bool) *FuturesTrader {
+	return newFuturesTrader(apiKey, secretKey, userId, testnet)
+}
+
+func newFuturesTrader(apiKey, secretKey string, userId string, testnet bool) *FuturesTrader {
+	trader := NewExecutionTraderWithTestnet(apiKey, secretKey, userId, testnet)
 	syncBinanceServerTime(trader.client)
 
 	// Set dual-side position mode (Hedge Mode)
