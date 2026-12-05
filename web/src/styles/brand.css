@@ -221,7 +221,7 @@ html {
   position: absolute;
   top: 49px;
   right: 0;
-  width: 245px;
+  width: min(245px, calc(100vw - 24px));
   background: white;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -287,7 +287,7 @@ html {
   color: var(--ink);
 }
 .nofx-lang-menu {
-  width: 200px;
+  width: min(200px, calc(100vw - 24px));
 }
 .nofx-lang-menu > button svg {
   margin-left: auto;
@@ -1779,5 +1779,38 @@ html {
   }
   .nofx-navigation-actions {
     gap: 8px;
+  }
+  /* Account/language menus become inset sheets instead of a 245px card
+     crowding the right edge of a phone viewport. */
+  .nofx-user-menu {
+    position: fixed;
+    top: 76px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+  .nofx-lang-button span {
+    display: none;
+  }
+}
+
+/* Config workspace: the shell theme pins .config-layout to a 210px sidebar
+   at every width, which overrides ConfigPage.css's own ≤700px collapse
+   (higher specificity) and squeezes the main column into a ~120px strip on
+   phones. Re-assert the collapse at shell specificity. */
+@media (max-width: 700px) {
+  .nofx-shell .config-page {
+    padding: 22px 14px 40px;
+  }
+  .nofx-shell .config-page-heading {
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+  }
+  .nofx-shell .config-page-heading h1 {
+    font-size: 24px;
+  }
+  .nofx-shell .config-layout {
+    grid-template-columns: 1fr;
+    gap: 20px;
   }
 }

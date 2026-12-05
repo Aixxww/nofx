@@ -2772,6 +2772,61 @@
   color: #717870;
   font-size: 12px;
 }
+/* Phones: toolbar fields take a full row each (their selects are sized by
+   the longest option and otherwise push past the card edge), and the two
+   connection cards stack instead of squeezing side by side. */
+@media (max-width: 700px) {
+  .planning-heading {
+    flex-wrap: wrap;
+  }
+  .frontier-toolbar-field {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .frontier-toolbar-field select {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    max-width: none;
+  }
+  .frontier-toolbar-field form {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .frontier-toolbar-field form input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+  }
+  .frontier-connections {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .frontier-connections > button {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .frontier-connections .frontier-funds-metric {
+    flex: 1 1 100%;
+    white-space: normal;
+    border-left: 0;
+    padding-left: 0;
+  }
+  /* Advanced-tools limit grid: three tracks never fit a phone — the
+     label+input pairs overflow their minmax(0,1fr) cells and get clipped
+     by the chart pane. Stack to one column with full-width inputs. */
+  .planning-limit-grid {
+    grid-template-columns: 1fr;
+  }
+  .planning-limit-grid label {
+    min-width: 0;
+  }
+  .planning-limit-grid input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+}
 .frontier-account-check {
   padding: 16px;
   border: 1px solid #deded6;
