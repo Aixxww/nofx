@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,65 +124,161 @@ func TestDefaultAggTradeURLUsesMarketRoute(t *testing.T) {
 	}
 }
 
-// A SetSymbols change deliberately closes the live connection; runOnce
-// must report that as errStreamResubscribed (quiet control flow), not as
-// a read failure — otherwise every pool reshuffle logs a scary
-// "use of closed network connection" stream warning.
-func TestCollectorResubscribeCloseIsSentinel(t *testing.T) {
+func TestStreamDelta(t *testing.T) {
+	added, removed := streamDelta(
+		[]string{"BTCUSDT", "ETHUSDT", "SOLUSDT"},
+		[]string{"BNBUSDT", "BTCUSDT", "SOLUSDT"},
+	)
+	if len(added) != 1 || added[0] != "bnbusdt@aggTrade" {
+		t.Fatalf("added = %v", added)
+	}
+	if len(removed) != 1 || removed[0] != "ethusdt@aggTrade" {
+		t.Fatalf("removed = %v", removed)
+	}
+	added, removed = streamDelta([]string{"BTCUSDT"}, []string{"BTCUSDT"})
+	if len(added) != 0 || len(removed) != 0 {
+		t.Fatalf("no-change delta = %v / %v", added, removed)
+	}
+}
+
+// wsTestServer is a recording WebSocket endpoint: it counts connections
+// and captures text frames (the collector's control messages).
+type wsTestServer struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	msgs []string
+	connCount atomic.Int32
+}
+
+func newWSTestServer(t *testing.T) *wsTestServer {
+	t.Helper()
+	w := &wsTestServer{}
 	upgrader := websocket.Upgrader{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+	w.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(rw, r, nil)
 		if err != nil {
 			return
 		}
+		w.connCount.Add(1)
 		defer conn.Close()
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
 				return
 			}
+			w.mu.Lock()
+			w.msgs = append(w.msgs, string(raw))
+			w.mu.Unlock()
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(w.srv.Close)
+	return w
+}
 
-	c := NewAggTradeCollector()
-	c.baseURL = "ws://" + strings.TrimPrefix(srv.URL, "http://")
-	c.SetSymbols([]string{"BTCUSDT"})
+func (w *wsTestServer) url() string { return "ws://" + strings.TrimPrefix(w.srv.URL, "http://") }
 
-	type result struct {
-		connectedAt time.Time
-		err         error
-	}
-	done := make(chan result, 1)
+func (w *wsTestServer) messages() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string{}, w.msgs...)
+}
+
+func runCollectorOnce(t *testing.T, c *AggTradeCollector, ctx context.Context, symbols []string) chan error {
+	t.Helper()
+	done := make(chan error, 1)
 	go func() {
-		connectedAt, err := c.runOnce(context.Background(), []string{"BTCUSDT"})
-		done <- result{connectedAt, err}
+		_, err := c.runOnce(ctx, symbols)
+		done <- err
 	}()
-
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		c.mu.Lock()
 		connected := c.conn != nil
 		c.mu.Unlock()
 		if connected {
-			break
+			return done
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("collector never connected to the test server")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
 
-	c.SetSymbols([]string{"ETHUSDT"}) // pool changed -> deliberate close
+func waitForMessage(t *testing.T, w *wsTestServer, substr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, m := range w.messages() {
+			if strings.Contains(m, substr) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("server never received a message containing %q; got %v", substr, w.messages())
+}
+
+// A pool reshuffle must be applied to the LIVE connection via SUBSCRIBE
+// / UNSUBSCRIBE control messages — no reconnect, no coverage gap (the
+// P13 follow-up: close-and-redial on every board change made nearly
+// every bucket "partial").
+func TestCollectorDynamicSubscribeKeepsConnection(t *testing.T) {
+	w := newWSTestServer(t)
+	c := NewAggTradeCollector()
+	c.baseURL = w.url()
+	c.SetSymbols([]string{"BTCUSDT"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := runCollectorOnce(t, c, ctx, []string{"BTCUSDT"})
+
+	c.SetSymbols([]string{"BTCUSDT", "ETHUSDT"})
+	waitForMessage(t, w, `"SUBSCRIBE"`)
+	waitForMessage(t, w, "ethusdt@aggTrade")
+
+	c.SetSymbols([]string{"ETHUSDT"})
+	waitForMessage(t, w, `"UNSUBSCRIBE"`)
+	waitForMessage(t, w, "btcusdt@aggTrade")
+
+	if got := w.connCount.Load(); got != 1 {
+		t.Fatalf("connections = %d, want 1 (dynamic resubscribe must not redial)", got)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("runOnce returned during dynamic resubscribe: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runOnce did not return after ctx cancel")
+	}
+}
+
+// The redial fallback: when closeForRedial closes the live connection,
+// runOnce must report errStreamResubscribed (quiet control flow), not a
+// read failure — otherwise the fallback logs a scary "use of closed
+// network connection" stream warning.
+func TestCollectorRedialCloseIsSentinel(t *testing.T) {
+	w := newWSTestServer(t)
+	c := NewAggTradeCollector()
+	c.baseURL = w.url()
+	c.SetSymbols([]string{"BTCUSDT"})
+	done := runCollectorOnce(t, c, context.Background(), []string{"BTCUSDT"})
+
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	c.closeForRedial(conn)
 
 	select {
-	case res := <-done:
-		if res.connectedAt.IsZero() {
-			t.Fatal("runOnce reported no connection")
-		}
-		if !errors.Is(res.err, errStreamResubscribed) {
-			t.Fatalf("runOnce err = %v, want errStreamResubscribed", res.err)
+	case err := <-done:
+		if !errors.Is(err, errStreamResubscribed) {
+			t.Fatalf("runOnce err = %v, want errStreamResubscribed", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("runOnce did not return after the deliberate close")
+		t.Fatal("runOnce did not return after closeForRedial")
 	}
 }

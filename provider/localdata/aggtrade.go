@@ -245,10 +245,17 @@ type AggTradeCollector struct {
 	mu      sync.Mutex
 	symbols []string
 	conn    *websocket.Conn
-	// gen increments every time SetSymbols deliberately closes the live
-	// connection for a resubscribe, so runOnce can tell an intentional
-	// close apart from a genuine stream failure.
+	// gen increments every time the live connection is deliberately
+	// closed for a redial (the SetSymbols fallback when a dynamic
+	// subscribe write fails), so runOnce can tell an intentional close
+	// apart from a genuine stream failure.
 	gen int
+	// writeMu serializes our control-message writes (SUBSCRIBE /
+	// UNSUBSCRIBE). The read loop never writes application frames;
+	// gorilla's pong replies go through WriteControl, which is safe to
+	// call concurrently with writes.
+	writeMu  sync.Mutex
+	streamID int
 }
 
 // errStreamResubscribed marks a connection ended by SetSymbols closing
@@ -275,23 +282,99 @@ func (c *AggTradeCollector) Aggregator() *BucketAggregator { return c.agg }
 func (c *AggTradeCollector) Coverage() *CoverageTracker { return c.coverage }
 
 // SetSymbols updates the subscribed symbol set. When the set changes
-// while connected, the current connection is closed so Run reconnects
-// with the new stream list.
+// while connected, the delta is applied to the live connection with
+// SUBSCRIBE / UNSUBSCRIBE control messages — the connection (and thus
+// the coverage record) survives a pool reshuffle, so buckets spanning
+// the change can still be complete. Only if a control write fails does
+// it fall back to closing the connection for a full redial.
 func (c *AggTradeCollector) SetSymbols(symbols []string) {
 	sorted := make([]string, len(symbols))
 	copy(sorted, symbols)
 	sort.Strings(sorted)
 	c.mu.Lock()
-	changed := strings.Join(sorted, ",") != strings.Join(c.symbols, ",")
+	old := c.symbols
 	c.symbols = sorted
 	conn := c.conn
-	if changed && conn != nil {
+	c.mu.Unlock()
+	if conn == nil || strings.Join(sorted, ",") == strings.Join(old, ",") {
+		return
+	}
+	added, removed := streamDelta(old, sorted)
+	if err := c.sendControl(conn, added, removed); err != nil {
+		log.Printf("⚠️ local flow stats: aggTrade resubscribe: %v (falling back to redial)", err)
+		c.closeForRedial(conn)
+	}
+}
+
+// streamDelta returns the stream names to subscribe and to unsubscribe
+// when moving from oldSymbols to newSymbols (both sorted, uppercase
+// symbols; stream names are lowercase "<symbol>@aggTrade").
+func streamDelta(oldSymbols, newSymbols []string) (added, removed []string) {
+	inNew := make(map[string]bool, len(newSymbols))
+	for _, s := range newSymbols {
+		inNew[s] = true
+	}
+	inOld := make(map[string]bool, len(oldSymbols))
+	for _, s := range oldSymbols {
+		inOld[s] = true
+	}
+	for _, s := range newSymbols {
+		if !inOld[s] {
+			added = append(added, strings.ToLower(s)+"@aggTrade")
+		}
+	}
+	for _, s := range oldSymbols {
+		if !inNew[s] {
+			removed = append(removed, strings.ToLower(s)+"@aggTrade")
+		}
+	}
+	return added, removed
+}
+
+// wsControlMessage is a Binance combined-stream control request.
+type wsControlMessage struct {
+	Method string   `json:"method"`
+	Params []string `json:"params"`
+	ID     int      `json:"id"`
+}
+
+// sendControl writes the SUBSCRIBE / UNSUBSCRIBE requests for a symbol
+// delta on the live connection. Responses ({"result":null,"id":...})
+// are consumed and ignored by the read loop's parser.
+func (c *AggTradeCollector) sendControl(conn *websocket.Conn, added, removed []string) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	for _, req := range []struct {
+		method string
+		params []string
+	}{
+		{"SUBSCRIBE", added},
+		{"UNSUBSCRIBE", removed},
+	} {
+		if len(req.params) == 0 {
+			continue
+		}
+		c.mu.Lock()
+		c.streamID++
+		id := c.streamID
+		c.mu.Unlock()
+		if err := conn.WriteJSON(wsControlMessage{Method: req.method, Params: req.params, ID: id}); err != nil {
+			return fmt.Errorf("%s %v: %w", req.method, req.params, err)
+		}
+	}
+	return nil
+}
+
+// closeForRedial deliberately closes conn (if it is still the live one)
+// and bumps the generation so runOnce reports errStreamResubscribed
+// instead of a read failure.
+func (c *AggTradeCollector) closeForRedial(conn *websocket.Conn) {
+	c.mu.Lock()
+	if c.conn == conn {
 		c.gen++
 	}
 	c.mu.Unlock()
-	if changed && conn != nil {
-		_ = conn.Close()
-	}
+	_ = conn.Close()
 }
 
 func (c *AggTradeCollector) currentSymbols() []string {
