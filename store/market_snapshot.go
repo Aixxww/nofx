@@ -67,15 +67,17 @@ func NewMarketDataStore(db *gorm.DB) *MarketDataStore {
 
 // initTables initializes market snapshot tables
 func (s *MarketDataStore) initTables() error {
-	// For PostgreSQL with existing tables, skip AutoMigrate
+	// For PostgreSQL with existing tables, skip AutoMigrate for the P6
+	// tables — but the P11 flow table is additive and AutoMigrate is
+	// idempotent, so it always runs.
 	if s.db.Dialector.Name() == "postgres" {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'market_snapshots'`).Scan(&tableExists)
 		if tableExists > 0 {
-			return nil
+			return s.db.AutoMigrate(&FlowStatsSnapshot{})
 		}
 	}
-	return s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{})
+	return s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{}, &FlowStatsSnapshot{})
 }
 
 // SaveSnapshots persists one snapshot batch (all rows share CapturedAt).
@@ -165,6 +167,9 @@ func (s *MarketDataStore) PruneMarketData(before time.Time) error {
 	}
 	if err := s.db.Where("computed_at < ?", before).Delete(&AI500PoolEntry{}).Error; err != nil {
 		return fmt.Errorf("failed to prune AI500 pool history: %w", err)
+	}
+	if err := s.db.Where("ts < ?", before.Unix()).Delete(&FlowStatsSnapshot{}).Error; err != nil {
+		return fmt.Errorf("failed to prune flow stats: %w", err)
 	}
 	return nil
 }
