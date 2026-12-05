@@ -6,9 +6,6 @@ func TestDefaultStrategyDoesNotEnableNofxOSData(t *testing.T) {
 	cfg := GetDefaultStrategyConfig("zh")
 	assertHyperMainDefault(t, cfg)
 	ind := cfg.Indicators
-	if ind.NofxOSAPIKey != "" {
-		t.Fatalf("default should not include a NofxOS API key")
-	}
 	if ind.EnableQuantData || ind.EnableQuantOI || ind.EnableQuantNetflow || ind.EnableOIRanking || ind.EnableNetFlowRanking || ind.EnablePriceRanking {
 		t.Fatalf("default strategy must not enable NofxOS datasets: %+v", ind)
 	}

@@ -97,9 +97,6 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.CoinSource.OILowLimit > MaxCandidateCoins {
 		c.CoinSource.OILowLimit = MaxCandidateCoins
 	}
-	if c.CoinSource.VergexLimit > MaxCandidateCoins {
-		c.CoinSource.VergexLimit = MaxCandidateCoins
-	}
 
 	// Clamp static coins
 	if len(c.CoinSource.StaticCoins) > MaxCandidateCoins {
@@ -345,9 +342,8 @@ func inferCoinSourceType(source CoinSourceConfig) string {
 		return "hyper_all"
 	case source.UseHyperMain:
 		return "hyper_main"
-	case source.VergexLimit > 0 || source.VergexMarketType != "" || source.VergexChain != "" || source.VergexLiqBand != "":
-		// Legacy Vergex-shaped configs degrade to the static source.
-		return "static"
+	// Legacy Vergex-shaped configs carry no recognized flag and degrade to
+	// the static source via the default branch below.
 	case source.HyperRankCategory != "" || source.HyperRankDirection != "" || source.HyperRankLimit > 0:
 		return "hyper_rank"
 	default:
@@ -847,15 +843,10 @@ type CoinSourceConfig struct {
 	HyperRankDirection string `json:"hyper_rank_direction,omitempty"`
 	// Hyperliquid dynamic ranking maximum count. Defaults to 5 and is hard capped at 10 for AI context safety.
 	HyperRankLimit int `json:"hyper_rank_limit,omitempty"`
-	// Vergex direction-board maximum count. Defaults to 5 and is hard capped at 10.
-	VergexLimit int `json:"vergex_limit,omitempty"`
-	// Vergex market type for detail endpoints, e.g. hip3_perp for Hyperliquid TradeFi perps.
-	VergexMarketType string `json:"vergex_market_type,omitempty"`
-	// Vergex chain query parameter. Defaults to hyperliquid.
-	VergexChain string `json:"vergex_chain,omitempty"`
-	// Vergex liquidation band query parameter.
-	VergexLiqBand string `json:"vergex_liq_band,omitempty"`
-	// Note: API URLs are now built automatically using NofxOSAPIKey from IndicatorConfig
+	// Removed in P24a: vergex_limit / vergex_market_type / vergex_chain /
+	// vergex_liq_band. The Vergex panels and API were removed in P2/P16 and
+	// nothing read these fields; stored JSON carrying them is ignored on
+	// load (unknown keys) and dropped on the next save.
 }
 
 // IndicatorConfig indicator configuration
@@ -889,9 +880,9 @@ type IndicatorConfig struct {
 	// external data sources
 	ExternalDataSources []ExternalDataSource `json:"external_data_sources,omitempty"`
 
-	// ========== NofxOS Unified API Configuration ==========
-	// Unified API Key for all NofxOS data sources
-	NofxOSAPIKey string `json:"nofxos_api_key,omitempty"`
+	// Removed in P24a: nofxos_api_key. The NofxOS data service was removed
+	// with the upstream cleanup and nothing read this key; stored JSON
+	// carrying it is ignored on load and dropped on the next save.
 
 	// quantitative data sources (capital flow, position changes, price changes)
 	EnableQuantData    bool `json:"enable_quant_data"`    // whether to enable quantitative data
@@ -1028,8 +1019,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 			ATRPeriods:        []int{14},
 			BOLLPeriods:       []int{20},
 			// Hyperliquid strategies must use native Hyperliquid market data by default.
-			// NofxOS datasets do not cover all Hyperliquid XYZ assets, so keep them off.
-			NofxOSAPIKey:           "",
+			// The quant datasets do not cover all Hyperliquid XYZ assets, so keep them off.
 			EnableQuantData:        false,
 			EnableQuantOI:          false,
 			EnableQuantNetflow:     false,

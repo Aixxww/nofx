@@ -79,9 +79,6 @@ func TestCreateDefaultStrategiesMigratesExistingTwoPositionAutopilot(t *testing.
 	// Recreate the pre-P2 shape: a Vergex signal-board source.
 	legacyConfig.CoinSource.SourceType = "vergex_signal"
 	legacyConfig.CoinSource.UseHyperMain = false
-	legacyConfig.CoinSource.VergexLimit = 10
-	legacyConfig.CoinSource.VergexMarketType = "all"
-	legacyConfig.CoinSource.VergexChain = "hyperliquid"
 	legacyConfig.RiskControl.MaxPositions = 2
 	legacyConfig.RiskControl.BTCETHMaxPositionValueRatio = 5
 	legacyConfig.RiskControl.AltcoinMaxPositionValueRatio = 5

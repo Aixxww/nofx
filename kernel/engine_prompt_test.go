@@ -11,9 +11,6 @@ func TestBuildSystemPromptFallsBackToEnglishWhenConfiguredLanguageIsChinese(t *t
 	cfg := store.GetDefaultStrategyConfig("zh")
 	cfg.CoinSource.SourceType = "static"
 	cfg.CoinSource.StaticCoins = []string{"BTCUSDT", "ETHUSDT"}
-	cfg.CoinSource.VergexLimit = 0
-	cfg.CoinSource.VergexMarketType = ""
-	cfg.CoinSource.VergexChain = ""
 	cfg.PromptSections.RoleDefinition = "# You are a Chinese system prompt"
 	cfg.PromptSections.TradingFrequency = "# High-frequency trading\nTrade every minute."
 	cfg.PromptSections.EntryStandards = "# Entry\nOpen positions freely."

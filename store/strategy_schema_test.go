@@ -130,11 +130,8 @@ func TestStrategyConfigNormalizeProductSchemaForLegacyVergexSignal(t *testing.T)
 	for _, sourceType := range []string{"Claw402 Vergex signal board", "vergex_signal"} {
 		cfg := GetDefaultStrategyConfig("zh")
 		cfg.CoinSource = CoinSourceConfig{
-			SourceType:    sourceType,
-			StaticCoins:   []string{"xyz:nvda", "XYZ:AAPL"},
-			VergexLimit:   10,
-			VergexChain:   "hyperliquid",
-			VergexLiqBand: "",
+			SourceType:  sourceType,
+			StaticCoins: []string{"xyz:nvda", "XYZ:AAPL"},
 		}
 
 		cfg.NormalizeProductSchema()
