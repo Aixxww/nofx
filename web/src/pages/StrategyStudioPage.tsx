@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Bot,
   Check,
+  LayoutGrid,
   Loader2,
   Plus,
   RefreshCw,
@@ -11,16 +12,22 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
 import { StrategyValidationPanel } from '../components/strategy/StrategyValidationPanel'
+import {
+  GridConfigEditor,
+  defaultGridConfig,
+} from '../components/strategy/GridConfigEditor'
 import { api } from '../lib/api'
 import { confirmToast, notify } from '../lib/notify'
 import type {
   AIStrategyConfig,
   CoinSourceConfig,
+  GridStrategyConfig,
   IndicatorConfig,
   RiskControlConfig,
   Strategy,
@@ -257,6 +264,35 @@ function simplifyConfig(
   }
 }
 
+type StrategyType = 'ai_trading' | 'grid_trading'
+
+function strategyTypeOf(config: StrategyConfig | null | undefined): StrategyType {
+  return config?.strategy_type === 'grid_trading'
+    ? 'grid_trading'
+    : 'ai_trading'
+}
+
+// Type-aware config normalization for loading/selecting/saving. AI
+// strategies go through simplifyConfig as before; grid strategies keep
+// their grid_config (merged over the backend defaults) and carry no
+// ai_config — the backend drops ai_config for grid strategies anyway.
+function normalizeConfig(
+  config: StrategyConfig | null | undefined
+): StrategyConfig {
+  if (config?.strategy_type === 'grid_trading') {
+    return {
+      strategy_type: 'grid_trading',
+      language: config.language || 'zh',
+      grid_config: {
+        ...defaultGridConfig,
+        ...(config.grid_config || {}),
+      },
+      publish_config: config.publish_config,
+    }
+  }
+  return simplifyConfig(config)
+}
+
 function normalizeSymbol(symbol: string) {
   return symbol
     .trim()
@@ -304,7 +340,14 @@ export function StrategyStudioPage() {
   const [scope, setScopeState] = useState<Scope>('all')
   const [symbolQuery, setSymbolQuery] = useState('')
   const [listRefreshing, setListRefreshing] = useState(false)
+  const [showCreate, setShowCreate] = useState(false)
+  const [createType, setCreateType] = useState<StrategyType>('ai_trading')
+  const [createName, setCreateName] = useState('')
+  const [creating, setCreating] = useState(false)
 
+  const editingType = strategyTypeOf(editingConfig)
+  const isGrid = editingType === 'grid_trading'
+  const gridConfig = editingConfig?.grid_config || null
   const aiConfig = editingConfig?.ai_config || null
   const coinSource = aiConfig?.coin_source
   const indicators = aiConfig?.indicators
@@ -352,7 +395,7 @@ export function StrategyStudioPage() {
           result[0] ||
           null
         setSelectedStrategy(next)
-        setEditingConfig(next ? simplifyConfig(next.config) : null)
+        setEditingConfig(next ? normalizeConfig(next.config) : null)
         setHasChanges(false)
       } catch (err) {
         notify.error(
@@ -400,8 +443,42 @@ export function StrategyStudioPage() {
   // strategy switcher.
   const handleSelectStrategy = (strategy: Strategy) => {
     setSelectedStrategy(strategy)
-    setEditingConfig(simplifyConfig(strategy.config))
+    setEditingConfig(normalizeConfig(strategy.config))
     setHasChanges(false)
+  }
+
+  const patchGrid = (next: GridStrategyConfig) => {
+    setEditingConfig((prev) => ({
+      ...(prev || {}),
+      strategy_type: 'grid_trading',
+      language: language as 'zh' | 'en',
+      grid_config: next,
+    }))
+    setHasChanges(true)
+  }
+
+  // In-editor type switch: flips which editor is shown and what gets
+  // saved. The other type's working config stays in local state so
+  // switching back before saving loses nothing; on save only the active
+  // type's payload is sent (see saveStrategy).
+  const switchEditingType = (nextType: StrategyType) => {
+    if (nextType === editingType) return
+    setEditingConfig((prev) => {
+      if (nextType === 'grid_trading') {
+        return {
+          ...(prev || {}),
+          strategy_type: 'grid_trading',
+          language: language as 'zh' | 'en',
+          grid_config: prev?.grid_config || { ...defaultGridConfig },
+        }
+      }
+      const ai = simplifyConfig(prev)
+      return {
+        ...ai,
+        grid_config: prev?.grid_config || null,
+      }
+    })
+    setHasChanges(true)
   }
 
   const patchAI = (patch: Partial<AIStrategyConfig>) => {
@@ -446,7 +523,58 @@ export function StrategyStudioPage() {
     })
   }
 
-  const createStrategy = async () => {
+  const openCreate = (type: StrategyType = 'ai_trading') => {
+    setCreateType(type)
+    setCreateName('')
+    setShowCreate(true)
+  }
+
+  const submitCreate = async () => {
+    if (!token || creating) return
+    setCreating(true)
+    try {
+      if (createType === 'grid_trading') {
+        await createGridStrategy(
+          createName.trim() ||
+            text(language, '网格策略', 'Grid Strategy')
+        )
+      } else {
+        await createAIStrategy(
+          createName.trim() ||
+            text(language, 'NOFX 自动策略', 'NOFX Auto Strategy')
+        )
+      }
+      setShowCreate(false)
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const createGridStrategy = async (name: string) => {
+    try {
+      const created = await api.createStrategy({
+        name,
+        description: text(
+          language,
+          '网格交易：在设定价格区间内分层挂单，低买高卖。',
+          'Grid trading: layered orders inside a price range, buying low and selling high.'
+        ),
+        config: {
+          strategy_type: 'grid_trading',
+          language: language as 'zh' | 'en',
+          grid_config: { ...defaultGridConfig },
+        },
+      })
+      await loadStrategies(created.id)
+      setHasChanges(false)
+    } catch (err) {
+      notify.error(
+        err instanceof Error ? err.message : text(language, '创建策略失败', 'Failed to create strategy')
+      )
+    }
+  }
+
+  const createAIStrategy = async (name: string) => {
     if (!token) return
     try {
       const response = await fetch(
@@ -490,7 +618,7 @@ export function StrategyStudioPage() {
         prompt_sections: undefined,
       }
       const created = await api.createStrategy({
-        name: text(language, 'NOFX 自动策略', 'NOFX Auto Strategy'),
+        name,
         description: text(
           language,
           '唯一的内置策略：用原始 K 线交易已配置的标的池。',
@@ -516,7 +644,7 @@ export function StrategyStudioPage() {
       return
     setSaving(true)
     try {
-      const config = simplifyConfig(overrideConfig || editingConfig)
+      const config = normalizeConfig(overrideConfig || editingConfig)
       config.language = language as 'zh' | 'en'
       const response = await fetch(
         `${API_BASE}/api/strategies/${selectedStrategy.id}`,
@@ -791,19 +919,31 @@ export function StrategyStudioPage() {
               )}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={startAutopilotAgent}
-            disabled={saving || !selectedStrategy}
-            className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
-          >
-            {saving ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Bot className="h-4 w-4" />
-            )}
-            {text(language, '启动 Autopilot', 'Launch Autopilot')}
-          </button>
+          {selectedStrategy &&
+          strategyTypeOf(selectedStrategy.config) === 'grid_trading' ? (
+            <span className="inline-flex items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-4 py-2 text-sm text-nofx-text-muted">
+              <LayoutGrid className="h-4 w-4" />
+              {text(
+                language,
+                '网格策略在「交易员」页面绑定并启动',
+                'Grid strategies are bound and started from the Traders page'
+              )}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={startAutopilotAgent}
+              disabled={saving || !selectedStrategy}
+              className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Bot className="h-4 w-4" />
+              )}
+              {text(language, '启动 Autopilot', 'Launch Autopilot')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -828,6 +968,11 @@ export function StrategyStudioPage() {
             {strategies.map((strategy) => (
               <option key={strategy.id} value={strategy.id}>
                 {strategy.name}
+                {` · ${
+                  strategyTypeOf(strategy.config) === 'grid_trading'
+                    ? text(language, '网格', 'Grid')
+                    : text(language, 'AI 交易', 'AI Trading')
+                }`}
                 {strategy.is_active
                   ? ` (${text(language, '启用中', 'Active')})`
                   : ''}
@@ -846,6 +991,15 @@ export function StrategyStudioPage() {
               className={`h-4 w-4 ${listRefreshing ? 'animate-spin' : ''}`}
             />
           </button>
+          <button
+            type="button"
+            onClick={() => openCreate()}
+            aria-label={text(language, '新建策略', 'New strategy')}
+            title={text(language, '新建策略', 'New strategy')}
+            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-2.5 text-nofx-text-muted hover:text-nofx-text"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
@@ -855,22 +1009,33 @@ export function StrategyStudioPage() {
             <span className="text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
               {text(language, '我的策略', 'My strategies')}
             </span>
-            <button
-              type="button"
-              onClick={() => void refreshStrategies()}
-              disabled={listRefreshing}
-              aria-label={text(
-                language,
-                '刷新策略列表',
-                'Refresh strategy list'
-              )}
-              title={text(language, '刷新策略列表', 'Refresh strategy list')}
-              className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${listRefreshing ? 'animate-spin' : ''}`}
-              />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => void refreshStrategies()}
+                disabled={listRefreshing}
+                aria-label={text(
+                  language,
+                  '刷新策略列表',
+                  'Refresh strategy list'
+                )}
+                title={text(language, '刷新策略列表', 'Refresh strategy list')}
+                className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${listRefreshing ? 'animate-spin' : ''}`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreate()}
+                aria-label={text(language, '新建策略', 'New strategy')}
+                title={text(language, '新建策略', 'New strategy')}
+                className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
           <div className="space-y-2">
             {strategies.map((strategy) => (
@@ -894,6 +1059,19 @@ export function StrategyStudioPage() {
                     </span>
                   ) : null}
                 </div>
+                <div className="mt-1.5">
+                  {strategyTypeOf(strategy.config) === 'grid_trading' ? (
+                    <span className="inline-flex items-center gap-1 rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-xs text-nofx-gold">
+                      <LayoutGrid className="h-3 w-3" />
+                      {text(language, '网格交易', 'Grid Trading')}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-sm bg-[rgba(25,36,52,0.08)] px-1.5 py-0.5 text-xs text-nofx-text-muted">
+                      <Bot className="h-3 w-3" />
+                      {text(language, 'AI 交易', 'AI Trading')}
+                    </span>
+                  )}
+                </div>
                 {strategy.description ? (
                   <div className="mt-1 line-clamp-2 text-xs text-nofx-text-muted">
                     {strategy.description}
@@ -905,7 +1083,7 @@ export function StrategyStudioPage() {
         </aside>
 
         <main className="overflow-y-auto p-5">
-          {selectedStrategy && aiConfig && coinSource && indicators && risk ? (
+          {selectedStrategy && editingConfig ? (
             <div className="mx-auto max-w-7xl space-y-4">
               <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -942,6 +1120,35 @@ export function StrategyStudioPage() {
                         {text(language, '有未保存的更改', 'Unsaved changes')}
                       </div>
                     ) : null}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-nofx-text-muted">
+                        {text(language, '策略类型', 'Strategy type')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => switchEditingType('ai_trading')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition ${
+                          !isGrid
+                            ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
+                            : 'border-[rgba(25,36,52,0.14)] text-nofx-text-muted hover:text-nofx-text'
+                        }`}
+                      >
+                        <Bot className="h-3.5 w-3.5" />
+                        {text(language, 'AI 交易', 'AI Trading')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => switchEditingType('grid_trading')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs transition ${
+                          isGrid
+                            ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
+                            : 'border-[rgba(25,36,52,0.14)] text-nofx-text-muted hover:text-nofx-text'
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        {text(language, '网格交易', 'Grid Trading')}
+                      </button>
+                    </div>
                   </div>
                   <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                     <button
@@ -994,6 +1201,16 @@ export function StrategyStudioPage() {
                 </div>
               </section>
 
+              {isGrid && gridConfig ? (
+                <GridConfigEditor
+                  config={gridConfig}
+                  onChange={patchGrid}
+                  language={language}
+                />
+              ) : null}
+
+              {!isGrid && aiConfig && coinSource && indicators && risk ? (
+                <>
               <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                 <div className="mb-2 text-sm font-semibold text-nofx-text">
                   {text(
@@ -1461,21 +1678,125 @@ export function StrategyStudioPage() {
                 </div>
 
               </details>
+                </>
+              ) : null}
             </div>
           ) : (
             <div className="flex h-full items-center justify-center">
               <button
                 type="button"
-                onClick={createStrategy}
+                onClick={() => openCreate()}
                 className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
               >
                 <Plus className="h-4 w-4" />
-                {text(language, '初始化 Autopilot', 'Initialize Autopilot')}
+                {text(language, '新建策略', 'New strategy')}
               </button>
             </div>
           )}
         </main>
       </div>
+
+      {showCreate ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-5 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-nofx-text">
+                {text(language, '新建策略', 'New strategy')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                aria-label={text(language, '关闭', 'Close')}
+                className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <label className="mb-1 block text-xs text-nofx-text-muted">
+              {text(language, '策略名称', 'Strategy name')}
+            </label>
+            <input
+              value={createName}
+              onChange={(event) => setCreateName(event.target.value)}
+              placeholder={
+                createType === 'grid_trading'
+                  ? text(language, '网格策略', 'Grid Strategy')
+                  : text(language, 'NOFX 自动策略', 'NOFX Auto Strategy')
+              }
+              className="mb-4 w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+            />
+            <label className="mb-1 block text-xs text-nofx-text-muted">
+              {text(language, '策略类型', 'Strategy type')}
+            </label>
+            <div className="mb-5 grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setCreateType('ai_trading')}
+                className={`rounded-lg border p-3 text-left transition ${
+                  createType === 'ai_trading'
+                    ? 'border-nofx-gold bg-nofx-gold/10'
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper hover:border-[rgba(25,36,52,0.24)]'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                  <Bot className="h-4 w-4 text-nofx-gold" />
+                  {text(language, 'AI 交易', 'AI Trading')}
+                </div>
+                <div className="mt-1 text-xs text-nofx-text-muted">
+                  {text(
+                    language,
+                    'AI 按标的池与提示词自主决策开平仓。',
+                    'The AI decides entries and exits from the universe and prompt.'
+                  )}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateType('grid_trading')}
+                className={`rounded-lg border p-3 text-left transition ${
+                  createType === 'grid_trading'
+                    ? 'border-nofx-gold bg-nofx-gold/10'
+                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper hover:border-[rgba(25,36,52,0.24)]'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                  <LayoutGrid className="h-4 w-4 text-nofx-gold" />
+                  {text(language, '网格交易', 'Grid Trading')}
+                </div>
+                <div className="mt-1 text-xs text-nofx-text-muted">
+                  {text(
+                    language,
+                    '在价格区间内分层挂单，低买高卖，适合震荡行情。',
+                    'Layered orders inside a price range — buy low, sell high, built for ranging markets.'
+                  )}
+                </div>
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="rounded-lg border border-[rgba(25,36,52,0.14)] px-4 py-2 text-sm text-nofx-text-muted hover:text-nofx-text"
+              >
+                {text(language, '取消', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void submitCreate()}
+                disabled={creating}
+                className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:opacity-50"
+              >
+                {creating ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Plus className="h-4 w-4" />
+                )}
+                {text(language, '创建', 'Create')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </DeepVoidBackground>
   )
 }
