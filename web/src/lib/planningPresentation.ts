@@ -1,4 +1,6 @@
-export function validationSummary(reason: string): string {
+import { t, type Language } from '../i18n/translations'
+
+export function validationSummary(reason: string, language: Language = 'en'): string {
   const ratio = reason.match(
     /net reward\/risk ([\d.]+) is below minimum ([\d.]+)/i
   )
@@ -6,9 +8,14 @@ export function validationSummary(reason: string): string {
     const value = Number(ratio[1]),
       minimum = Number(ratio[2])
     if (Number.isFinite(value) && Number.isFinite(minimum)) {
+      // P14: localized via p14.plan keys; English values are byte-identical
+      // to the previous hardcoded strings.
       return value.toFixed(2) === minimum.toFixed(2)
-        ? `Net R:R is just below ${minimum.toFixed(2)} : 1 after costs.`
-        : `Net R:R ${value.toFixed(2)} : 1 is below the required ${minimum.toFixed(2)} : 1 after costs.`
+        ? t('p14.plan.rrJustBelow', language, { min: minimum.toFixed(2) })
+        : t('p14.plan.rrBelow', language, {
+            value: value.toFixed(2),
+            min: minimum.toFixed(2),
+          })
     }
   }
   return reason

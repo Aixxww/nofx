@@ -1,6 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { planningAPI } from '../../lib/planning'
 import { formatRequestError } from '../../lib/requestErrors'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
+
+type TP = (key: string, params?: Record<string, string | number>) => string
 
 export interface PluginManifest {
   id: string
@@ -57,14 +61,19 @@ const num = (n: string | number) =>
   Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const money = (n: string | number) =>
   Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-const series = [
-  ['longCost', 'Long cost', '#2E8B57'],
-  ['shortCost', 'Short cost', '#3575a8'],
-  ['longLiq', 'Long estimated liquidation', '#D6433A'],
-  ['shortLiq', 'Short estimated liquidation', '#9b6a14'],
+const seriesKeys = [
+  ['longCost', 'dpLongCost', '#2E8B57'],
+  ['shortCost', 'dpShortCost', '#3575a8'],
+  ['longLiq', 'dpLongLiq', '#D6433A'],
+  ['shortLiq', 'dpShortLiq', '#9b6a14'],
 ] as const
 
 export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
+  const { language } = useLanguage()
+  const tp: TP = (key, params) => t('p14.plan.' + key, language, params)
+  const series = seriesKeys.map(
+    ([key, labelKey, color]) => [key, tp(labelKey), color] as const
+  )
   const hover = useRef<HTMLDivElement>(null)
   const show = (label: string) => {
     if (hover.current) hover.current.textContent = label
@@ -74,21 +83,25 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
     return (
       <>
         <p>
-          Data state：{v.state} · {v.window_start} to {v.data_at}
+          {tp('dpDataState', {
+            state: v.state,
+            start: v.window_start ?? '',
+            at: v.data_at,
+          })}
         </p>
         {v.state !== 'ready' ? (
-          <p>The window is not ready; rankings are unavailable.</p>
+          <p>{tp('dpWindowNotReady')}</p>
         ) : (
           <div className="planning-plugin-table">
             <table>
               <thead>
                 <tr>
-                  <th scope="col">Rank</th>
-                  <th scope="col">addresses</th>
-                  <th scope="col">Cash net PnL / USDC</th>
-                  <th scope="col">Realized PnL</th>
-                  <th scope="col">Fees</th>
-                  <th scope="col">Funding</th>
+                  <th scope="col">{tp('dpRank')}</th>
+                  <th scope="col">{tp('dpAddresses')}</th>
+                  <th scope="col">{tp('dpCashNet')}</th>
+                  <th scope="col">{tp('dpRealized')}</th>
+                  <th scope="col">{tp('dpFees')}</th>
+                  <th scope="col">{tp('dpFunding')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -115,7 +128,7 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
       min = bins[0]?.px,
       max = bins[bins.length - 1]?.px
     if (!bins.length)
-      return <p>No price bins returned; no estimated data is drawn.</p>
+      return <p>{tp('dpNoBins')}</p>
     const peak = Math.max(
       1,
       ...bins.flatMap((b) => series.map(([key]) => b[key]))
@@ -133,11 +146,11 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
         </div>
         <svg
           role="img"
-          aria-label="Cost basis and estimated liquidation value by price"
+          aria-label={tp('dpRiskbinsAria')}
           viewBox="0 0 1000 270"
         >
           <text x="10" y="15" fill="#637087">
-            Value / USDC
+            {tp('dpValueAxis')}
           </text>
           {[0, 0.5, 1].map((t) => (
             <g key={t}>
@@ -165,7 +178,11 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
                 strokeWidth="1.5"
               >
                 <title>
-                  {label} · Price {num(b.px)} · {money(b[key])} USDC
+                  {tp('dpBinTitle', {
+                    label,
+                    price: num(b.px),
+                    value: money(b[key]),
+                  })}
                 </title>
               </line>
             ))
@@ -193,18 +210,18 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
                 strokeDasharray="4"
               />
               <text x={x(v.mark)} y="25" fill="#9b6a14" fontSize="12">
-                Reference price {num(v.mark)}
+                {tp('dpRefPrice', { price: num(v.mark) })}
               </text>
             </g>
           )}
           <text x="930" y="266" textAnchor="end" fill="#637087" fontSize="11">
-            Price / USDC →
+            {tp('dpPriceAxis')}
           </text>
         </svg>
       </>
     )
   }
-  if (v.kind !== 'winrate-map') return <p>No chart data available.</p>
+  if (v.kind !== 'winrate-map') return <p>{tp('dpNoChart')}</p>
   if (
     !(
       v.rows > 0 &&
@@ -216,7 +233,7 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
       v.mark > 0
     )
   )
-    return <p>Incomplete heatmap coordinates; visualization is unavailable.</p>
+    return <p>{tp('dpIncompleteHeat')}</p>
   const cells = v.cells || [],
     actualPeak = Math.max(
       0,
@@ -243,25 +260,21 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
   }
   return (
     <>
-      <p>
-        Brighter cells indicate larger current positions; both sides share one
-        scale. Historical win rate is not a forecast. Reference price{' '}
-        {num(v.mark)} USDC。
-      </p>
+      <p>{tp('dpHeatIntro', { mark: num(v.mark) })}</p>
       <div className="planning-plugin-heat-pair">
         {(['long', 'short'] as const).map((side) => (
           <section key={side}>
             <b>
-              {side === 'long' ? 'Longs' : 'Shorts'} · Current positions grouped
-              by historical win rate and entry cost
+              {tp('dpHeatSide', {
+                side: side === 'long' ? tp('dpLongs') : tp('dpShorts'),
+              })}
             </b>
-            <small>↑ Historical closed-round win rate / %</small>
+            <small>{tp('dpHeatAxis')}</small>
             <svg
               role="img"
-              aria-label={
-                (side === 'long' ? 'Longs' : 'Shorts') +
-                'historical win-rate position heatmap'
-              }
+              aria-label={tp('dpHeatAria', {
+                side: side === 'long' ? tp('dpLongs') : tp('dpShorts'),
+              })}
               viewBox="0 0 620 310"
             >
               {[0, 0.5, 1].map((t) => (
@@ -279,7 +292,18 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
                 Array.from({ length: v.columns }, (_, c) => {
                   const datum = lookup.get(r + ':' + c)?.[side],
                     b = bounds(r, c),
-                    label = `${side === 'long' ? 'Longs' : 'Shorts'} · Historical win rate ${num(b.lo)}–${num(b.hi)}% · Entry cost ${b.cost} USDC · ${datum ? money(datum.notional) + ' USDC · ' + datum.count + ' addresses' : 'No data returned for this cell; do not treat it as zero'}`
+                    label = tp('dpCellLabel', {
+                      side: side === 'long' ? tp('dpLongs') : tp('dpShorts'),
+                      lo: num(b.lo),
+                      hi: num(b.hi),
+                      cost: b.cost,
+                      detail: datum
+                        ? tp('dpCellDetail', {
+                            amount: money(datum.notional),
+                            count: datum.count,
+                          })
+                        : tp('dpCellEmpty'),
+                    })
                   return (
                     <rect
                       key={r + ':' + c}
@@ -330,20 +354,15 @@ export function PluginVisualization({ visual: v }: { visual: PluginVisual }) {
                 fill="#637087"
                 fontSize="12"
               >
-                Entry cost / reference price →
+                {tp('dpCostAxis')}
               </text>
             </svg>
           </section>
         ))}
       </div>
-      <p>
-        Shared amount scale: dark 0 → brightest {money(actualPeak)} USDC. Outer
-        columns contain positions outside the cost range. 100% is the snapshot
-        reference price.
-      </p>
+      <p>{tp('dpHeatFooter', { peak: money(actualPeak) })}</p>
       <div ref={hover} className="planning-plugin-hover" role="status">
-        Hover or select a cell to inspect historical win rate, entry cost and
-        current position value.
+        {tp('dpHoverHint')}
       </div>
     </>
   )
@@ -360,6 +379,8 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
   venue: string
   onWindowChange?: (window: string) => void
 }) {
+  const { language } = useLanguage()
+  const tp: TP = (key, params) => t('p14.plan.' + key, language, params)
   const [opened, setOpened] = useState(false),
     [items, setItems] = useState<PluginManifest[]>([]),
     [error, setError] = useState(''),
@@ -383,11 +404,11 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
       .then((rows) => {
         if (alive) setItems(rows)
       })
-      .catch((e) => alive && setError(formatRequestError(e, 'en')))
+      .catch((e) => alive && setError(formatRequestError(e, language)))
     return () => {
       alive = false
     }
-  }, [opened])
+  }, [opened, language])
   async function toggle(item: PluginManifest) {
     const version = ++serial.current
     setBusy(true)
@@ -400,7 +421,7 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
       })
       if (version === serial.current) setItems(rows)
     } catch (e) {
-      if (version === serial.current) setError(formatRequestError(e, 'en'))
+      if (version === serial.current) setError(formatRequestError(e, language))
     } finally {
       if (version === serial.current) setBusy(false)
     }
@@ -423,7 +444,7 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
         throw new Error('Component data does not match the selected market')
       if (version === serial.current) setResult(r)
     } catch (e) {
-      if (version === serial.current) setError(formatRequestError(e, 'en'))
+      if (version === serial.current) setError(formatRequestError(e, language))
     } finally {
       if (version === serial.current) setBusy(false)
     }
@@ -433,26 +454,22 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
       className="planning-tools planning-data-panel"
       onToggle={(e) => setOpened(e.currentTarget.open)}
     >
-      <summary>Data plugins · Funding, OI and holder analytics</summary>
+      <summary>{tp('dpSummary')}</summary>
       {opened && (
         <>
-          <p>
-            Enable a source to make it available to the planning assistant.
-            These reads cannot place orders. Holder analytics only cover
-            matching Hyperliquid markets. Reads are cached for five minutes.
-          </p>
+          <p>{tp('dpIntro')}</p>
           <label>
-            Time window
+            {tp('dpTimeWindow')}
             <select
-              aria-label="Plugin time window"
+              aria-label={tp('dpWindowAria')}
               value={windowDays}
               onChange={(e) => {
                 setWindow(e.target.value)
                 onWindowChange?.(e.target.value)
               }}
             >
-              <option value="7d">Last 7 days</option>
-              <option value="30d">Last 30 days</option>
+              <option value="7d">{tp('dpLast7')}</option>
+              <option value="30d">{tp('dpLast30')}</option>
             </select>
           </label>
           <div className="planning-plugin-switches">
@@ -477,19 +494,19 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
                   }
                   onClick={() => read(item)}
                 >
-                  Read and display
+                  {tp('dpRead')}
                 </button>
               </div>
             ))}
           </div>
-          {busy && <p role="status">Loading component…</p>}
+          {busy && <p role="status">{tp('dpLoading')}</p>}
           {error && (
             <p role="alert" className="stop-text">
               {error}
             </p>
           )}
           {result && (
-            <section aria-label="Current plugin data">
+            <section aria-label={tp('dpResultAria')}>
               <div className="planning-plugin-metrics">
                 {result.metrics.map((m) => (
                   <div key={m.key}>
@@ -505,13 +522,16 @@ export const PlanningDataPanel = memo(function PlanningDataPanel({
               {result.visual && <PluginVisualization visual={result.visual} />}
               <p>{result.notice}</p>
               <small>
-                Source {result.source} · Received at{' '}
-                {new Date(result.observed).toLocaleString()}{' '}
-                {result.visual &&
-                  ' · Data as of ' +
-                    result.visual.data_at +
-                    ' · Coverage ' +
-                    result.visual.coverage}
+                {tp('dpSource', {
+                  source: result.source,
+                  time: new Date(result.observed).toLocaleString(),
+                  extra: result.visual
+                    ? tp('dpDataExtra', {
+                        at: result.visual.data_at,
+                        coverage: result.visual.coverage,
+                      })
+                    : '',
+                })}
               </small>
             </section>
           )}

@@ -1,6 +1,8 @@
 import type { Plan } from '../../lib/planning'
 import { validationSummary } from '../../lib/planningPresentation'
-import { structureNames } from './PlanningActivity'
+import { structureName } from './PlanningActivity'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 import { PlanFunding } from './PlanFunding'
 export interface PlanCheck {
   id: string
@@ -33,6 +35,9 @@ export function PlanStructures({
   showAllTypes?: boolean
   now?: number
 }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const price = (value: string) =>
     Number(value).toLocaleString('en-US', { maximumFractionDigits: 8 })
   const money = (value: string) =>
@@ -43,7 +48,7 @@ export function PlanStructures({
   return (
     <section
       className="planning-structures"
-      aria-label="Entry structure comparison"
+      aria-label={tp('stAria')}
     >
       {['market', 'limit', 'ladder', 'twap']
         .filter(
@@ -63,7 +68,7 @@ export function PlanStructures({
               className={plan?.id === selected ? 'selected' : ''}
             >
               <header>
-                <strong>{structureNames[kind]}</strong>
+                <strong>{structureName(kind, language)}</strong>
                 <span
                   className={
                     plan
@@ -77,15 +82,15 @@ export function PlanStructures({
                 >
                   {plan
                     ? stale
-                      ? 'Refresh before trading'
-                      : 'Validated draft'
+                      ? tp('stRefreshBefore')
+                      : tp('stValidated')
                     : check?.status === 'deferred'
-                      ? 'Wait for entry'
+                      ? tp('stWaitEntry')
                       : check?.status === 'rejected'
-                        ? 'Not feasible'
+                        ? tp('stNotFeasible')
                         : busy
-                          ? 'Evaluating'
-                          : 'Not proposed'}
+                          ? tp('stEvaluating')
+                          : tp('stNotProposed')}
                 </span>
               </header>
               {plan ? (
@@ -94,87 +99,91 @@ export function PlanStructures({
                   <span
                     className={`frontier-plan-side ${plan.idea.side === 'long' ? 'target-text' : 'stop-text'}`}
                   >
-                    {plan.idea.side === 'long' ? 'Long' : 'Short'} ·{' '}
+                    {plan.idea.side === 'long'
+                      ? t('p14.term.longWord', language)
+                      : t('p14.term.shortWord', language)}{' '}
+                    ·{' '}
                     {plan.snapshot.symbol}
                   </span>
                   <p>
                     {plan.orders.length}{' '}
                     {kind === 'twap'
-                      ? 'timed slices'
+                      ? tp('stTimedSlices')
                       : kind === 'ladder'
-                        ? 'price levels'
-                        : 'entry'}{' '}
-                    · Net R:R {Number(plan.reward_risk).toFixed(2)} : 1
+                        ? tp('stPriceLevels')
+                        : tp('stEntryWord')}{' '}
+                    · {tp('stNetRR', { rr: Number(plan.reward_risk).toFixed(2) })}
                   </p>
                   <dl className="frontier-plan-levels">
                     <div>
-                      <dt>{kind === 'market' ? 'Est. entry' : 'Entry'}</dt>
+                      <dt>{kind === 'market' ? tp('stEstEntry') : tp('stEntry')}</dt>
                       <dd>{price(plan.idea.entry)}</dd>
                     </div>
                     <div>
-                      <dt>Stop</dt>
+                      <dt>{tp('stStop')}</dt>
                       <dd className="stop-text">{price(plan.idea.stop)}</dd>
                     </div>
                     <div>
-                      <dt>Target</dt>
+                      <dt>{tp('stTarget')}</dt>
                       <dd className="target-text">{price(plan.idea.target)}</dd>
                     </div>
                   </dl>
                   <p>
                     {kind === 'market'
-                      ? 'Enters at market after approval. Actual fill may differ.'
+                      ? tp('stMarketBody')
                       : kind === 'twap'
-                        ? `${plan.orders.length} slices · ${plan.idea.execution.interval_seconds || 0}s apart`
+                        ? tp('stTwapBody', {
+                            count: plan.orders.length,
+                            seconds: plan.idea.execution.interval_seconds || 0,
+                          })
                         : kind === 'ladder'
-                          ? 'Orders placed together at different prices.'
-                          : 'Waits for your entry price.'}
+                          ? tp('stLadderBody')
+                          : tp('stLimitBody')}
                   </p>
                   {!connected && (
                     <div className="frontier-illustrative">
-                      Illustrative size · connect an account to size this trade
+                      {tp('stIllustrative')}
                     </div>
                   )}
                   <PlanFunding plan={plan} compact />
                   <div className="frontier-plan-outcomes">
                     <span>
-                      Planned loss{' '}
+                      {tp('stPlannedLoss')}{' '}
                       <b className="stop-text">−{money(plan.risk)}</b>
                     </span>
                     <span>
-                      Target return{' '}
+                      {tp('stTargetReturn')}{' '}
                       <b className="target-text">+{money(plan.reward)}</b>
                     </span>
-                    <small>{plan.snapshot.quote_asset} · costs included</small>
+                    <small>{tp('stCostsIncluded', { quote: plan.snapshot.quote_asset })}</small>
                   </div>
                   <div className="frontier-plan-actions">
                     <button
                       onClick={() => onSelect(plan)}
-                      aria-label={`View on chart: ${plan.idea.name}`}
+                      aria-label={tp('stViewAria', { name: plan.idea.name })}
                     >
-                      {plan.id === selected ? 'On chart ✓' : 'View on chart'}
+                      {plan.id === selected ? tp('stOnChart') : tp('stViewChart')}
                     </button>
                     {onReview && (
                       <button
                         className="planning-primary"
                         disabled={reviewDisabled}
                         onClick={() => onReview(plan)}
-                        aria-label={`Review ${structureNames[kind]}`}
+                        aria-label={tp('stReviewAria', { name: structureName(kind, language) || '' })}
                       >
                         {!connected
-                          ? 'Connect to trade'
+                          ? tp('stConnectTrade')
                           : stale
-                            ? 'Refresh & review'
-                            : 'Review order'}
+                            ? tp('stRefreshReview')
+                            : tp('stReviewOrder')}
                       </button>
                     )}
                   </div>
                 </>
               ) : (
                 <p>
-                  {(check?.reason ? validationSummary(check.reason) : '') ||
-                    (busy
-                      ? 'Reading market context and checking this structure.'
-                      : 'No candidate of this type was proposed.')}
+                  {(check?.reason ? validationSummary(check.reason, language) : '') ||
+                    (busy ? tp('stReading') : tp('stNoCandidate'))}
                 </p>
               )}
             </article>

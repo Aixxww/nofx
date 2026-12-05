@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { planningAPI } from '../../lib/planning'
 import { formatRequestError } from '../../lib/requestErrors'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 type Board = {
   coins: { pair: string; score: number }[]
@@ -20,6 +22,9 @@ export function PlanningAI500({
   selected?: string
   onMarkets?: (symbols: string[]) => void
 }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -45,7 +50,7 @@ export function PlanningAI500({
         }
       })
       .catch((e) => {
-        if (current) setError(formatRequestError(e, 'en'))
+        if (current) setError(formatRequestError(e, language))
       })
       .finally(() => {
         if (current) setLoading(false)
@@ -53,21 +58,21 @@ export function PlanningAI500({
     return () => {
       current = false
     }
-  }, [venue, revision, onMarkets])
+  }, [venue, revision, onMarkets, language])
   if (venue !== 'binance') return null
   const coins =
     board?.coins.filter((v) =>
       v.pair.toLowerCase().includes(search.toLowerCase())
     ) || []
   return (
-    <section className="planning-ai500" aria-label="Binance AI500 markets">
+    <section className="planning-ai500" aria-label={tp('aiAria')}>
       <div>
         <b>AI500</b>
-        <small>Local snapshot data · cached 5 min</small>
-        <small>Long entries · market or pullback opportunities</small>
+        <small>{tp('aiCached')}</small>
+        <small>{tp('aiLongEntries')}</small>
         <input
-          aria-label="Search AI500"
-          placeholder="Search AI500 markets"
+          aria-label={tp('aiSearchAria')}
+          placeholder={tp('aiSearchPlaceholder')}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -75,10 +80,10 @@ export function PlanningAI500({
           disabled={loading || disabled}
           onClick={() => setRevision((v) => v + 1)}
         >
-          Refresh list
+          {tp('aiRefresh')}
         </button>
       </div>
-      {loading && <p role="status">Loading AI500…</p>}
+      {loading && <p role="status">{tp('aiLoading')}</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && board && (
         <>
@@ -89,17 +94,19 @@ export function PlanningAI500({
                 key={v.pair}
                 aria-pressed={selected === v.pair}
                 onClick={() => onSelect(v.pair)}
-                title={`AI score ${v.score}`}
+                title={tp('aiScoreTitle', { score: v.score })}
               >
                 {v.pair.replace(/USDT$/, '')}{' '}
                 <small>{Number(v.score).toFixed(0)}</small>
               </button>
             ))}
           </div>
-          {!coins.length && <small>No matching AI500 markets.</small>}
+          {!coins.length && <small>{tp('aiNoMatch')}</small>}
           <small>
-            As of {new Date(board.fetched_at).toLocaleTimeString('en-US')} ·{' '}
-            {board.coins.length} markets
+            {tp('aiAsOf', {
+              time: new Date(board.fetched_at).toLocaleTimeString('en-US'),
+              count: board.coins.length,
+            })}
           </small>
         </>
       )}

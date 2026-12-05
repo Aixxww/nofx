@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { planningAPI } from '../../lib/planning'
 import { formatRequestError } from '../../lib/requestErrors'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 // Per-coin flow section (P11). Mirrors the backend CoinFlowData shape:
 // three provenance layers that must stay visually distinct — official
@@ -61,6 +63,9 @@ export function PlanningCoinFlow({
   venue: string
   symbol: string
 }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const [flow, setFlow] = useState<CoinFlow | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -77,7 +82,7 @@ export function PlanningCoinFlow({
         if (current) setFlow(v)
       })
       .catch((e) => {
-        if (current) setError(formatRequestError(e, 'en'))
+        if (current) setError(formatRequestError(e, language))
       })
       .finally(() => {
         if (current) setLoading(false)
@@ -85,7 +90,7 @@ export function PlanningCoinFlow({
     return () => {
       current = false
     }
-  }, [venue, symbol])
+  }, [venue, symbol, language])
   if (venue !== 'binance' || !symbol) return null
   const hasData =
     flow &&
@@ -93,21 +98,16 @@ export function PlanningCoinFlow({
       flow.order_flow ||
       flow.size_buckets)
   return (
-    <section className="planning-coin-flow" aria-label="Coin flow data">
+    <section className="planning-coin-flow" aria-label={tp('flowAria')}>
       <div>
-        <b>资金流 · {symbol.replace(/USDT$/, '')}</b>
-        <small>
-          Local flow stack · official statistics, computed order flow and
-          size-bucket estimates are labeled separately
-        </small>
+        <b>{tp('flowTitle', { base: symbol.replace(/USDT$/, '') })}</b>
+        <small>{tp('flowSubtitle')}</small>
       </div>
-      {loading && <p role="status">Loading flow data…</p>}
+      {loading && <p role="status">{tp('flowLoading')}</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && !hasData && (
         <p>
-          <small>
-            暂无资金流数据 — 快照积累中（官方统计每 5 分钟归档一轮）。
-          </small>
+          <small>{tp('flowEmpty')}</small>
         </p>
       )}
       {!loading && !error && flow && hasData && (
@@ -115,31 +115,35 @@ export function PlanningCoinFlow({
           {flow.official && flow.official.length > 0 && (
             <div className="planning-coin-flow-block">
               <h4>
-                官方统计 <span>official · 交易所发布</span>
+                {tp('flowOfficial')} <span>{tp('flowOfficialTag')}</span>
               </h4>
               {flow.official.map((o) => (
                 <dl key={o.exchange}>
                   <div>
-                    <dt>{o.exchange === 'okx' ? 'OKX' : 'Binance'} 多空账户比（全员）</dt>
+                    <dt>
+                      {tp('flowLsAccount', {
+                        venue: o.exchange === 'okx' ? 'OKX' : 'Binance',
+                      })}
+                    </dt>
                     <dd>{ratio(o.global_ls_account)}</dd>
                   </div>
                   <div>
-                    <dt>多空账户比（大户）</dt>
+                    <dt>{tp('flowLsTop')}</dt>
                     <dd>{ratio(o.top_ls_account)}</dd>
                   </div>
                   <div>
-                    <dt>大户持仓多空比</dt>
+                    <dt>{tp('flowLsPos')}</dt>
                     <dd>{ratio(o.top_ls_position)}</dd>
                   </div>
                   <div>
-                    <dt>主动买卖比</dt>
+                    <dt>{tp('flowTaker')}</dt>
                     <dd>{ratio(o.taker_ls_ratio)}</dd>
                   </div>
                   <div>
-                    <dt>未平仓量（USDT)</dt>
+                    <dt>{tp('flowOi')}</dt>
                     <dd>{plain(o.open_interest_value)}</dd>
                   </div>
-                  <small>as of {clock(o.ts)}</small>
+                  <small>{tp('flowAsOf', { time: clock(o.ts) })}</small>
                 </dl>
               ))}
             </div>
@@ -147,60 +151,62 @@ export function PlanningCoinFlow({
           {flow.order_flow && (
             <div className="planning-coin-flow-block">
               <h4>
-                计算值 <span>computed · 由官方 K 线字段推导</span>
+                {tp('flowComputed')} <span>{tp('flowComputedTag')}</span>
               </h4>
               <dl>
                 <div>
-                  <dt>主动净流 5m</dt>
+                  <dt>{tp('flowNet5m')}</dt>
                   <dd>{money(flow.order_flow.net_flow_quote?.['5m'])}</dd>
                 </div>
                 <div>
-                  <dt>主动净流 1h</dt>
+                  <dt>{tp('flowNet1h')}</dt>
                   <dd>{money(flow.order_flow.net_flow_quote?.['1h'])}</dd>
                 </div>
                 <div>
-                  <dt>主动净流 4h</dt>
+                  <dt>{tp('flowNet4h')}</dt>
                   <dd>{money(flow.order_flow.net_flow_quote?.['4h'])}</dd>
                 </div>
                 <div>
-                  <dt>CVD（累计净流）</dt>
+                  <dt>{tp('flowCvd')}</dt>
                   <dd>{money(flow.order_flow.cvd_quote)}</dd>
                 </div>
                 <div>
-                  <dt>CVD 斜率（/小时）</dt>
+                  <dt>{tp('flowCvdSlope')}</dt>
                   <dd>{money(flow.order_flow.cvd_slope_per_hour)}</dd>
                 </div>
-                <small>as of {clock(flow.order_flow.ts)}</small>
+                <small>{tp('flowAsOf', { time: clock(flow.order_flow.ts) })}</small>
               </dl>
             </div>
           )}
           {flow.size_buckets && (
             <div className="planning-coin-flow-block">
               <h4>
-                估算 <span>estimate · 按单笔成交额分档</span>
+                {tp('flowEstimate')} <span>{tp('flowEstimateTag')}</span>
               </h4>
               <dl>
                 <div>
-                  <dt>小单净流（&lt;$10k）</dt>
+                  <dt>{tp('flowNetSmall')}</dt>
                   <dd>{money(flow.size_buckets.net_small)}</dd>
                 </div>
                 <div>
-                  <dt>中单净流（$10k–$100k）</dt>
+                  <dt>{tp('flowNetMid')}</dt>
                   <dd>{money(flow.size_buckets.net_mid)}</dd>
                 </div>
                 <div>
-                  <dt>大单净流（&gt;$100k）</dt>
+                  <dt>{tp('flowNetLarge')}</dt>
                   <dd>{money(flow.size_buckets.net_large)}</dd>
                 </div>
                 <div>
-                  <dt>该 5 分钟成交额</dt>
+                  <dt>{tp('flowBucketVolume')}</dt>
                   <dd>{plain(flow.size_buckets.quote_volume)}</dd>
                 </div>
                 <small>
-                  bucket {clock(flow.size_buckets.ts)} ·{' '}
-                  {flow.size_buckets.complete
-                    ? 'stream covered the full bucket'
-                    : 'partial bucket — stream gap inside the window'}
+                  {tp('flowBucketLine', {
+                    time: clock(flow.size_buckets.ts),
+                    state: flow.size_buckets.complete
+                      ? tp('flowBucketFull')
+                      : tp('flowBucketPartial'),
+                  })}
                 </small>
               </dl>
             </div>

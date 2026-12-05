@@ -1,8 +1,13 @@
 import type { Plan } from '../../lib/planning'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 const number = (value: string) =>
   Number(value).toLocaleString('en-US', { maximumFractionDigits: 8 })
 export function ExecutionSchedule({ plan }: { plan: Plan }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const kind = plan.idea.execution.kind
   if (kind === 'market' || kind === 'limit' || !plan.orders.length) return null
   const timed = kind === 'twap'
@@ -10,19 +15,21 @@ export function ExecutionSchedule({ plan }: { plan: Plan }) {
   return (
     <section
       className="planning-execution-band"
-      aria-label={timed ? 'TWAP release schedule' : 'Ladder entry levels'}
+      aria-label={timed ? tp('scTwapAria') : tp('scLadderAria')}
     >
       <header>
         <div>
           <strong>
-            {timed ? 'TWAP · timed releases' : 'Ladder · price levels'}
+            {timed ? tp('scTwapTitle') : tp('scLadderTitle')}
           </strong>
           <span>
-            {plan.orders.length} child orders ·{' '}
-            {timed ? 'one shared limit price' : 'one shared risk budget'}
+            {tp('scChildOrders', {
+              count: plan.orders.length,
+              shared: timed ? tp('scSharedLimit') : tp('scSharedRisk'),
+            })}
           </span>
         </div>
-        <small>Preview · starts only after approval</small>
+        <small>{tp('scPreviewNote')}</small>
       </header>
       <ol className="planning-execution-steps">
         {plan.orders.map((order) => (
@@ -32,7 +39,7 @@ export function ExecutionSchedule({ plan }: { plan: Plan }) {
               <b>
                 {timed
                   ? `T+${order.offset_seconds}s`
-                  : `Limit ${number(order.price)}`}
+                  : tp('scLimitWord', { price: number(order.price) })}
               </b>
               <span>
                 {number(order.quantity)} {plan.snapshot.base_asset}{' '}
@@ -46,17 +53,15 @@ export function ExecutionSchedule({ plan }: { plan: Plan }) {
               </span>
               <small>
                 {timed
-                  ? `Limit ${number(order.price)}`
-                  : 'Placed together at start'}
+                  ? tp('scLimitWord', { price: number(order.price) })
+                  : tp('scPlacedTogether')}
               </small>
             </div>
           </li>
         ))}
       </ol>
       <p>
-        {timed
-          ? 'This seconds-based release axis is separate from candle time. T+0 is execution start, not a past candle. Each slice remains a limit order and may not fill.'
-          : 'Each price level is a separate limit order. A level may never fill. All children share the displayed stop and target.'}
+        {timed ? tp('scTwapBody') : tp('scLadderBody')}
       </p>
     </section>
   )

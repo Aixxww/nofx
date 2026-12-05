@@ -1,6 +1,8 @@
 import type { LiveRun } from '../../lib/planning'
 import type { AccountObservation } from '../../lib/frontierWorkspace'
 import { nativeMarket } from '../../lib/frontierAccount'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 export function FrontierOrderBlocker({
   run,
@@ -23,6 +25,9 @@ export function FrontierOrderBlocker({
   onRevoke: () => void
   onAccount?: () => void
 }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const venue = run.plan.snapshot.venue
   const symbol = run.plan.snapshot.symbol
   const fresh =
@@ -37,57 +42,66 @@ export function FrontierOrderBlocker({
   const active = ['starting', 'running', 'stopping'].includes(run.state)
   const needsCheck = !active && !approved
   const title = position
-    ? `${symbol} ${position.side === 'long' ? 'Long' : 'Short'} open · ${position.leverage}x`
+    ? tp('blPositionOpen', {
+        symbol,
+        side:
+          position.side === 'long'
+            ? t('p14.term.longWord', language)
+            : t('p14.term.shortWord', language),
+        lev: position.leverage,
+      })
     : approved
-      ? `${symbol} order not submitted`
+      ? tp('blNotSubmitted', { symbol })
       : active
         ? run.state === 'stopping'
-          ? 'Stopping remaining entries'
-          : 'Entry orders in progress'
+          ? tp('blStopping')
+          : tp('blInProgress')
         : fresh
-          ? `No open ${symbol} position · previous orders need verification`
-          : `${symbol} trade status needs verification`
+          ? tp('blNoPosition', { symbol })
+          : tp('blNeedsVerify', { symbol })
   const detail = position
-    ? `${(position.quantity * position.mark).toLocaleString('en-US', { maximumFractionDigits: 2 })} ${run.plan.snapshot.quote_asset} position · You can keep exploring and generating plans.`
+    ? tp('blPositionDetail', {
+        amount: (position.quantity * position.mark).toLocaleString('en-US', {
+          maximumFractionDigits: 2,
+        }),
+        quote: run.plan.snapshot.quote_asset,
+      })
     : approved
-      ? 'No order was sent from this approval. You can review any new plan; confirming it replaces this unused approval.'
+      ? tp('blApprovedDetail')
       : active
-        ? 'Track fills and scheduled entries in your account below.'
+        ? tp('blActiveDetail')
         : fresh
-          ? 'Your latest account snapshot has no position in this market. Verify the previous entry and exit orders before placing another trade. You can still generate plans.'
-          : 'Verify the previous trade before placing another order. You can still explore the market and generate plans.'
+          ? tp('blFreshDetail')
+          : tp('blUnverifiedDetail')
   return (
     <section
       className={`frontier-order-blocker ${(position && run.state !== 'needs_attention') || active ? 'is-active' : ''}`}
-      aria-label="Current trade status"
+      aria-label={tp('blAria')}
     >
       <div>
         <strong>{title}</strong>
         <p>{detail}</p>
         {position && run.state === 'needs_attention' && (
-          <small>
-            Exit order status needs verification. Check the live position and
-            protection below before placing another trade.
-          </small>
+          <small>{tp('blExitNote')}</small>
         )}
         {checkError && <p role="alert">{checkError}</p>}
       </div>
       <div className="frontier-blocker-actions">
         {position ? (
-          <button onClick={onAccount}>View position & orders</button>
+          <button onClick={onAccount}>{tp('blViewPosition')}</button>
         ) : (
           <button disabled={busy} onClick={onView}>
-            View trade
+            {tp('blViewTrade')}
           </button>
         )}
         {needsCheck && (
           <button disabled={busy} onClick={onCheck}>
-            Verify status
+            {tp('blVerify')}
           </button>
         )}
         {approved && (
           <button disabled={busy} onClick={onRevoke}>
-            Cancel approval
+            {tp('blCancelApproval')}
           </button>
         )}
       </div>

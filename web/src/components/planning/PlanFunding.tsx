@@ -1,4 +1,6 @@
 import type { Plan } from '../../lib/planning'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 const money = (value: number) =>
   value.toLocaleString('en-US', {
@@ -22,6 +24,9 @@ export function PlanFunding({
   plan: Plan
   compact?: boolean
 }) {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const notional = planNotional(plan)
   const leverage = plan.constraints.leverage || 1
   const margin = notional / leverage
@@ -31,75 +36,65 @@ export function PlanFunding({
     return (
       <div className="frontier-funding-compact">
         <span>
-          Position value <b>{leverage}x</b>
+          {tp('fundPositionValue')} <b>{leverage}x</b>
         </span>
         <strong>
           {money(notional)} <small>{quote}</small>
         </strong>
         <small>
-          Est. margin {money(margin)} {quote}
+          {tp('fundEstMargin')} {money(margin)} {quote}
         </small>
         {plan.constraints.planning_only && (
-          <small>Equity preview · refresh before trading</small>
+          <small>{tp('fundEquityPreview')}</small>
         )}
         {plan.constraints.entry_policy === 'ai500_trend_long' && (
-          <small>AI500 · Long only</small>
+          <small>{tp('fundAiLongOnly')}</small>
         )}
       </div>
     )
   return (
-    <section className="frontier-funding" aria-label="Plan funding">
+    <section className="frontier-funding" aria-label={tp('fundAria')}>
       <div className="frontier-funding-equation">
         <div>
-          <span>Est. margin</span>
+          <span>{tp('fundEstMargin')}</span>
           <strong>
             {money(margin)} <small>{quote}</small>
           </strong>
         </div>
         <span aria-hidden="true">×</span>
         <div>
-          <span>Leverage</span>
+          <span>{tp('fundLeverage')}</span>
           <strong>{leverage}x</strong>
         </div>
         <span aria-hidden="true">=</span>
         <div>
-          <span>Position value</span>
+          <span>{tp('fundPositionValue')}</span>
           <strong>
             {money(notional)} <small>{quote}</small>
           </strong>
         </div>
       </div>
       {plan.constraints.entry_policy === 'ai500_trend_long' && (
-        <p>
-          AI500 · Long entries only. Each entry method is assessed separately.
-        </p>
+        <p>{tp('fundAiLongBody')}</p>
       )}
       {plan.constraints.planning_only ? (
-        <p>
-          Equity preview only: no free margin was available. Amounts use account
-          equity as a reference, not available funds. Refresh and review with
-          available margin before trading.
-        </p>
+        <p>{tp('fundPreviewBody')}</p>
       ) : Number.isFinite(available) && available > 0 ? (
         <p>
-          Available margin at sizing: {money(available)} {quote} · This plan
-          uses {money((margin / available) * 100)}% before costs. Fees and
-          slippage are reserved separately.
+          {tp('fundAvailableBody', {
+            amount: money(available),
+            quote,
+            pct: money((margin / available) * 100),
+          })}
         </p>
       ) : (
-        <p>
-          Saved plan size. Review again to size a new order from current
-          available margin.
-        </p>
+        <p>{tp('fundSavedBody')}</p>
       )}
       {plan.sizing_limit === 'liquidity' && (
-        <p className="stop-text">
-          This saved plan used the previous top-of-book size cap. New plans use
-          available margin × leverage, with execution costs reserved.
-        </p>
+        <p className="stop-text">{tp('fundLiquidityNote')}</p>
       )}
       {plan.sizing_limit === 'risk' && (
-        <p>Size reduced by this plan’s maximum loss budget.</p>
+        <p>{tp('fundRiskNote')}</p>
       )}
     </section>
   )

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PlanningEvent } from '../../lib/planning'
 import { validationSummary } from '../../lib/planningPresentation'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t, type Language } from '../../i18n/translations'
 
 export interface ActivityItem {
   id: string
@@ -11,34 +13,46 @@ export interface ActivityItem {
   started: number
   ended?: number
 }
-const titles: Record<string, string> = {
-  get_candles: 'Read candlesticks',
-  get_market: 'Read live order book',
-  propose_plans: 'Validate trading candidates',
-  draw_chart: 'Draw chart annotations',
-  get_data_plugin: 'Read market data',
-  get_entry_plugins: 'Inspect entry calculators',
-  develop_entry_plugin: 'Build and test entry calculator',
-  run_entry_plugin: 'Run entry calculator',
+const titleKeys: Record<string, string> = {
+  get_candles: 'actTCandles',
+  get_market: 'actTMarket',
+  propose_plans: 'actTPropose',
+  draw_chart: 'actTDraw',
+  get_data_plugin: 'actTData',
+  get_entry_plugins: 'actTEntryPlugins',
+  develop_entry_plugin: 'actTDevelop',
+  run_entry_plugin: 'actTRun',
 }
-export const structureNames: Record<string, string> = {
-  market: 'Market',
-  limit: 'Single limit',
-  ladder: 'Weighted ladder',
-  twap: 'TWAP',
+const structureKeys: Record<string, string> = {
+  market: 'actStructMarket',
+  limit: 'actStructLimit',
+  ladder: 'actStructLadder',
+  twap: 'actStructTwap',
+}
+export function structureName(
+  kind: string,
+  lang: Language = 'en'
+): string | undefined {
+  const key = structureKeys[kind]
+  return key ? t('p14.plan.' + key, lang) : undefined
 }
 export function recordActivity(
   items: ActivityItem[],
   event: PlanningEvent,
-  now = Date.now()
+  now = Date.now(),
+  lang: Language = 'en'
 ): ActivityItem[] {
+  const L = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, lang, params)
+  const toolTitle = (name: string) =>
+    titleKeys[name] ? L(titleKeys[name]) : L('actTFallback')
   const d = event.data
   if (event.type === 'entry_policy')
     return [
       ...items.filter((item) => item.id !== 'entry_policy'),
       {
         id: 'entry_policy',
-        label: 'AI500 · Long-only planning',
+        label: L('actEntryPolicy'),
         detail: String(d.message),
         state: 'done' as const,
         started: now,
@@ -50,7 +64,7 @@ export function recordActivity(
       ...items.filter((item) => item.id !== 'planning_sizing'),
       {
         id: 'planning_sizing',
-        label: 'Plan sizing · equity preview',
+        label: L('actSizing'),
         detail: String(d.message),
         state: 'done' as const,
         started: now,
@@ -62,23 +76,21 @@ export function recordActivity(
       ...items,
       {
         id: 'model_transport',
-        label: 'Model interface',
+        label: L('actModelInterface'),
         detail:
-          d.transport === 'text_tools'
-            ? 'Structured text tool compatibility'
-            : 'Native tool calls',
+          d.transport === 'text_tools' ? L('actTextTools') : L('actNativeTools'),
         state: 'done' as const,
         started: now,
         ended: now,
       },
     ]
   if (event.type === 'plugin_data') {
-    const names: Record<string, string> = {
-      funding: 'Funding rate',
-      open_interest: 'Open interest',
-      hyperdata_cost: 'Cost and liquidation',
-      hyperdata_profit: 'Profit leaderboard',
-      hyperdata_winrate: 'Holder win rate',
+    const nameKeys: Record<string, string> = {
+      funding: 'actPluginFunding',
+      open_interest: 'actPluginOi',
+      hyperdata_cost: 'actPluginCost',
+      hyperdata_profit: 'actPluginProfit',
+      hyperdata_winrate: 'actPluginWinrate',
     }
     const metrics = Array.isArray(d.metrics)
       ? (d.metrics as { label: string; value: string; unit: string }[])
@@ -87,7 +99,9 @@ export function recordActivity(
     const previous = items.find((row) => row.id === id)
     const row: ActivityItem = {
       id,
-      label: names[String(d.plugin)] || 'Market data plugin',
+      label: nameKeys[String(d.plugin)]
+        ? L(nameKeys[String(d.plugin)])
+        : L('actPluginFallback'),
       state: d.error ? 'failed' : 'done',
       started: previous?.started || now,
       ended: now,
@@ -117,7 +131,7 @@ export function recordActivity(
             ...row,
             state: 'done' as const,
             ended: now,
-            detail: 'Model response received',
+            detail: L('actModelResponse'),
           }
         : row
     )
@@ -137,8 +151,8 @@ export function recordActivity(
   if (event.type === 'iteration')
     return upsert(endModels(items), {
       id: `model_${d.round}`,
-      label: `Model planning · round ${d.round}`,
-      detail: 'Evaluating the observed market and available tools',
+      label: L('actRound', { round: String(d.round) }),
+      detail: L('actEvaluating'),
       state: 'running',
     })
   if (event.type === 'status') {
@@ -147,7 +161,7 @@ export function recordActivity(
       row.id.startsWith('model_') && row.state === 'running'
         ? {
             ...row,
-            detail: `Waiting for model response · ${d.elapsed_seconds}s`,
+            detail: L('actWaitingModel', { seconds: Number(d.elapsed_seconds) }),
           }
         : row
     )
@@ -155,36 +169,43 @@ export function recordActivity(
   if (event.type === 'tool_start')
     return upsert(endModels(items), {
       id: String(d.id),
-      label: titles[String(d.name)] || 'Run planning tool',
-      detail: 'In progress',
+      label: toolTitle(String(d.name)),
+      detail: L('actInProgress'),
       state: 'running',
     })
   if (event.type === 'tool_progress')
     return upsert(items, {
       id: String(d.id),
-      label: titles[String(d.name)] || 'Run planning tool',
-      detail: `${d.interval} · ${d.count} / ${d.target_count} candles · ${d.scope}`,
+      label: toolTitle(String(d.name)),
+      detail: L('actProgress', {
+        interval: String(d.interval),
+        count: String(d.count),
+        target: String(d.target_count),
+        scope: String(d.scope),
+      }),
       state: 'running',
     })
   if (event.type === 'tool_result') {
     const detail = [
       d.interval,
       typeof d.count === 'number'
-        ? `${d.count}${typeof d.target_count === 'number' ? ` / ${d.target_count}` : ''} candles`
+        ? L('actCountCandles', {
+            count: `${d.count}${typeof d.target_count === 'number' ? ` / ${d.target_count}` : ''}`,
+          })
         : undefined,
-      d.truncated ? 'Limited exchange history' : undefined,
+      d.truncated ? L('actLimitedHistory') : undefined,
       d.scope,
     ]
       .filter(Boolean)
       .join(' · ')
     return upsert(items, {
       id: String(d.id),
-      label: titles[String(d.name)] || 'Run planning tool',
+      label: toolTitle(String(d.name)),
       state: d.ok ? 'done' : 'failed',
       ended: now,
       detail: d.reason
-        ? validationSummary(String(d.reason))
-        : detail || (d.ok ? 'Completed' : 'Could not complete this step'),
+        ? validationSummary(String(d.reason), lang)
+        : detail || (d.ok ? L('actCompleted') : L('actCouldNot')),
       calculation: d.reason ? String(d.reason) : undefined,
     })
   }
@@ -193,8 +214,8 @@ export function recordActivity(
       id: String(d.id),
       label:
         d.status === 'deferred'
-          ? `${structureNames[String(d.kind)] || 'Entry'} · Wait`
-          : `${structureNames[String(d.kind)] || 'Candidate'} · ${String(d.name)}`,
+          ? `${structureName(String(d.kind), lang) || L('actEntryWord')} · ${L('actWaitWord')}`
+          : `${structureName(String(d.kind), lang) || L('actCandidateWord')} · ${String(d.name)}`,
       state:
         event.type === 'candidate_start'
           ? 'running'
@@ -204,12 +225,12 @@ export function recordActivity(
       ...(event.type === 'candidate_result' ? { ended: now } : {}),
       calculation: d.reason ? String(d.reason) : undefined,
       detail: d.reason
-        ? validationSummary(String(d.reason))
+        ? validationSummary(String(d.reason), lang)
         : event.type === 'candidate_start'
-          ? 'Checking costs, child orders and risk'
+          ? L('actChecking')
           : d.status === 'reused'
-            ? 'Already saved; duplicate skipped'
-            : 'Passed mathematical validation',
+            ? L('actDuplicate')
+            : L('actPassed'),
     })
   if (event.type === 'plans') {
     const count = Array.isArray(d.plans) ? d.plans.length : 0
@@ -219,15 +240,19 @@ export function recordActivity(
     return upsert(items, {
       id: `save_${items.filter((row) => row.id.startsWith('save_')).length}`,
       label: d.waiting
-        ? 'Waiting for entry conditions'
+        ? L('actWaitingLabel')
         : count
-          ? 'Save validated drafts'
-          : 'No new drafts',
+          ? L('actSaveDrafts')
+          : L('actNoDrafts'),
       state: 'done',
       ended: now,
       detail: d.waiting
-        ? `${deferred} entry types waiting · no orders submitted`
-        : `${count} new drafts${deferred ? ` · ${deferred} entry types waiting` : ''} · ${Array.isArray(d.rejected) ? d.rejected.length : 0} rejected candidates · no orders submitted`,
+        ? L('actWaitingDetail', { count: deferred })
+        : L('actPlansDetail', {
+            count,
+            waiting: deferred ? L('actPlansWaiting', { count: deferred }) : '',
+            rejected: Array.isArray(d.rejected) ? d.rejected.length : 0,
+          }),
     })
   }
   if (
@@ -244,8 +269,8 @@ export function recordActivity(
               ended: now,
               detail:
                 event.type === 'cancelled'
-                  ? 'Stopped by you'
-                  : 'Stopped before completion',
+                  ? L('actStoppedByYou')
+                  : L('actStoppedEarly'),
             }
           : row
     )
@@ -253,24 +278,24 @@ export function recordActivity(
       id: 'outcome',
       label:
         event.type === 'error'
-          ? 'Planning interrupted'
+          ? L('actInterrupted')
           : event.type === 'cancelled'
-            ? 'Planning stopped'
+            ? L('actPlanningStopped')
             : d.waiting && d.stop_reason === 'completed'
-              ? 'Waiting for an entry'
-              : 'Planning complete',
+              ? L('actWaitingEntry')
+              : L('actComplete'),
       state: event.type === 'error' ? 'failed' : 'done',
       ended: now,
       detail:
         event.type === 'error'
           ? String(d.message)
           : event.type === 'cancelled'
-            ? 'Saved drafts remain available. No orders were submitted.'
+            ? L('actCancelledDetail')
             : Number(d.drafts) > 0
-              ? `${d.drafts} drafts saved · awaiting your review`
+              ? L('actDraftsSaved', { count: Number(d.drafts) })
               : d.waiting
-                ? 'No order to approve. Review the entry conditions below.'
-                : 'No drafts saved. Review the explanation; no orders submitted.',
+                ? L('actWaitingOutcome')
+                : L('actNoDraftsDetail'),
     })
   }
   return items
@@ -282,6 +307,9 @@ export function PlanningActivity({
   items: ActivityItem[]
   busy: boolean
 }) {
+  const { language } = useLanguage()
+  const L = (key: string, params?: Record<string, string | number>) =>
+    t('p14.plan.' + key, language, params)
   const [now, setNow] = useState(Date.now)
   const [expanded, setExpanded] = useState(false)
   const box = useRef<HTMLDivElement>(null)
@@ -298,22 +326,21 @@ export function PlanningActivity({
   if (!busy && !items.length) return null
   const rows = busy || expanded ? items : items.slice(-4)
   return (
-    <section
-      className="planning-live-activity"
-      aria-label="Live planning activity"
-    >
+    <section className="planning-live-activity" aria-label={L('actAria')}>
       <header>
         <strong>
           <i className={busy ? 'activity-live-dot' : ''} />
-          {busy ? 'Live activity' : 'Activity'}
+          {busy ? L('actLive') : L('actActivity')}
         </strong>
         <span>
-          {items.filter((row) => row.state === 'done').length} completed
-          {busy ? ' · streaming' : ''}
+          {L('actCompletedCount', {
+            count: items.filter((row) => row.state === 'done').length,
+          })}
+          {busy ? L('actStreaming') : ''}
         </span>
         {!busy && items.length > 4 && (
           <button onClick={() => setExpanded(!expanded)}>
-            {expanded ? 'Show less' : 'All steps'}
+            {expanded ? L('actShowLess') : L('actAllSteps')}
           </button>
         )}
       </header>

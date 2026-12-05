@@ -5,6 +5,11 @@ import { defaultLimits } from '../../lib/planning'
 import { ExecutionSchedule } from './ExecutionSchedule'
 import { PlanningActivity, recordActivity } from './PlanningActivity'
 import { PlanStructures } from './PlanStructures'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const withLang = (node: React.ReactNode) => (
+  <LanguageProvider>{node}</LanguageProvider>
+)
 afterEach(cleanup)
 
 it('shows the unfunded planning explanation as activity, not an interruption', () => {
@@ -15,7 +20,7 @@ it('shows the unfunded planning explanation as activity, not an interruption', (
       message: 'No free margin. Continuing with equity previews.',
     },
   })
-  render(<PlanningActivity items={rows} busy />)
+  render(withLang(<PlanningActivity items={rows} busy />))
   expect(
     screen.getByText('No free margin. Continuing with equity previews.')
   ).toBeInTheDocument()
@@ -61,7 +66,7 @@ const plan = (kind: 'market' | 'limit' | 'ladder' | 'twap'): Plan => ({
   ],
 })
 it('shows each TWAP release on a seconds axis before execution', () => {
-  render(<ExecutionSchedule plan={plan('twap')} />)
+  render(withLang(<ExecutionSchedule plan={plan('twap')} />))
   expect(
     screen.getByRole('region', { name: 'TWAP release schedule' })
   ).toBeInTheDocument()
@@ -75,7 +80,7 @@ it('shows each TWAP release on a seconds axis before execution', () => {
   ).not.toBeInTheDocument()
 })
 it('shows ladder prices without fake time staggering', () => {
-  render(<ExecutionSchedule plan={plan('ladder')} />)
+  render(withLang(<ExecutionSchedule plan={plan('ladder')} />))
   expect(screen.getByText('Limit 83,000')).toBeInTheDocument()
   expect(screen.getByText('Limit 82,900')).toBeInTheDocument()
   expect(screen.getAllByText('Placed together at start')).toHaveLength(2)
@@ -83,7 +88,7 @@ it('shows ladder prices without fake time staggering', () => {
 })
 it('shows four structure outcomes without inventing missing valid drafts', () => {
   const select = vi.fn()
-  render(
+  render(withLang(
     <PlanStructures
       checks={[
         {
@@ -99,7 +104,7 @@ it('shows four structure outcomes without inventing missing valid drafts', () =>
       selected="twap"
       onSelect={select}
     />
-  )
+  ))
   expect(screen.getByText('Weighted ladder')).toBeInTheDocument()
   expect(
     screen.getByText('Child order below venue minimum')
@@ -115,7 +120,7 @@ const event = (type: string, data: Record<string, unknown>): PlanningEvent => ({
 
 it('shows deferred entry types alongside valid pullback drafts without offering orders for them', () => {
   const review = vi.fn()
-  render(
+  render(withLang(
     <PlanStructures
       checks={[
         {
@@ -139,7 +144,7 @@ it('shows deferred entry types alongside valid pullback drafts without offering 
       onSelect={vi.fn()}
       onReview={review}
     />
-  )
+  ))
   expect(screen.getAllByRole('article')).toHaveLength(4)
   expect(screen.getAllByText('Wait for entry')).toHaveLength(2)
   expect(screen.getAllByText('Validated draft')).toHaveLength(2)
@@ -213,7 +218,7 @@ it('updates a live task row with actual timeframe, candle count and measured dur
   )
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ state: 'done', started: 1000, ended: 4000 })
-  render(<PlanningActivity items={rows} busy={false} />)
+  render(withLang(<PlanningActivity items={rows} busy={false} />))
   expect(
     screen.getByText(
       '1h · 1200 / 1200 candles · Latest history · independent of chart view'
@@ -280,7 +285,7 @@ it('updates plugin observations without duplicate rows and identifies cancellati
 
 it('puts market first regardless of model order and labels the estimate', () => {
   const select = vi.fn()
-  render(
+  render(withLang(
     <PlanStructures
       checks={[
         { id: 'market', kind: 'market', name: 'Market', status: 'saved' },
@@ -290,7 +295,7 @@ it('puts market first regardless of model order and labels the estimate', () => 
       busy={false}
       onSelect={select}
     />
-  )
+  ))
   const cards = screen.getAllByRole('article')
   expect(cards).toHaveLength(4)
   expect(cards[0]).toHaveTextContent('Market')
@@ -305,7 +310,7 @@ it('puts market first regardless of model order and labels the estimate', () => 
   expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: 'market' }))
 })
 it('does not mislabel immediate market entry as a ladder or timed schedule', () => {
-  const { container } = render(<ExecutionSchedule plan={plan('market')} />)
+  const { container } = render(withLang(<ExecutionSchedule plan={plan('market')} />))
   expect(container).toBeEmptyDOMElement()
 })
 
