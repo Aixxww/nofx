@@ -1,8 +1,15 @@
 package localdata
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestBucketAggregatorSizeTiersAndDrain(t *testing.T) {
@@ -95,5 +102,85 @@ func TestParseAggTradeCombinedAndBare(t *testing.T) {
 	}
 	if _, _, _, _, _, ok := parseAggTrade([]byte(`not json`)); ok {
 		t.Fatal("malformed payload must not parse")
+	}
+	// Post CM-migration payloads append "st" (symbol type) and "ps"
+	// (pair symbol); the parser must tolerate the extra fields.
+	migrated := []byte(`{"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","E":1767225600000,"s":"BTCUSDT","a":124,"p":"101","q":"1","f":3,"l":4,"T":1767225600000,"m":false,"st":1,"ps":"BTCUSDT"}}`)
+	if sym, _, _, tb, _, ok := parseAggTrade(migrated); !ok || sym != "BTCUSDT" || !tb {
+		t.Fatalf("migrated payload parse: sym=%s takerBuy=%v ok=%v", sym, tb, ok)
+	}
+}
+
+// The default stream URL must be the /market route: Binance's base-URL
+// split means aggTrade on the legacy root endpoint connects fine but
+// silently never delivers (the P13 live defect — zero buckets landed).
+// Pinning the constant here turns that silent failure into a build-time
+// one if anyone ever "simplifies" the URL back.
+func TestDefaultAggTradeURLUsesMarketRoute(t *testing.T) {
+	if DefaultAggTradeWSURL != "wss://fstream.binance.com/market/stream" {
+		t.Fatalf("DefaultAggTradeWSURL = %q, want the /market combined-stream route", DefaultAggTradeWSURL)
+	}
+}
+
+// A SetSymbols change deliberately closes the live connection; runOnce
+// must report that as errStreamResubscribed (quiet control flow), not as
+// a read failure — otherwise every pool reshuffle logs a scary
+// "use of closed network connection" stream warning.
+func TestCollectorResubscribeCloseIsSentinel(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	c := NewAggTradeCollector()
+	c.baseURL = "ws://" + strings.TrimPrefix(srv.URL, "http://")
+	c.SetSymbols([]string{"BTCUSDT"})
+
+	type result struct {
+		connectedAt time.Time
+		err         error
+	}
+	done := make(chan result, 1)
+	go func() {
+		connectedAt, err := c.runOnce(context.Background(), []string{"BTCUSDT"})
+		done <- result{connectedAt, err}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.mu.Lock()
+		connected := c.conn != nil
+		c.mu.Unlock()
+		if connected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("collector never connected to the test server")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	c.SetSymbols([]string{"ETHUSDT"}) // pool changed -> deliberate close
+
+	select {
+	case res := <-done:
+		if res.connectedAt.IsZero() {
+			t.Fatal("runOnce reported no connection")
+		}
+		if !errors.Is(res.err, errStreamResubscribed) {
+			t.Fatalf("runOnce err = %v, want errStreamResubscribed", res.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runOnce did not return after the deliberate close")
 	}
 }

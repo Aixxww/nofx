@@ -3,6 +3,7 @@ package localdata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -214,8 +215,21 @@ func parseAggTrade(raw []byte) (symbol string, price, qty float64, takerBuy bool
 	return ev.Symbol, price, qty, !ev.BuyerMaker, time.UnixMilli(ev.TradeTime).UTC(), true
 }
 
-// DefaultAggTradeWSURL is the Binance USD-M futures combined-stream host.
-const DefaultAggTradeWSURL = "wss://fstream.binance.com/stream"
+// DefaultAggTradeWSURL is the Binance USD-M futures combined-stream
+// endpoint for MARKET streams. Binance split the fstream base URL into
+// routed paths (/public, /market, /private — "Important WebSocket Change
+// Notice: Base URL Split & Migration"): aggTrade is a market stream, and
+// on the legacy root endpoint (wss://fstream.binance.com/stream) only
+// /public streams (bookTicker, depth) are delivered — market streams are
+// silently never pushed, with no error at handshake or subscribe time.
+// That is exactly how the P11 deployment failed: the connection stayed
+// up, only server pings arrived, every read hit the 3-minute deadline,
+// and zero buckets ever landed. Verified live from LightVela on
+// 2026-12-05 with a raw WebSocket probe: legacy URL → 0 data frames for
+// btcusdt@aggTrade and ethusdt@aggTrade (bookTicker flooded on the same
+// connection style); this /market URL → ~100 aggTrade msgs/s for two
+// symbols. Legacy URLs are scheduled for decommission on 2026-04-23.
+const DefaultAggTradeWSURL = "wss://fstream.binance.com/market/stream"
 
 // AggTradeCollector maintains one combined aggTrade WebSocket connection
 // for the current pool symbols and feeds the BucketAggregator. It is a
@@ -231,7 +245,17 @@ type AggTradeCollector struct {
 	mu      sync.Mutex
 	symbols []string
 	conn    *websocket.Conn
+	// gen increments every time SetSymbols deliberately closes the live
+	// connection for a resubscribe, so runOnce can tell an intentional
+	// close apart from a genuine stream failure.
+	gen int
 }
+
+// errStreamResubscribed marks a connection ended by SetSymbols closing
+// it on purpose (pool membership changed). It is a control-flow signal,
+// not a failure: Run neither logs it as a stream warning nor backs off
+// for it.
+var errStreamResubscribed = errors.New("aggTrade stream closed for resubscribe")
 
 // NewAggTradeCollector builds a collector over a fresh aggregator and
 // coverage tracker.
@@ -261,6 +285,9 @@ func (c *AggTradeCollector) SetSymbols(symbols []string) {
 	changed := strings.Join(sorted, ",") != strings.Join(c.symbols, ",")
 	c.symbols = sorted
 	conn := c.conn
+	if changed && conn != nil {
+		c.gen++
+	}
 	c.mu.Unlock()
 	if changed && conn != nil {
 		_ = conn.Close()
@@ -300,7 +327,7 @@ func (c *AggTradeCollector) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errStreamResubscribed) {
 			log.Printf("⚠️ local flow stats: aggTrade stream: %v (retry in %s)", err, backoff)
 		}
 		select {
@@ -333,6 +360,7 @@ func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time
 	c.coverage.MarkConnected(connectedAt)
 	c.mu.Lock()
 	c.conn = conn
+	genAtDial := c.gen
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -358,6 +386,12 @@ func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Minute))
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
+			c.mu.Lock()
+			resubscribed := c.gen != genAtDial
+			c.mu.Unlock()
+			if resubscribed {
+				return connectedAt, errStreamResubscribed
+			}
 			return connectedAt, fmt.Errorf("read: %w", err)
 		}
 		if symbol, price, qty, takerBuy, ts, ok := parseAggTrade(raw); ok {
