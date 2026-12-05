@@ -208,6 +208,7 @@ func (s *Server) registerPlanning(api, protected *gin.RouterGroup) {
 	protected.POST("/planning/data-plugins", s.handlePlanningDataPlugins)
 	protected.GET("/planning/plugin-data", s.handlePlanningPluginData)
 	protected.GET("/planning/ai500", s.handlePlanningAI500)
+	protected.GET("/planning/coin-flow", s.handlePlanningCoinFlow)
 }
 func (s *Server) handlePlanningMarket(c *gin.Context) {
 	p, e := s.planningService()
