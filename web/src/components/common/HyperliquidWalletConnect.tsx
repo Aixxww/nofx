@@ -68,10 +68,13 @@ const AGENT_VALIDITY_MS = 180 * 24 * 60 * 60 * 1000 - 60 * 1000
 function buildAgentName(nowMs: number) {
   return `${AGENT_NAME} valid_until ${nowMs + AGENT_VALIDITY_MS}`
 }
-function copy(text: string, label: string) {
+function copy(text: string, label: string, language: Language = 'en') {
   navigator.clipboard?.writeText(text).then(
-    () => toast.success(`${label} copied`),
-    () => toast.error('Copy failed')
+    () =>
+      toast.success(
+        language === 'zh' ? `${label} 已复制` : `${label} copied`
+      ),
+    () => toast.error(language === 'zh' ? '复制失败' : 'Copy failed')
   )
 }
 
@@ -153,65 +156,67 @@ export function HyperliquidWalletConnect({
     useState<ServerReadyProof | null>(null)
   const text = useMemo(
     () => ({
-      title: language === 'zh' ? 'Hyperliquid Wallet' : 'Hyperliquid Wallet',
+      title: language === 'zh' ? 'Hyperliquid 钱包' : 'Hyperliquid Wallet',
       connect:
-        language === 'zh' ? 'Connect Hyperliquid' : 'Connect Hyperliquid',
-      connected: language === 'zh' ? 'Connected' : 'Connected',
+        language === 'zh' ? '连接 Hyperliquid' : 'Connect Hyperliquid',
+      connected: language === 'zh' ? '已连接' : 'Connected',
       mainWallet:
-        language === 'zh' ? 'Connect your wallet' : 'Connect your wallet',
+        language === 'zh' ? '连接你的钱包' : 'Connect your wallet',
       generateAgent:
         language === 'zh'
-          ? 'Create a trading key for NOFX'
+          ? '为 NOFX 创建交易密钥'
           : 'Create a trading key for NOFX',
       approveAgent:
         language === 'zh'
-          ? 'Approve it in your wallet (trade-only, cannot withdraw)'
+          ? '在钱包中批准（仅交易，不能提现）'
           : 'Approve it in your wallet (trade-only, cannot withdraw)',
-      save: language === 'zh' ? 'Save to NOFX — done' : 'Save to NOFX — done',
+      save: language === 'zh' ? '保存到 NOFX — 完成' : 'Save to NOFX — done',
       done:
         language === 'zh'
-          ? 'All set — trading authorized'
+          ? '全部就绪 — 交易已授权'
           : 'All set — trading authorized',
       balance:
-        language === 'zh' ? 'Hyperliquid balance' : 'Hyperliquid balance',
-      withdrawable: language === 'zh' ? 'Withdrawable' : 'Withdrawable',
-      equity: language === 'zh' ? 'Equity' : 'Equity',
-      marginUsed: language === 'zh' ? 'Margin used' : 'Margin used',
-      unrealizedPnl: language === 'zh' ? 'Unrealized PnL' : 'Unrealized PnL',
-      refresh: language === 'zh' ? 'Refresh' : 'Refresh',
+        language === 'zh' ? 'Hyperliquid 余额' : 'Hyperliquid balance',
+      withdrawable: language === 'zh' ? '可提现' : 'Withdrawable',
+      equity: language === 'zh' ? '权益' : 'Equity',
+      marginUsed: language === 'zh' ? '已用保证金' : 'Margin used',
+      unrealizedPnl: language === 'zh' ? '未实现盈亏' : 'Unrealized PnL',
+      refresh: language === 'zh' ? '刷新' : 'Refresh',
       noCustody:
         language === 'zh'
-          ? 'Funds stay in your Hyperliquid account; NOFX only stores the authorized agent wallet.'
+          ? '资金留在你的 Hyperliquid 账户中；NOFX 只保存已授权的 agent 钱包。'
           : 'Funds stay in your Hyperliquid account; NOFX only stores the authorized agent wallet.',
       agentExpiry:
         language === 'zh'
-          ? 'Agent authorization expires'
+          ? 'Agent 授权到期'
           : 'Agent authorization expires',
-      agentExpired: language === 'zh' ? 'Expired' : 'Expired',
+      agentExpired: language === 'zh' ? '已过期' : 'Expired',
       agentNoAuth:
         language === 'zh'
-          ? 'No NOFX agent authorization found'
+          ? '未找到 NOFX agent 授权'
           : 'No NOFX agent authorization found',
       renewAgent:
         language === 'zh'
-          ? 'Renew agent authorization (+180d)'
+          ? '续期 agent 授权（+180 天）'
           : 'Renew agent authorization (+180d)',
       renewHint:
         language === 'zh'
-          ? 'Hyperliquid forbids reusing an agent, so renewal creates a new agent approved for 180 days, then updates the stored key in NOFX (sign-in required).'
+          ? 'Hyperliquid 不允许复用 agent，因此续期会新建一个获批 180 天的 agent，然后更新 NOFX 中保存的密钥（需要登录）。'
           : 'Hyperliquid forbids reusing an agent, so renewal creates a new agent approved for 180 days, then updates the stored key in NOFX (sign-in required).',
       noWalletTitle:
-        language === 'zh' ? 'No EVM wallet detected' : 'No EVM wallet detected',
+        language === 'zh' ? '未检测到 EVM 钱包' : 'No EVM wallet detected',
       noWalletDetail:
         language === 'zh'
-          ? 'Install an EVM wallet extension in this browser, then reload and choose it here.'
+          ? '在本浏览器中安装一个 EVM 钱包扩展，刷新后在这里选择。'
           : 'Install an EVM wallet extension in this browser, then reload and choose it here.',
-      installRabby: language === 'zh' ? 'Install Rabby' : 'Install Rabby',
+      installRabby: language === 'zh' ? '安装 Rabby' : 'Install Rabby',
       installMetaMask:
-        language === 'zh' ? 'Install MetaMask' : 'Install MetaMask',
+        language === 'zh' ? '安装 MetaMask' : 'Install MetaMask',
     }),
     [language]
   )
+
+  const lz = (zh: string, en: string) => (language === 'zh' ? zh : en)
 
   useEffect(() => {
     return subscribeWalletProviders((providers) => {
@@ -415,8 +420,8 @@ export function HyperliquidWalletConnect({
         setBalanceError('')
         setError(
           next
-            ? 'Wallet account changed. Review and restart authorization.'
-            : 'Wallet disconnected. Connect a wallet to continue.'
+            ? lz('钱包账户已变更。检查后重新开始授权。', 'Wallet account changed. Review and restart authorization.')
+            : lz('钱包已断开。连接钱包以继续。', 'Wallet disconnected. Connect a wallet to continue.')
         )
       }
       provider.on?.('accountsChanged', handler)
@@ -643,7 +648,7 @@ export function HyperliquidWalletConnect({
     setError('')
     const expectedWallet = serverReadyProof?.wallet || state.mainWallet
     if (walletProviders.length > 0 && !selectedWalletProvider) {
-      setError('Choose the wallet extension you want to connect.')
+      setError(lz('选择要连接的钱包扩展。', 'Choose the wallet extension you want to connect.'))
       return
     }
     setBusy(true)
@@ -653,14 +658,14 @@ export function HyperliquidWalletConnect({
         (await getWalletProviderForAddress(expectedWallet))
       if (!provider)
         throw new Error(
-          'No browser wallet detected. Install an EVM wallet extension in this browser and reload.'
+          lz('未检测到浏览器钱包。在本浏览器中安装一个 EVM 钱包扩展并刷新。', 'No browser wallet detected. Install an EVM wallet extension in this browser and reload.')
         )
       const accounts = await provider.request({ method: 'eth_requestAccounts' })
       const first =
         Array.isArray(accounts) && typeof accounts[0] === 'string'
           ? accounts[0]
           : ''
-      if (!first) throw new Error('Wallet returned no account')
+      if (!first) throw new Error(lz('钱包未返回账户', 'Wallet returned no account'))
       const normalized = normalizeAddress(first)
       if (
         serverReadyProof?.wallet &&
@@ -669,7 +674,9 @@ export function HyperliquidWalletConnect({
         currentMainWalletRef.current = undefined
         setState({})
         throw new Error(
-          `Connected wallet ${shortAddress(normalized)} does not match the configured Hyperliquid account ${shortAddress(serverReadyProof.wallet)}. Switch the active account in your wallet extension and retry.`
+          language === 'zh'
+            ? `已连接的钱包 ${shortAddress(normalized)} 与配置的 Hyperliquid 账户 ${shortAddress(serverReadyProof.wallet)} 不匹配。在钱包扩展中切换活动账户后重试。`
+            : `Connected wallet ${shortAddress(normalized)} does not match the configured Hyperliquid account ${shortAddress(serverReadyProof.wallet)}. Switch the active account in your wallet extension and retry.`
         )
       }
       walletProviderRef.current = provider
@@ -714,10 +721,10 @@ export function HyperliquidWalletConnect({
         })
       }
     } catch (err) {
-      const message = getWalletErrorMessage(err, 'Wallet connection failed')
+      const message = getWalletErrorMessage(err, lz('钱包连接失败', 'Wallet connection failed'))
       setError(
         /at least one account|no accounts?|account is required/i.test(message)
-          ? 'No account is available in this wallet. Create or import an account in the selected wallet, then try again.'
+          ? lz('此钱包中没有可用账户。在所选钱包中创建或导入一个账户，然后重试。', 'No account is available in this wallet. Create or import an account in the selected wallet, then try again.')
           : message
       )
     } finally {
@@ -739,7 +746,7 @@ export function HyperliquidWalletConnect({
         builderApproved: false,
         savedExchangeId: undefined,
       }))
-      toast.success('NOFX agent wallet generated')
+      toast.success(lz('NOFX agent 钱包已生成', 'NOFX agent wallet generated'))
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to generate agent wallet'
@@ -758,7 +765,7 @@ export function HyperliquidWalletConnect({
     const provider =
       walletProviderRef.current ||
       (await getWalletProviderForAddress(expectedWallet))
-    if (!provider || !expectedWallet) throw new Error('Wallet is not connected')
+    if (!provider || !expectedWallet) throw new Error(lz('钱包未连接', 'Wallet is not connected'))
     walletProviderRef.current = provider
     assertCurrentWallet(expectedWallet)
     await ensureWalletSigningAccount(provider, expectedWallet)
@@ -785,7 +792,7 @@ export function HyperliquidWalletConnect({
       normalizeAddress(expectedWallet)
     ) {
       throw new Error(
-        'Wallet account changed. Review and restart authorization.'
+        lz('钱包账户已变更。检查后重新开始授权。', 'Wallet account changed. Review and restart authorization.')
       )
     }
   }
@@ -795,7 +802,7 @@ export function HyperliquidWalletConnect({
       await onSaved?.(exchangeID)
     } catch {
       toast.error(
-        'Connection saved. Refresh the page to update dashboard data.'
+        lz('连接已保存。刷新页面以更新看板数据。', 'Connection saved. Refresh the page to update dashboard data.')
       )
     }
   }
@@ -831,10 +838,10 @@ export function HyperliquidWalletConnect({
           ? { ...prev, agentApproved: true, savedExchangeId: undefined }
           : prev
       )
-      toast.success('Hyperliquid agent approved')
+      toast.success(lz('Hyperliquid agent 已批准', 'Hyperliquid agent approved'))
       void refreshAgentInfo()
     } catch (err) {
-      setError(getWalletErrorMessage(err, 'Agent approval failed'))
+      setError(getWalletErrorMessage(err, lz('Agent 批准失败', 'Agent approval failed')))
     } finally {
       setBusy(false)
     }
@@ -844,7 +851,7 @@ export function HyperliquidWalletConnect({
     setError('')
     if (!isLoggedIn) {
       setError(
-        'Renewal requires signing in: Hyperliquid forbids reusing the same agent, so renewal creates a new agent and updates the stored key.'
+        lz('续期需要登录：Hyperliquid 不允许复用同一个 agent，因此续期会新建 agent 并更新保存的密钥。', 'Renewal requires signing in: Hyperliquid forbids reusing the same agent, so renewal creates a new agent and updates the stored key.')
       )
       return
     }
@@ -878,8 +885,8 @@ export function HyperliquidWalletConnect({
       if (!existing) {
         throw new Error(
           eligible.length > 1
-            ? 'Multiple enabled Hyperliquid configs match this wallet. Select the exact saved connection before renewing.'
-            : 'No matching enabled NOFX config was found. Save the connection before renewing its agent.'
+            ? lz('多个已启用的 Hyperliquid 配置与此钱包匹配。续期前请选择确切的已保存连接。', 'Multiple enabled Hyperliquid configs match this wallet. Select the exact saved connection before renewing.')
+            : lz('未找到匹配的已启用 NOFX 配置。先保存连接再续期其 agent。', 'No matching enabled NOFX config was found. Save the connection before renewing its agent.')
         )
       }
       const wallet = await api.generateWallet()
@@ -949,14 +956,14 @@ export function HyperliquidWalletConnect({
             }
           : prev
       )
-      toast.success('Agent renewed (new agent, valid 180 days)')
+      toast.success(lz('Agent 已续期（新 agent，有效期 180 天）', 'Agent renewed (new agent, valid 180 days)'))
       await refreshAgentInfo(
         walletSnapshot,
         newAgentAddress,
         existing.id
       )
     } catch (err) {
-      setError(getWalletErrorMessage(err, 'Agent renewal failed'))
+      setError(getWalletErrorMessage(err, lz('Agent 续期失败', 'Agent renewal failed')))
     } finally {
       setBusy(false)
     }
@@ -965,7 +972,7 @@ export function HyperliquidWalletConnect({
   async function saveExchange() {
     setError('')
     if (!isLoggedIn) {
-      setError('Please sign in before saving the agent wallet for trading.')
+      setError(lz('保存 agent 钱包进行交易前请先登录。', 'Please sign in before saving the agent wallet for trading.'))
       return
     }
     const walletSnapshot = state.mainWallet
@@ -987,7 +994,7 @@ export function HyperliquidWalletConnect({
           : undefined
       if (!state.savedExchangeId && eligible.length > 1) {
         throw new Error(
-          'Multiple enabled Hyperliquid configs match this wallet. Select the exact connection before saving.'
+          lz('多个已启用的 Hyperliquid 配置与此钱包匹配。保存前请选择确切的连接。', 'Multiple enabled Hyperliquid configs match this wallet. Select the exact connection before saving.')
         )
       }
       assertCurrentWallet(walletSnapshot)
@@ -1020,8 +1027,8 @@ export function HyperliquidWalletConnect({
         )
         toast.success(
           state.agentPrivateKey
-            ? 'Hyperliquid account updated in NOFX'
-            : 'Existing Hyperliquid account authorization updated'
+            ? lz('Hyperliquid 账户已在 NOFX 中更新', 'Hyperliquid account updated in NOFX')
+            : lz('已有 Hyperliquid 账户授权已更新', 'Existing Hyperliquid account authorization updated')
         )
         await refreshAgentInfo(
           walletSnapshot,
@@ -1033,7 +1040,7 @@ export function HyperliquidWalletConnect({
       }
       if (!state.agentPrivateKey) {
         throw new Error(
-          'Generate and authorize a new agent wallet before saving'
+          lz('保存前先生成并授权一个新的 agent 钱包', 'Generate and authorize a new agent wallet before saving')
         )
       }
       const result = await api.createExchangeEncrypted({
@@ -1057,7 +1064,7 @@ export function HyperliquidWalletConnect({
             }
           : prev
       )
-      toast.success('Hyperliquid account saved to NOFX')
+      toast.success(lz('Hyperliquid 账户已保存到 NOFX', 'Hyperliquid account saved to NOFX'))
       await refreshAgentInfo(
         walletSnapshot,
         state.agentAddress,
@@ -1065,7 +1072,7 @@ export function HyperliquidWalletConnect({
       )
       await refreshAfterSave(result.id)
     } catch (err) {
-      setError(getWalletErrorMessage(err, 'Failed to save Hyperliquid account'))
+      setError(getWalletErrorMessage(err, lz('保存 Hyperliquid 账户失败', 'Failed to save Hyperliquid account')))
     } finally {
       setBusy(false)
     }
@@ -1312,7 +1319,7 @@ export function HyperliquidWalletConnect({
                   <span className="text-nofx-text-muted">Main</span>
                   <button
                     type="button"
-                    onClick={() => copy(state.mainWallet!, 'Main wallet')}
+                    onClick={() => copy(state.mainWallet!, language === 'zh' ? '主钱包' : 'Main wallet', language)}
                     className="font-mono text-nofx-text hover:text-nofx-gold flex items-center gap-1"
                   >
                     {shortAddress(state.mainWallet)}{' '}
@@ -1325,7 +1332,7 @@ export function HyperliquidWalletConnect({
                   <span className="text-nofx-text-muted">Agent</span>
                   <button
                     type="button"
-                    onClick={() => copy(state.agentAddress!, 'Agent wallet')}
+                    onClick={() => copy(state.agentAddress!, language === 'zh' ? 'Agent 钱包' : 'Agent wallet', language)}
                     className="font-mono text-nofx-text hover:text-nofx-gold flex items-center gap-1"
                   >
                     {shortAddress(state.agentAddress)}{' '}
