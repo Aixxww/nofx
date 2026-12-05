@@ -289,10 +289,12 @@ export function RegisterPage() {
                 className="w-full bg-nofx-gold text-nofx-bg font-bold py-3 px-4 rounded-lg text-sm tracking-normal hover:bg-nofx-gold-highlight transition-all transform active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed font-sans flex items-center justify-center gap-2 group mt-4"
               >
                 {loading ? (
-                  <span className="animate-pulse">Creating account…</span>
+                  <span className="animate-pulse">
+                    {t('p14.chrome.creatingAccount', language)}
+                  </span>
                 ) : (
                   <>
-                    <span>Create account</span>
+                    <span>{t('p14.chrome.createAccount', language)}</span>
                     <span className="group-hover:translate-x-1 transition-transform">
                       -&gt;
                     </span>

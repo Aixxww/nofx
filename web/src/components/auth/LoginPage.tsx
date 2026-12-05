@@ -83,17 +83,15 @@ export function LoginPage() {
             <div className="inline-flex items-center gap-2 mb-7 px-3 py-1 rounded-full border border-nofx-gold/20 bg-nofx-gold/6">
               <div className="w-1.5 h-1.5 rounded-full bg-nofx-gold" />
               <span className="text-xs font-medium text-nofx-gold">
-                Your trading workspace
+                {t('p14.chrome.badgeWorkspace', language)}
               </span>
             </div>
             <h2 className="text-4xl xl:text-5xl font-bold tracking-tight text-nofx-text leading-[1.05]">
               {language === 'zh' ? (
                 <>
-                  AI-Powered
+                  AI 驱动
                   <br />
-                  <span className="text-nofx-gold">
-                    Multi-Market Trading Terminal
-                  </span>
+                  <span className="text-nofx-gold">多市场交易终端</span>
                 </>
               ) : language === 'id' ? (
                 <>
@@ -267,7 +265,9 @@ export function LoginPage() {
 
             {/* Footer */}
             <div className="mt-8 pt-5 border-t border-[rgba(25,36,52,0.14)] flex items-center justify-between text-[11px]">
-              <span className="text-nofx-text-muted">Local workspace</span>
+              <span className="text-nofx-text-muted">
+                {t('p14.chrome.localWorkspace', language)}
+              </span>
               <button
                 type="button"
                 onClick={handleResetAccount}
