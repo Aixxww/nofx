@@ -8,12 +8,16 @@
  * instead of logging the user out mid-flow. These calls therefore use raw
  * fetch and surface `{ error }` to the caller.
  *
- * Backend contract (api/handler_mfa.go, P24b restore):
+ * Backend contract (api/handler_mfa.go, P24b restore; P26 hardening):
  *   GET  /api/mfa/status         (auth)  -> { enabled }
  *   POST /api/mfa/setup          (auth)  -> { secret, otpauth_uri, issuer }
+ *        The secret is generated and held SERVER-side as a pending
+ *        enrollment; enable consumes it — the client never sends one.
  *   POST /api/mfa/enable         (auth)  -> { message, recovery_codes[10], token }
- *   POST /api/mfa/disable        (auth)  -> { message }
- *   POST /api/mfa/login/verify   (public, rate-limited) -> { token, user_id, email }
+ *        Body: { code, password } — enabling requires password re-entry.
+ *   POST /api/mfa/disable        (auth)  -> { message, token }
+ *        Enable and disable both bump the account's AuthVersion (older
+ *        sessions die); the returned token is the caller's fresh session.
  *
  * NOTE: the login challenge survives a wrong code. The server keeps it until
  * it is redeemed, expires, or `maxMFAAttempts` wrong codes have been tried, so
@@ -37,6 +41,12 @@ export interface MfaEnablePayload {
   message: string
   recovery_codes: string[]
   token: string
+}
+
+export interface MfaDisablePayload {
+  message: string
+  /** Fresh session token at the bumped AuthVersion (P26). */
+  token?: string
 }
 
 export interface MfaLoginPayload {
@@ -130,13 +140,13 @@ export const mfaApi = {
 
   setup: () => call<MfaSetupPayload>('/api/mfa/setup', 'POST'),
 
-  enable: (secret: string, code: string) =>
+  enable: (code: string, password: string) =>
     call<MfaEnablePayload>('/api/mfa/enable', 'POST', {
-      body: { secret, code },
+      body: { code, password },
     }),
 
   disable: (code: string) =>
-    call<{ message: string }>('/api/mfa/disable', 'POST', {
+    call<MfaDisablePayload>('/api/mfa/disable', 'POST', {
       body: { code },
     }),
 

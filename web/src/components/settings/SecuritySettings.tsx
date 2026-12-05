@@ -91,6 +91,7 @@ export function SecuritySettings() {
 
   const [setup, setSetup] = useState<MfaSetupPayload | null>(null)
   const [setupCode, setSetupCode] = useState('')
+  const [setupPassword, setSetupPassword] = useState('')
   const [setupBusy, setSetupBusy] = useState(false)
 
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
@@ -139,12 +140,14 @@ export function SecuritySettings() {
     }
     setSetup(result.data)
     setSetupCode('')
+    setSetupPassword('')
     setPhase('setup')
   }
 
   const cancelSetup = () => {
     setSetup(null)
     setSetupCode('')
+    setSetupPassword('')
     setError('')
     setPhase('idle')
   }
@@ -152,10 +155,12 @@ export function SecuritySettings() {
   const confirmEnable = async (code: string) => {
     if (!setup || setupBusy) return
     const value = normalizeCode(code)
-    if (value.length !== 6) return
+    if (value.length !== 6 || setupPassword === '') return
     setError('')
     setSetupBusy(true)
-    const result = await mfaApi.enable(setup.secret, value)
+    // The server holds the pending secret from setup; enabling only
+    // proves the code and re-authenticates with the account password.
+    const result = await mfaApi.enable(value, setupPassword)
     setSetupBusy(false)
     if (!result.ok) {
       setError(result.error)
@@ -169,6 +174,7 @@ export function SecuritySettings() {
     setRecoveryCodes(result.data.recovery_codes ?? [])
     setSetup(null)
     setSetupCode('')
+    setSetupPassword('')
     setStatus(true)
     setPhase('codes')
     toast.success(tm('enabledToast'))
@@ -186,6 +192,10 @@ export function SecuritySettings() {
     if (!result.ok) {
       setError(result.error)
       return
+    }
+    // Disable bumps AuthVersion too — adopt the fresh token it returns.
+    if (result.data.token) {
+      refreshSessionToken(result.data.token)
     }
     setDisableCode('')
     setStatus(false)
@@ -344,6 +354,23 @@ export function SecuritySettings() {
           <p className="text-xs text-nofx-text-muted mb-4">{tm('confirmHint')}</p>
 
           <div className="flex flex-col items-center gap-4">
+            <div className="w-full">
+              <label
+                htmlFor="mfa-setup-password"
+                className="block text-xs text-nofx-text-muted mb-2"
+              >
+                {tm('passwordLabel')}
+              </label>
+              <input
+                id="mfa-setup-password"
+                type="password"
+                autoComplete="current-password"
+                value={setupPassword}
+                onChange={(e) => setSetupPassword(e.target.value)}
+                disabled={setupBusy}
+                className="w-full bg-nofx-bg-deeper border border-[rgba(25,36,52,0.14)] rounded-lg px-3 py-2 text-sm text-nofx-text focus:outline-none focus:border-nofx-gold/50"
+              />
+            </div>
             <MfaCodeInput
               value={setupCode}
               onChange={setSetupCode}
@@ -364,7 +391,7 @@ export function SecuritySettings() {
                 type="button"
                 className={`${primaryBtn} flex-1`}
                 onClick={() => void confirmEnable(setupCode)}
-                disabled={setupBusy || setupCode.length !== 6}
+                disabled={setupBusy || setupCode.length !== 6 || setupPassword === ''}
               >
                 {setupBusy && <Loader2 size={14} className="animate-spin" />}
                 {setupBusy ? tm('enabling') : tm('confirmEnable')}
