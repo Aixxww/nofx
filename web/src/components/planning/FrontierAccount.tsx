@@ -189,7 +189,13 @@ export function FrontierAccount({
       }
     } catch (e) {
       if (version === generation.current)
-        setError(e instanceof Error ? e.message : String(e))
+        setError(
+          e instanceof Error && /^Failed to /i.test(e.message)
+            ? ta('fetchFailedGeneric')
+            : e instanceof Error
+              ? e.message
+              : String(e)
+        )
     } finally {
       if (version === generation.current) {
         setLoading(false)
