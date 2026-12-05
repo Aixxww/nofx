@@ -1484,7 +1484,7 @@ export function HyperliquidWalletConnect({
                     className="w-full flex items-center justify-center gap-2 rounded-xl border border-nofx-gold/30 bg-nofx-gold/10 px-4 py-3 text-sm font-bold text-nofx-gold transition hover:bg-nofx-gold/20"
                   >
                     {language === 'zh'
-                      ? 'Re-authorize trading'
+                      ? '重新授权交易'
                       : 'Re-authorize trading'}
                   </button>
                 </>

@@ -381,7 +381,7 @@ export function TraderConfigModal({
                             {t('coinSource', language)}:{' '}
                             {aiConfig.coin_source.source_type === 'static'
                               ? language === 'zh'
-                                ? 'Fixed US stocks'
+                                ? '固定美股'
                                 : 'Fixed US stocks'
                               : aiConfig.coin_source.source_type ===
                                   'vergex_signal'
@@ -396,12 +396,12 @@ export function TraderConfigModal({
                                   : aiConfig.coin_source.source_type ===
                                       'hyper_all'
                                     ? language === 'zh'
-                                      ? 'Hyperliquid all markets'
+                                      ? 'Hyperliquid 全部市场'
                                       : 'Hyperliquid all markets'
                                     : aiConfig.coin_source.source_type ===
                                         'hyper_main'
                                       ? language === 'zh'
-                                        ? 'Hyperliquid main markets'
+                                        ? 'Hyperliquid 主要市场'
                                         : 'Hyperliquid main markets'
                                       : aiConfig.coin_source.source_type ===
                                           'ai500'

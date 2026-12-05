@@ -361,7 +361,7 @@ export function ExchangeConfigModal({
       } else if (currentExchangeType === 'hyperliquid') {
         toast.error(
           language === 'zh'
-            ? 'Use the wallet authorization flow to connect Hyperliquid.'
+            ? '使用钱包授权流程连接 Hyperliquid。'
             : 'Use the wallet authorization flow to connect Hyperliquid.'
         )
         return
@@ -867,7 +867,7 @@ export function ExchangeConfigModal({
                           style={{ color: 'var(--color-nofx-gold)' }}
                         >
                           {language === 'zh'
-                            ? 'Hyperliquid requires wallet authorization'
+                            ? 'Hyperliquid 需要钱包授权'
                             : 'Hyperliquid requires wallet authorization'}
                         </div>
                         <div
@@ -875,7 +875,7 @@ export function ExchangeConfigModal({
                           style={{ color: 'var(--text-tertiary)' }}
                         >
                           {language === 'zh'
-                            ? 'Manual private-key/API-key entry is disabled. Use MetaMask, Rabby, OKX, Coinbase Wallet or another EVM wallet to connect and authorize the agent.'
+                            ? '手动输入私钥/API 密钥已禁用。使用 MetaMask、Rabby、OKX、Coinbase Wallet 或其他 EVM 钱包连接并授权 agent。'
                             : 'Manual private-key/API-key entry is disabled. Use MetaMask, Rabby, OKX, Coinbase Wallet or another EVM wallet to connect and authorize the agent.'}
                         </div>
                       </div>
