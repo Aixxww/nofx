@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Shield,
   Sparkles,
   Trash2,
@@ -299,25 +300,34 @@ export function StrategyStudioPage() {
   const [symbolsLoading, setSymbolsLoading] = useState(false)
   const [symbolsError, setSymbolsError] = useState('')
   const [hasChanges, setHasChanges] = useState(false)
+  const [scope, setScopeState] = useState<Scope>('all')
+  const [symbolQuery, setSymbolQuery] = useState('')
+  const [listRefreshing, setListRefreshing] = useState(false)
 
   const aiConfig = editingConfig?.ai_config || null
   const coinSource = aiConfig?.coin_source
   const indicators = aiConfig?.indicators
   const risk = aiConfig?.risk_control
   const selectedSymbols = coinSource?.static_coins || []
-  const scope = 'all' as Scope
   const activeProfile = profileFromRisk(risk)
 
   const visibleSymbols = useMemo(() => {
-    const tradefi = symbols.filter((item) => item.category !== 'crypto')
+    // 'all' keeps the page's historical default view (TradeFi board, crypto
+    // excluded); a specific category shows exactly that category — including
+    // crypto, which the previous filter-within-TradeFi logic could never
+    // reach. The text query then narrows the scoped list by symbol name.
     const scoped =
       scope === 'all'
-        ? tradefi
-        : tradefi.filter((item) => item.category === scope)
-    return [...scoped].sort(
+        ? symbols.filter((item) => item.category !== 'crypto')
+        : symbols.filter((item) => item.category === scope)
+    const query = symbolQuery.trim().toUpperCase()
+    const matched = query
+      ? scoped.filter((item) => normalizeSymbol(item.symbol).includes(query))
+      : scoped
+    return [...matched].sort(
       (a, b) => (b.volume_24h || 0) - (a.volume_24h || 0)
     )
-  }, [scope, symbols])
+  }, [scope, symbols, symbolQuery])
 
   const selectedSet = useMemo(
     () => new Set(selectedSymbols.map(normalizeSymbol)),
@@ -325,9 +335,11 @@ export function StrategyStudioPage() {
   )
 
   const loadStrategies = useCallback(
-    async (preferredStrategyId?: string) => {
+    async (preferredStrategyId?: string, options?: { silent?: boolean }) => {
       if (!token) return
-      setLoading(true)
+      // silent reloads (the list refresh buttons) must not blank the whole
+      // page behind the full-screen spinner.
+      if (!options?.silent) setLoading(true)
       try {
         const result = await api.getStrategies()
         setStrategies(result)
@@ -351,6 +363,17 @@ export function StrategyStudioPage() {
     },
     [token]
   )
+
+  // Manual list refresh (sidebar / mobile switcher buttons): picks up
+  // strategies created or activated elsewhere without a page reload.
+  const refreshStrategies = useCallback(async () => {
+    setListRefreshing(true)
+    try {
+      await loadStrategies(selectedStrategy?.id, { silent: true })
+    } finally {
+      setListRefreshing(false)
+    }
+  }, [loadStrategies, selectedStrategy?.id])
 
   const loadSymbols = useCallback(async () => {
     setSymbolsLoading(true)
@@ -667,11 +690,13 @@ export function StrategyStudioPage() {
     })
   }
 
+  // Category chips are a pure browse filter over the already-loaded symbol
+  // list. The gutted handler additionally rewrote the strategy config
+  // (hyper_rank_category) and wiped the user's pinned symbols as a side
+  // effect of merely browsing categories; the restored filter is view-only
+  // state and never touches the config or the pins.
   const setScope = (nextScope: Scope) => {
-    patchCoinSource({
-      hyper_rank_category: nextScope,
-      static_coins: [],
-    })
+    setScopeState(nextScope)
   }
 
   const setTimeframe = (timeframe: string) => {
@@ -789,30 +814,62 @@ export function StrategyStudioPage() {
         >
           {text(language, '我的策略', 'My strategies')}
         </label>
-        <select
-          id="strategy-switcher"
-          value={selectedStrategy?.id ?? ''}
-          onChange={(event) => {
-            const next = strategies.find((s) => s.id === event.target.value)
-            if (next) handleSelectStrategy(next)
-          }}
-          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-3 py-2.5 text-sm font-medium text-nofx-text"
-        >
-          {strategies.map((strategy) => (
-            <option key={strategy.id} value={strategy.id}>
-              {strategy.name}
-              {strategy.is_active
-                ? ` (${text(language, '启用中', 'Active')})`
-                : ''}
-            </option>
-          ))}
-        </select>
+        <div className="flex items-center gap-2">
+          <select
+            id="strategy-switcher"
+            value={selectedStrategy?.id ?? ''}
+            onChange={(event) => {
+              const next = strategies.find((s) => s.id === event.target.value)
+              if (next) handleSelectStrategy(next)
+            }}
+            className="min-w-0 flex-1 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter px-3 py-2.5 text-sm font-medium text-nofx-text"
+          >
+            {strategies.map((strategy) => (
+              <option key={strategy.id} value={strategy.id}>
+                {strategy.name}
+                {strategy.is_active
+                  ? ` (${text(language, '启用中', 'Active')})`
+                  : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => void refreshStrategies()}
+            disabled={listRefreshing}
+            aria-label={text(language, '刷新策略列表', 'Refresh strategy list')}
+            title={text(language, '刷新策略列表', 'Refresh strategy list')}
+            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-2.5 text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${listRefreshing ? 'animate-spin' : ''}`}
+            />
+          </button>
+        </div>
       </div>
 
       <div className="grid min-h-[calc(100vh-137px)] grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)]">
         <aside className="hidden border-r border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-3 md:block">
-          <div className="mb-2 px-2 text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
-            {text(language, '我的策略', 'My strategies')}
+          <div className="mb-2 flex items-center justify-between px-2">
+            <span className="text-xs font-medium uppercase tracking-wide text-nofx-text-muted">
+              {text(language, '我的策略', 'My strategies')}
+            </span>
+            <button
+              type="button"
+              onClick={() => void refreshStrategies()}
+              disabled={listRefreshing}
+              aria-label={text(
+                language,
+                '刷新策略列表',
+                'Refresh strategy list'
+              )}
+              title={text(language, '刷新策略列表', 'Refresh strategy list')}
+              className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${listRefreshing ? 'animate-spin' : ''}`}
+              />
+            </button>
           </div>
           <div className="space-y-2">
             {strategies.map((strategy) => (
@@ -849,7 +906,7 @@ export function StrategyStudioPage() {
         <main className="overflow-y-auto p-5">
           {selectedStrategy && aiConfig && coinSource && indicators && risk ? (
             <div className="mx-auto max-w-7xl space-y-4">
-              <section className="hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+              <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <input
@@ -885,7 +942,7 @@ export function StrategyStudioPage() {
                       </div>
                     ) : null}
                   </div>
-                  <div className="hidden flex-wrap gap-2">
+                  <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                     <button
                       type="button"
                       onClick={() => saveStrategy(true)}
@@ -937,15 +994,47 @@ export function StrategyStudioPage() {
               </section>
 
               <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                <div className="mb-2 text-sm font-semibold text-nofx-text">
+                  {text(
+                    language,
+                    '策略提示词（追加到 AI 决策提示词）',
+                    'Strategy prompt (appended to the AI decision prompt)'
+                  )}
+                </div>
+                <p className="mb-3 text-xs text-nofx-text-muted">
+                  {text(
+                    language,
+                    '保存后，这段文字会附加在内置决策提示词之后，指导 AI 每个周期的选币与持仓判断。',
+                    'Once saved, this text is appended after the built-in decision prompt and guides the AI\u2019s market selection and position calls every cycle.'
+                  )}
+                </p>
+                <textarea
+                  value={aiConfig.custom_prompt || ''}
+                  onChange={(event) =>
+                    patchAI({ custom_prompt: event.target.value })
+                  }
+                  placeholder={text(
+                    language,
+                    '例如：只交易干净的趋势；趋势与 K 线冲突时跳过入场。',
+                    'Example: only trade clean trends; skip entries when the trend conflicts with candles.'
+                  )}
+                  className="h-28 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+                />
+              </section>
+
+              <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2 text-sm font-semibold text-nofx-text">
                       <Sparkles className="h-4 w-4 text-nofx-gold" />
-                      Markets
+                      {text(language, '标的池', 'Markets')}
                     </div>
                     <div className="mt-1 text-xs text-nofx-text-muted">
-                      Pin up to 10 symbols for a fixed universe — or leave
-                      unpinned to follow the Hyperliquid main board
+                      {text(
+                        language,
+                        '固定最多 10 个标的组成固定标的池——或不固定，跟随 Hyperliquid 主板',
+                        'Pin up to 10 symbols for a fixed universe — or leave unpinned to follow the Hyperliquid main board'
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -960,7 +1049,7 @@ export function StrategyStudioPage() {
                       <RefreshCw
                         className={`h-3.5 w-3.5 ${symbolsLoading ? 'animate-spin' : ''}`}
                       />
-                      Refresh
+                      {text(language, '刷新', 'Refresh')}
                     </button>
                     {selectedSymbols.length > 0 ? (
                       <button
@@ -970,15 +1059,29 @@ export function StrategyStudioPage() {
                             static_coins: [],
                           })
                         }
-                        className="hidden rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text"
+                        className="rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text"
                       >
-                        Clear selected
+                        {text(language, '清空已选', 'Clear selected')}
                       </button>
                     ) : null}
                   </div>
                 </div>
 
-                <div className="hidden mb-4 flex-wrap gap-2">
+                <div className="relative mb-4">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-nofx-text-muted" />
+                  <input
+                    value={symbolQuery}
+                    onChange={(event) => setSymbolQuery(event.target.value)}
+                    placeholder={text(
+                      language,
+                      '搜索标的（如 BTC、SP500）',
+                      'Search symbols (e.g. BTC, SP500)'
+                    )}
+                    className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg py-2 pl-9 pr-3 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+                  />
+                </div>
+
+                <div className="mb-4 flex flex-wrap gap-2">
                   {scopeOptions.map((option) => {
                     const count =
                       option.value === 'all'
@@ -998,7 +1101,7 @@ export function StrategyStudioPage() {
                             : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper text-nofx-text-muted hover:text-nofx-text'
                         }`}
                       >
-                        {option.en}
+                        {text(language, option.zh, option.en)}
                         {count > 0 ? (
                           <span className="ml-2 opacity-70">{count}</span>
                         ) : null}
@@ -1007,7 +1110,7 @@ export function StrategyStudioPage() {
                   })}
                 </div>
 
-                <div className="hidden mb-4 gap-3 md:grid-cols-2">
+                <div className="mb-4 grid gap-3 md:grid-cols-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1023,16 +1126,22 @@ export function StrategyStudioPage() {
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="text-sm font-semibold text-nofx-text">
-                        Follow the Hyperliquid main board dynamically
+                        {text(
+                          language,
+                          '动态跟随 Hyperliquid 主板',
+                          'Follow the Hyperliquid main board dynamically'
+                        )}
                       </div>
                       {selectedSymbols.length === 0 ? (
                         <Check className="h-4 w-4 text-nofx-success" />
                       ) : null}
                     </div>
                     <div className="mt-2 text-xs text-nofx-text-muted">
-                      At runtime, trade the main board Top{' '}
-                      {coinSource.hyper_main_limit || 30}; the board refreshes
-                      each cycle.
+                      {text(
+                        language,
+                        `运行时交易主板 Top ${coinSource.hyper_main_limit || 30}；主板每个周期刷新。`,
+                        `At runtime, trade the main board Top ${coinSource.hyper_main_limit || 30}; the board refreshes each cycle.`
+                      )}
                     </div>
                   </button>
 
@@ -1046,7 +1155,7 @@ export function StrategyStudioPage() {
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="text-sm font-semibold text-nofx-text">
-                        Pinned universe
+                        {text(language, '固定标的池', 'Pinned universe')}
                       </div>
                       {selectedSymbols.length > 0 ? (
                         <Check className="h-4 w-4 text-nofx-gold" />
@@ -1054,17 +1163,33 @@ export function StrategyStudioPage() {
                     </div>
                     <div className="mt-2 text-xs text-nofx-text-muted">
                       {selectedSymbols.length > 0
-                        ? `${selectedSymbols.length} symbols fixed; trade only these.`
-                        : 'Autopilot follows the main board by default.'}
+                        ? text(
+                            language,
+                            `已固定 ${selectedSymbols.length} 个标的；只交易这些。`,
+                            `${selectedSymbols.length} symbols fixed; trade only these.`
+                          )
+                        : text(
+                            language,
+                            '默认由 Autopilot 跟随主板。',
+                            'Autopilot follows the main board by default.'
+                          )}
                     </div>
                   </button>
                 </div>
 
-                <div className="hidden mb-4 flex-wrap items-center gap-3">
+                <div className="mb-4 flex flex-wrap items-center gap-3">
                   <span className="text-sm text-nofx-text-muted">
                     {selectedSymbols.length > 0
-                      ? `${selectedSymbols.length} selected`
-                      : `Without manual picks, runtime uses the Hyperliquid main board Top ${coinSource.hyper_main_limit || 30}`}
+                      ? text(
+                          language,
+                          `已选 ${selectedSymbols.length} 个`,
+                          `${selectedSymbols.length} selected`
+                        )
+                      : text(
+                          language,
+                          `未手动选择时，运行时使用 Hyperliquid 主板 Top ${coinSource.hyper_main_limit || 30}`,
+                          `Without manual picks, runtime uses the Hyperliquid main board Top ${coinSource.hyper_main_limit || 30}`
+                        )}
                   </span>
                   {selectedSymbols.length === 0 ? (
                     <select
@@ -1122,7 +1247,7 @@ export function StrategyStudioPage() {
                           <span>
                             {item.mark_price
                               ? `$${item.mark_price.toFixed(2)}`
-                              : 'ready'}
+                              : text(language, '就绪', 'ready')}
                           </span>
                         </div>
                       </button>
@@ -1132,12 +1257,18 @@ export function StrategyStudioPage() {
 
                 {visibleSymbols.length === 0 && !symbolsLoading ? (
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-3 py-3 text-sm text-nofx-text-muted">
-                    No markets available.
+                    {symbolQuery.trim()
+                      ? text(
+                          language,
+                          '没有匹配的标的。',
+                          'No markets match your search.'
+                        )
+                      : text(language, '暂无可用市场。', 'No markets available.')}
                   </div>
                 ) : null}
               </section>
 
-              <details className="hidden rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
+              <details className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
                 <summary className="cursor-pointer text-sm font-semibold text-nofx-text">
                   {text(language, '高级设置', 'Advanced settings')}
                 </summary>
@@ -1322,23 +1453,6 @@ export function StrategyStudioPage() {
                   </div>
                 </div>
 
-                <div className="mt-4 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
-                  <div className="mb-2 text-sm font-semibold text-nofx-text">
-                    {text(language, '策略备注', 'Strategy note')}
-                  </div>
-                  <textarea
-                    value={aiConfig.custom_prompt || ''}
-                    onChange={(event) =>
-                      patchAI({ custom_prompt: event.target.value })
-                    }
-                    placeholder={text(
-                      language,
-                      '例如：只交易干净的趋势；趋势与 K 线冲突时跳过入场。',
-                      'Example: only trade clean trends; skip entries when the trend conflicts with candles.'
-                    )}
-                    className="h-28 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
-                  />
-                </div>
               </details>
             </div>
           ) : (
