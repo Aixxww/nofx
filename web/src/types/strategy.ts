@@ -213,3 +213,68 @@ export interface RiskControlConfig {
   min_risk_reward_ratio: number;   // Min take_profit / stop_loss ratio (AI guided)
   min_confidence: number;          // Min AI confidence to open position (AI guided)
 }
+
+// --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---
+
+export interface PreviewPromptResult {
+  system_prompt: string
+  prompt_variant: string
+  config_summary: {
+    coin_source: string
+    primary_tf: string
+    btc_eth_leverage: number
+    altcoin_leverage: number
+    max_positions: number
+  }
+}
+
+export interface TestRunCandidate {
+  symbol: string
+  sources?: string[]
+}
+
+export interface StrategyTestRunResult {
+  system_prompt: string
+  user_prompt: string
+  candidate_count: number
+  candidates: TestRunCandidate[]
+  prompt_variant: string
+  ai_response: string
+  ai_error?: string
+  note?: string
+}
+
+export interface TokenEstimateBreakdown {
+  system_prompt: number
+  market_data: number
+  ranking_data: number
+  quant_data: number
+  fixed_overhead: number
+}
+
+export interface TokenEstimateModelLimit {
+  name: string
+  context_limit: number
+  usage_pct: number
+  level: string
+}
+
+export interface TokenEstimate {
+  total: number
+  breakdown: TokenEstimateBreakdown
+  model_limits: TokenEstimateModelLimit[]
+  suggestions?: string[]
+}
+
+/** One decision parsed out of a test-run AI response (kernel.Decision shape). */
+export interface TestRunDecision {
+  symbol: string
+  action: string
+  leverage?: number
+  position_size_usd?: number
+  stop_loss?: number
+  take_profit?: number
+  confidence?: number
+  risk_usd?: number
+  reasoning?: string
+}

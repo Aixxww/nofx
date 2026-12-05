@@ -983,6 +983,23 @@ export const translations = {
       exchangeCreateFailed: 'Failed to create exchange account',
     },
 
+    // P19: trader-level prompt override + balance sync
+    p19: {
+      syncBalance: 'Sync balance',
+      syncBalanceSuccess: 'Balance synced: {balance} USDT ({change}%)',
+      syncBalanceFailed: 'Balance sync failed',
+      traderPromptTitle: 'Trader-level prompt override',
+      traderPromptHint:
+        'Trader-level prompt takes precedence over the strategy prompt: by default it is appended after the strategy-generated prompt; with "Replace base prompt" on, it replaces the strategy prompt entirely.',
+      traderPromptPlaceholder:
+        'Extra directives for this trader only, e.g. never trade on Mondays; halve position sizes.',
+      promptAppendMode: 'Append',
+      promptOverrideMode: 'Replace base prompt',
+      savePrompt: 'Save prompt',
+      promptSaved: 'Trader prompt saved',
+      promptSaveFailed: 'Failed to save trader prompt',
+    },
+
     // ModelConfigModal
     modelConfig: {
       selectModel: 'Select Model',
@@ -3111,6 +3128,23 @@ export const translations = {
       exchangeCreateFailed: '创建交易所账户失败',
     },
 
+    // P19: trader-level prompt override + balance sync
+    p19: {
+      syncBalance: '同步余额',
+      syncBalanceSuccess: '余额已同步：{balance} USDT（{change}%）',
+      syncBalanceFailed: '余额同步失败',
+      traderPromptTitle: '交易员级提示词覆盖',
+      traderPromptHint:
+        '交易员级提示词优先于策略提示词：默认追加在策略生成的提示词之后；开启「覆盖基础提示词」后，将完全替代策略提示词。',
+      traderPromptPlaceholder:
+        '仅对这个交易员生效的额外指令，例如：周一不交易；仓位减半。',
+      promptAppendMode: '追加',
+      promptOverrideMode: '覆盖基础提示词',
+      savePrompt: '保存提示词',
+      promptSaved: '交易员提示词已保存',
+      promptSaveFailed: '交易员提示词保存失败',
+    },
+
     modelConfig: {
       selectModel: '选择模型',
       configure: '配置',
@@ -5153,6 +5187,23 @@ export const translations = {
       creatingExchange: 'Membuat akun exchange...',
       exchangeCreated: 'Akun exchange dibuat',
       exchangeCreateFailed: 'Gagal membuat akun exchange',
+    },
+
+    // P19: trader-level prompt override + balance sync (id mirrors en per product decision)
+    p19: {
+      syncBalance: 'Sync balance',
+      syncBalanceSuccess: 'Balance synced: {balance} USDT ({change}%)',
+      syncBalanceFailed: 'Balance sync failed',
+      traderPromptTitle: 'Trader-level prompt override',
+      traderPromptHint:
+        'Trader-level prompt takes precedence over the strategy prompt: by default it is appended after the strategy-generated prompt; with "Replace base prompt" on, it replaces the strategy prompt entirely.',
+      traderPromptPlaceholder:
+        'Extra directives for this trader only, e.g. never trade on Mondays; halve position sizes.',
+      promptAppendMode: 'Append',
+      promptOverrideMode: 'Replace base prompt',
+      savePrompt: 'Save prompt',
+      promptSaved: 'Trader prompt saved',
+      promptSaveFailed: 'Failed to save trader prompt',
     },
 
     modelConfig: {

@@ -17,6 +17,8 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
+import { api } from '../../lib/api'
+import { toast } from 'sonner'
 import { NofxSelect } from '../ui/select'
 
 // Extract the name part after the underscore
@@ -87,6 +89,11 @@ export function TraderConfigModal({
   })
   const [isSaving, setIsSaving] = useState(false)
   const [strategies, setStrategies] = useState<Strategy[]>([])
+  // Trader-level prompt override (edit mode only; saved through its own
+  // endpoint, PUT /traders/:id/prompt, so it also reaches a running trader)
+  const [promptText, setPromptText] = useState('')
+  const [promptOverride, setPromptOverride] = useState(false)
+  const [promptSaving, setPromptSaving] = useState(false)
 
   // Fetch the user's strategy list
   useEffect(() => {
@@ -129,6 +136,8 @@ export function TraderConfigModal({
         ...traderData,
         strategy_id: traderData.strategy_id || '',
       })
+      setPromptText(traderData.custom_prompt || '')
+      setPromptOverride(!!traderData.override_base_prompt)
     } else if (!isEditMode) {
       setFormData({
         trader_name: '',
@@ -172,6 +181,21 @@ export function TraderConfigModal({
       console.error(t('saveFailed', language) + ':', error)
     } finally {
       setIsSaving(false)
+    }
+  }
+
+  const handleSavePrompt = async () => {
+    const traderId = traderData?.trader_id
+    if (!traderId) return
+    setPromptSaving(true)
+    try {
+      await api.updateTraderPrompt(traderId, promptText, promptOverride)
+      toast.success(t('p19.promptSaved', language))
+    } catch (error) {
+      console.error('Failed to save trader prompt:', error)
+      toast.error(t('p19.promptSaveFailed', language))
+    } finally {
+      setPromptSaving(false)
     }
   }
 
@@ -554,6 +578,64 @@ export function TraderConfigModal({
               </div>
             </div>
           </div>
+
+          {/* Trader-level prompt override (edit mode only — the endpoint
+              targets an existing trader and applies immediately) */}
+          {isEditMode && traderData?.trader_id && (
+            <div className="bg-nofx-bg border border-nofx-gold/20 rounded-lg p-5">
+              <h3 className="text-lg font-semibold text-nofx-text mb-3 flex items-center gap-2">
+                <span className="text-nofx-gold">4</span>{' '}
+                {t('p19.traderPromptTitle', language)}
+              </h3>
+              <p className="text-xs text-nofx-text-muted mb-4">
+                {t('p19.traderPromptHint', language)}
+              </p>
+              <div className="space-y-4">
+                <textarea
+                  value={promptText}
+                  onChange={(e) => setPromptText(e.target.value)}
+                  placeholder={t('p19.traderPromptPlaceholder', language)}
+                  className="h-28 w-full resize-none px-3 py-2 bg-nofx-bg-lighter border border-nofx-gold/20 rounded-sm text-nofx-text focus:border-nofx-gold focus:outline-hidden"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPromptOverride(false)}
+                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                      !promptOverride
+                        ? 'bg-nofx-gold text-white'
+                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
+                    }`}
+                  >
+                    {t('p19.promptAppendMode', language)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptOverride(true)}
+                    className={`flex-1 px-3 py-2 rounded text-sm ${
+                      promptOverride
+                        ? 'bg-nofx-gold text-white'
+                        : 'bg-nofx-bg-lighter text-nofx-text-muted border border-nofx-gold/20'
+                    }`}
+                  >
+                    {t('p19.promptOverrideMode', language)}
+                  </button>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePrompt()}
+                    disabled={promptSaving}
+                    className="px-5 py-2 bg-nofx-gold text-white rounded-lg hover:bg-nofx-gold/90 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium"
+                  >
+                    {promptSaving
+                      ? t('aiTradersToast.saving', language)
+                      : t('p19.savePrompt', language)}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}

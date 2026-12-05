@@ -70,6 +70,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     null
   )
   const [editingTrader, setEditingTrader] = useState<any>(null)
+  const [syncingTraderId, setSyncingTraderId] = useState<string | null>(null)
   const [allModels, setAllModels] = useState<AIModel[]>([])
   const [allExchanges, setAllExchanges] = useState<Exchange[]>([])
   const [exchangeAccountStates, setExchangeAccountStates] = useState<
@@ -359,6 +360,25 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         return
       }
       toast.error(t('operationFailed', language))
+    }
+  }
+
+  const handleSyncBalance = async (traderId: string) => {
+    setSyncingTraderId(traderId)
+    try {
+      const result = await api.syncBalance(traderId)
+      toast.success(
+        t('p19.syncBalanceSuccess', language, {
+          balance: result.new_balance.toFixed(2),
+          change: `${result.change_percent >= 0 ? '+' : ''}${result.change_percent.toFixed(2)}`,
+        })
+      )
+      await mutateTraders()
+    } catch (error) {
+      console.error('Failed to sync balance:', error)
+      toast.error(t('p19.syncBalanceFailed', language))
+    } finally {
+      setSyncingTraderId(null)
     }
   }
 
@@ -926,6 +946,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 onTraderSelect={onTraderSelect}
                 onNavigate={(path) => navigate(path)}
                 onEditTrader={handleEditTrader}
+                onSyncBalance={handleSyncBalance}
+                syncingTraderId={syncingTraderId}
                 onToggleTrader={handleToggleTrader}
                 onToggleCompetition={handleToggleCompetition}
                 onDeleteTrader={handleDeleteTrader}

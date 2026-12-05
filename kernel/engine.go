@@ -189,6 +189,14 @@ type OIDeltaData struct {
 type StrategyEngine struct {
 	config *store.StrategyConfig
 	board  *localdata.Provider
+
+	// Trader-level prompt override, pushed in by the owning AutoTrader via
+	// SetTraderPrompt. Empty means "no override" and BuildSystemPrompt is
+	// byte-identical to the strategy-only prompt. Engines created ad hoc
+	// (strategy preview / test-run API) never have this set: those tools are
+	// strategy-scoped by design.
+	traderPrompt         string
+	traderPromptOverride bool
 }
 
 // NewStrategyEngine creates a strategy execution engine. Market-wide data
@@ -200,6 +208,17 @@ func NewStrategyEngine(config *store.StrategyConfig) *StrategyEngine {
 		config: config,
 		board:  localdata.Default(),
 	}
+}
+
+// SetTraderPrompt records the trader-level prompt override for this engine.
+// Semantics (restored from the original custom-prompt decision flow):
+//   - override=false: the trader text is appended after every strategy-level
+//     section of the system prompt, so it is the final word on conflicts.
+//   - override=true with non-empty text: the trader text replaces the
+//     generated system prompt entirely.
+func (e *StrategyEngine) SetTraderPrompt(prompt string, override bool) {
+	e.traderPrompt = prompt
+	e.traderPromptOverride = override
 }
 
 func (e *StrategyEngine) usesHyperliquidNativeUniverse() bool {

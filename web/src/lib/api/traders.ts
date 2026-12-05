@@ -100,13 +100,36 @@ export const traderApi = {
 
   async updateTraderPrompt(
     traderId: string,
-    customPrompt: string
+    customPrompt: string,
+    overrideBasePrompt = false
   ): Promise<void> {
     const result = await httpClient.put(
       `${API_BASE}/traders/${traderId}/prompt`,
-      { custom_prompt: customPrompt }
+      { custom_prompt: customPrompt, override_base_prompt: overrideBasePrompt }
     )
     if (!result.success) throw new Error('Failed to update custom prompt')
+  },
+
+  async syncBalance(traderId: string): Promise<{
+    message: string
+    old_balance: number
+    new_balance: number
+    change_percent: number
+    change_type: string
+  }> {
+    const result = await httpClient.request<{
+      message: string
+      old_balance: number
+      new_balance: number
+      change_percent: number
+      change_type: string
+    }>(`${API_BASE}/traders/${traderId}/sync-balance`, {
+      method: 'POST',
+      timeout: TRADER_LIFECYCLE_TIMEOUT_MS,
+      silent: true,
+    })
+    if (!result.success) throw new Error('Failed to sync balance')
+    return result.data!
   },
 
   async getTraderConfig(

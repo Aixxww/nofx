@@ -8,6 +8,7 @@ import {
   EyeOff,
   Copy,
   Check,
+  RefreshCw,
 } from 'lucide-react'
 import type { TraderInfo, Exchange } from '../../types'
 import type { Language } from '../../i18n/translations'
@@ -33,6 +34,8 @@ interface TradersListProps {
   onTraderSelect?: (traderId: string) => void
   onNavigate: (path: string) => void
   onEditTrader: (traderId: string) => void
+  onSyncBalance?: (traderId: string) => void
+  syncingTraderId?: string | null
   onToggleTrader: (traderId: string, running: boolean) => void
   onToggleCompetition: (traderId: string, currentShowInCompetition: boolean) => void
   onDeleteTrader: (traderId: string) => void
@@ -52,6 +55,8 @@ export function TradersList({
   onTraderSelect,
   onNavigate,
   onEditTrader,
+  onSyncBalance,
+  syncingTraderId,
   onToggleTrader,
   onToggleCompetition,
   onDeleteTrader,
@@ -88,6 +93,8 @@ export function TradersList({
               onTraderSelect={onTraderSelect}
               onNavigate={onNavigate}
               onEditTrader={onEditTrader}
+              onSyncBalance={onSyncBalance}
+              syncingTraderId={syncingTraderId}
               onToggleTrader={onToggleTrader}
               onToggleCompetition={onToggleCompetition}
               onDeleteTrader={onDeleteTrader}
@@ -179,6 +186,8 @@ function TraderRow({
   onTraderSelect,
   onNavigate,
   onEditTrader,
+  onSyncBalance,
+  syncingTraderId,
   onToggleTrader,
   onToggleCompetition,
   onDeleteTrader,
@@ -193,6 +202,8 @@ function TraderRow({
   onTraderSelect?: (traderId: string) => void
   onNavigate: (path: string) => void
   onEditTrader: (traderId: string) => void
+  onSyncBalance?: (traderId: string) => void
+  syncingTraderId?: string | null
   onToggleTrader: (traderId: string, running: boolean) => void
   onToggleCompetition: (traderId: string, currentShowInCompetition: boolean) => void
   onDeleteTrader: (traderId: string) => void
@@ -351,6 +362,24 @@ function TraderRow({
             <Pencil className="w-3 h-3 md:w-4 md:h-4" />
             {t('edit', language)}
           </button>
+
+          {onSyncBalance && (
+            <button
+              onClick={() => onSyncBalance(trader.trader_id)}
+              disabled={syncingTraderId === trader.trader_id}
+              className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap flex items-center gap-1"
+              style={{
+                background: 'rgba(41,91,232, 0.1)',
+                color: '#295be8',
+              }}
+              title={t('p19.syncBalance', language)}
+            >
+              <RefreshCw
+                className={`w-3 h-3 md:w-4 md:h-4 ${syncingTraderId === trader.trader_id ? 'animate-spin' : ''}`}
+              />
+              {t('p19.syncBalance', language)}
+            </button>
+          )}
 
           <button
             onClick={() =>

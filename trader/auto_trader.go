@@ -365,6 +365,7 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	at.config.StrategyConfig = strategyConfig
 	at.config.StrategyConfigRaw = strategy.Config
 	at.strategyEngine = kernel.NewStrategyEngine(strategyConfig)
+	at.pushTraderPromptToEngine()
 	at.logInfof("🔄 Strategy config refreshed from DB: %s", strategy.Name)
 	return nil
 }
@@ -553,11 +554,24 @@ func (at *AutoTrader) SetShowInCompetition(show bool) {
 // SetCustomPrompt sets custom trading strategy prompt
 func (at *AutoTrader) SetCustomPrompt(prompt string) {
 	at.customPrompt = prompt
+	at.pushTraderPromptToEngine()
 }
 
 // SetOverrideBasePrompt sets whether to override base prompt
 func (at *AutoTrader) SetOverrideBasePrompt(override bool) {
 	at.overrideBasePrompt = override
+	at.pushTraderPromptToEngine()
+}
+
+// pushTraderPromptToEngine forwards the trader-level prompt override to the
+// strategy engine, which is where the system prompt is actually built. The
+// AutoTrader fields alone were write-only for a long time (set at load and
+// via the API, never read); the engine is the single consumption point, and
+// every engine (re)creation must re-apply the current values.
+func (at *AutoTrader) pushTraderPromptToEngine() {
+	if at.strategyEngine != nil {
+		at.strategyEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
+	}
 }
 
 // GetSystemPromptTemplate gets current system prompt template name (from strategy config)

@@ -16,6 +16,15 @@ import (
 
 // BuildSystemPrompt builds System Prompt according to strategy configuration
 func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string) string {
+	// Trader-level prompt override with override-base enabled: the trader
+	// text replaces the generated system prompt entirely. This is the
+	// semantics the original custom-prompt flow shipped with; it is an
+	// explicit opt-in on the trader record and never set on engines built
+	// for the strategy preview / test-run tools.
+	if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
+		return e.traderPrompt
+	}
+
 	var sb strings.Builder
 	riskControl := e.config.RiskControl
 	promptSections := e.config.PromptSections
@@ -171,6 +180,20 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		} else {
 			sb.WriteString("Note: the above personalized strategy supplements the basic rules and may not violate the core risk controls.\n")
 		}
+	}
+
+	// 9. Trader-level directive. Set via the trader record (PUT
+	// /traders/:id/prompt), it is appended after every strategy-level
+	// section — including the strategy's own custom prompt above — so on
+	// conflict the trader text is the final word. It goes through the same
+	// English-only filter as the other editable sections: the model
+	// contract stays language-stable. (The override-base case returned
+	// earlier and never reaches this point.)
+	if traderDirective := englishOnlyPromptSection(e.traderPrompt); traderDirective != "" {
+		sb.WriteString("\n# 📌 Trader Directive\n\n")
+		sb.WriteString(traderDirective)
+		sb.WriteString("\n\n")
+		sb.WriteString("Note: the above directive is set at the trader level, supplements the strategy rules above and takes precedence over them where they conflict; it may not violate the core risk controls.\n")
 	}
 
 	return sb.String()

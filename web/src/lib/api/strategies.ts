@@ -1,6 +1,9 @@
 import type {
+  PreviewPromptResult,
   Strategy,
   StrategyConfig,
+  StrategyTestRunResult,
+  TokenEstimate,
 } from '../../types'
 import { API_BASE, httpClient } from './helpers'
 
@@ -67,6 +70,59 @@ export const strategyApi = {
   async duplicateStrategy(strategyId: string): Promise<Strategy> {
     const result = await httpClient.post<Strategy>(`${API_BASE}/strategies/${strategyId}/duplicate`)
     if (!result.success) throw new Error('Failed to duplicate strategy')
+    return result.data!
+  },
+
+  /**
+   * Preview the full system prompt the given (working) config would
+   * generate. Pure computation on the server — no AI call, no trading.
+   */
+  async previewPrompt(config: StrategyConfig): Promise<PreviewPromptResult> {
+    const result = await httpClient.request<PreviewPromptResult>(
+      `${API_BASE}/strategies/preview-prompt`,
+      { method: 'POST', data: { config }, silent: true }
+    )
+    if (!result.success) throw new Error('Failed to preview prompt')
+    return result.data!
+  },
+
+  /**
+   * Run one analysis cycle for the given config WITHOUT executing anything:
+   * the server builds the real prompts from live market data and, when a
+   * model is selected, asks the AI for its decisions. The endpoint has no
+   * order-execution path — it only returns the AI's response text.
+   */
+  async testRunStrategy(
+    config: StrategyConfig,
+    aiModelId?: string
+  ): Promise<StrategyTestRunResult> {
+    const result = await httpClient.request<StrategyTestRunResult>(
+      `${API_BASE}/strategies/test-run`,
+      {
+        method: 'POST',
+        data: {
+          config,
+          ai_model_id: aiModelId || '',
+          run_real_ai: !!aiModelId,
+        },
+        timeout: 180_000,
+        silent: true,
+      }
+    )
+    if (!result.success) throw new Error('Failed to run strategy test run')
+    return result.data!
+  },
+
+  /**
+   * Estimate the per-cycle prompt token usage of a config (pure
+   * computation, input side only).
+   */
+  async estimateTokens(config: StrategyConfig): Promise<TokenEstimate> {
+    const result = await httpClient.request<TokenEstimate>(
+      `${API_BASE}/strategies/estimate-tokens`,
+      { method: 'POST', data: { config }, silent: true }
+    )
+    if (!result.success) throw new Error('Failed to estimate tokens')
     return result.data!
   },
 }

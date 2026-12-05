@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../contexts/AuthContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { DeepVoidBackground } from '../components/common/DeepVoidBackground'
+import { StrategyValidationPanel } from '../components/strategy/StrategyValidationPanel'
 import { api } from '../lib/api'
 import { confirmToast, notify } from '../lib/notify'
 import type {
@@ -1021,6 +1022,12 @@ export function StrategyStudioPage() {
                   className="h-28 w-full resize-none rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
                 />
               </section>
+
+              <StrategyValidationPanel
+                key={selectedStrategy.id}
+                config={simplifyConfig(editingConfig)}
+                language={language}
+              />
 
               <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
