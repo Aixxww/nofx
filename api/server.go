@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"nofx/auth"
+	"nofx/backtest"
 	"nofx/crypto"
 	"nofx/logger"
 	"nofx/manager"
@@ -31,6 +32,7 @@ type Server struct {
 	traderManager             *manager.TraderManager
 	store                     *store.Store
 	cryptoHandler             *CryptoHandler
+	backtestManager           *backtest.Manager
 	exchangeAccountStateCache *ExchangeAccountStateCache
 	httpServer                *http.Server
 	port                      int
@@ -70,6 +72,14 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 	s.setupRoutes()
 
 	return s
+}
+
+// SetBacktestManager attaches the backtest manager (P21 restored module).
+// Kept as a setter so the NewServer signature used by existing tests and
+// callers stays unchanged; backtest handlers nil-check the manager and
+// return 503 when it is not attached.
+func (s *Server) SetBacktestManager(m *backtest.Manager) {
+	s.backtestManager = m
 }
 
 // corsMiddleware returns a CORS handler. Origins come from CORS_ALLOWED_ORIGINS
@@ -204,6 +214,10 @@ func (s *Server) setupRoutes() {
 		// Routes requiring authentication
 		protected := api.Group("/", s.authMiddleware())
 		s.registerPlanning(api, protected)
+
+		// Backtest routes (P21 restored module; handlers 503 when no
+		// backtest manager is attached)
+		s.registerBacktestRoutes(protected.Group("/backtest"))
 		{
 			// Logout (add to blacklist)
 			s.route(protected, "POST", "/logout", "Logout (blacklist token)", s.handleLogout)

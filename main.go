@@ -4,6 +4,7 @@ import (
 	"context"
 	"nofx/api"
 	"nofx/auth"
+	"nofx/backtest"
 	"nofx/config"
 	"nofx/crypto"
 	"nofx/logger"
@@ -89,6 +90,21 @@ func main() {
 	}
 	defer st.Close()
 
+	// Backtest module (P21 restored): persistence runs on the same
+	// database as the rest of the store; run history is restored so
+	// past runs stay visible across restarts. AI credentials are NOT
+	// taken from the environment — each run resolves its model from
+	// the store's AI model records at start time (see api/backtest.go).
+	backtestManager := backtest.NewManager(nil)
+	if sqlDB, derr := st.GormDB().DB(); derr == nil {
+		backtest.UseDatabaseWithType(sqlDB, st.DBType() == store.DBTypePostgres)
+		if err := backtestManager.RestoreRuns(); err != nil {
+			logger.Warnf("⚠️ Failed to restore backtest history: %v", err)
+		}
+	} else {
+		logger.Warnf("⚠️ Backtest persistence unavailable: %v", derr)
+	}
+
 	// Local market data (P6): the AI500 board and market-wide rankings are
 	// computed in-process from Binance public snapshots persisted in the
 	// main database — no upstream data API, no API key. The refresh service
@@ -161,6 +177,7 @@ func main() {
 
 	// Start API server
 	server := api.NewServer(traderManager, st, cryptoService, cfg.APIServerPort)
+	server.SetBacktestManager(backtestManager)
 
 	go func() {
 		if err := server.Start(); err != nil {
