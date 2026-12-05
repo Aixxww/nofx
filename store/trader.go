@@ -137,6 +137,9 @@ func (s *TraderStore) Update(trader *Trader) error {
 		"custom_prompt":          trader.CustomPrompt,
 		"override_base_prompt":   trader.OverrideBasePrompt,
 		"system_prompt_template": trader.SystemPromptTemplate,
+		// Map-based updates write zero values, so setting the daily-loss
+		// limit back to 0 (disable) persists correctly.
+		"max_daily_loss": trader.MaxDailyLoss,
 	}
 
 	// Only update these if > 0
