@@ -55,36 +55,50 @@ import {
   type AccountObservation,
 } from '../lib/frontierWorkspace'
 import './TradingPlanningPage.css'
+import { useLanguage } from '../contexts/LanguageContext'
+import { t } from '../i18n/translations'
 const format = (n: string | number) =>
   Number(n).toLocaleString('en-US', { maximumFractionDigits: 8 })
-const states: Record<string, string> = {
-  draft: 'Awaiting approval',
-  approved: 'Approved',
-  running: 'Running',
-  position_open: 'Position open',
-  stopping: 'Stop further entries',
-  needs_attention: 'Needs reconciliation',
-  completed: 'Completed',
-  cancelled: 'Cancelled',
-  expired: 'Expired',
+// P14: run/order state labels live in p14.page (state*/os* keys).
+const stateKeys: Record<string, string> = {
+  draft: 'stateDraft',
+  approved: 'stateApproved',
+  running: 'stateRunning',
+  position_open: 'statePositionOpen',
+  stopping: 'stateStopping',
+  needs_attention: 'stateNeedsAttention',
+  completed: 'stateCompleted',
+  cancelled: 'stateCancelled',
+  expired: 'stateExpired',
 }
-const orderStates: Record<string, string> = {
-  scheduled: 'Scheduled',
-  submitting: 'Submitting',
-  UNKNOWN: 'Unconfirmed receipt',
-  NEW: 'Open',
-  PARTIALLY_FILLED: 'Partially filled',
-  FILLED: 'Filled',
-  CANCELED: 'Cancelled',
-  REJECTED: 'Rejected',
-  EXPIRED: 'Expired',
-  TRIGGERED: 'Triggered · verify fills',
+const orderStateKeys: Record<string, string> = {
+  scheduled: 'osScheduled',
+  submitting: 'osSubmitting',
+  UNKNOWN: 'osUnknown',
+  NEW: 'osNew',
+  PARTIALLY_FILLED: 'osPartial',
+  FILLED: 'osFilled',
+  CANCELED: 'osCanceled',
+  REJECTED: 'osRejected',
+  EXPIRED: 'osExpired',
+  TRIGGERED: 'osTriggered',
 }
 interface ChatMessage {
   role: 'user' | 'assistant' | 'error'
   content: string
 }
 export function TradingPlanningPage() {
+  const { language } = useLanguage()
+  const tp = (key: string, params?: Record<string, string | number>) =>
+    t('p14.page.' + key, language, params)
+  const stateLabel = (state: string) =>
+    stateKeys[state] ? tp(stateKeys[state]) : state
+  const orderStateLabel = (state: string) =>
+    orderStateKeys[state] ? tp(orderStateKeys[state]) : state
+  const sideWord = (side: string) =>
+    side === 'long'
+      ? t('p14.term.longWord', language)
+      : t('p14.term.shortWord', language)
   const [observation, setObservation] = useState<AccountObservation | null>(
     null
   )
@@ -142,13 +156,12 @@ export function TradingPlanningPage() {
     [extrasOpen, setExtrasOpen] = useState(false),
     [builder, setBuilder] = useState(false),
     [builderIdea, setBuilderIdea] = useState<Idea>({
-      name: 'Custom plan',
+      name: tp('customPlan'),
       side: 'long',
       entry: '',
       stop: '',
       target: '',
-      rationale:
-        'User-defined conditional prices, subject to mathematical validation; neither approved nor executed.',
+      rationale: tp('customRationale'),
       execution: { kind: 'limit' },
     }),
     [levels, setLevels] = useState('')
@@ -226,9 +239,7 @@ export function TradingPlanningPage() {
     pendingIntent.current = null
     if (!intent) return
     if (intent.venue !== venue || intent.symbol !== symbol) {
-      setOrderNotice(
-        'Connection saved. Choose a plan for the current market to continue.'
-      )
+      setOrderNotice(tp('connectionSaved'))
       return
     }
     if (step === 'ai' && intent.text) void send(intent.text, intent.compare)
@@ -524,8 +535,8 @@ export function TradingPlanningPage() {
   }
   function manualEntry(side: 'long' | 'short') {
     setBuilderIdea({
-      name: `Manual ${symbol} ${side}`,
-      rationale: 'User-created manual limit entry',
+      name: tp('manualName', { symbol, side }),
+      rationale: tp('manualRationale'),
       side,
       entry: price === '—' ? '' : price,
       stop: '',
@@ -549,9 +560,7 @@ export function TradingPlanningPage() {
     }
     const context = chart.current?.context()
     if (!context || context.venue !== venue || context.symbol !== symbol) {
-      setError(
-        'The chart is still switching markets. Try again once it is ready.'
-      )
+      setError(tp('chartSwitching'))
       return
     }
     // A locked trade is immutable, but it must not lock the whole workspace.
@@ -579,7 +588,7 @@ export function TradingPlanningPage() {
     setInstruction('')
     resetTurn()
     chatFollow.current = true
-    setStatus('Reading current market context…')
+    setStatus(tp('readingContext'))
     setMessages((m) => [
       ...(separateDraft ? [] : m),
       { role: 'user', content: text },
@@ -614,7 +623,7 @@ export function TradingPlanningPage() {
         controller.signal,
         (event) => {
           streamStarted = true
-          setTrace((items) => recordActivity(items, event))
+          setTrace((items) => recordActivity(items, event, undefined, language))
           if (event.type === 'planning_sizing')
             setOrderNotice(String(event.data.message))
           if (event.type === 'assistant')
@@ -623,18 +632,19 @@ export function TradingPlanningPage() {
               { role: 'assistant', content: String(event.data.message) },
             ])
           if (event.type === 'error') {
-            const message = formatRequestError(String(event.data.message), 'en')
+            const message = formatRequestError(String(event.data.message), language)
             setError(message)
           }
           if (event.type === 'status') setStatus(String(event.data.message))
           if (event.type === 'iteration')
             setStatus(
-              `Planning round ${event.data.round} of ${event.data.max_rounds}`
+              tp('roundStatus', {
+                round: String(event.data.round),
+                max: String(event.data.max_rounds),
+              })
             )
           if (event.type === 'outcome' && Number(event.data.drafts) === 0) {
-            setStatus(
-              'Planning completed without a validated draft. Review the explanation.'
-            )
+            setStatus(tp('noDraftStatus'))
             if (waiting && event.data.stop_reason === 'completed') {
               rememberBatch({ ...generation, waiting: true }, batchKey)
               setSelected('')
@@ -712,21 +722,21 @@ export function TradingPlanningPage() {
     } catch (e) {
       if (!controller.signal.aborted) {
         if (!streamStarted) setMessages(separateDraft ? [] : messages)
-        const message = formatRequestError(e, 'en')
+        const message = formatRequestError(e, language)
         setError(message)
         setTrace((items) =>
-          recordActivity(items, { type: 'error', data: { message } })
+          recordActivity(items, { type: 'error', data: { message } }, undefined, language)
         )
       }
     } finally {
       if (controller.signal.aborted)
         setTrace((items) =>
-          recordActivity(items, { type: 'cancelled', data: {} })
+          recordActivity(items, { type: 'cancelled', data: {} }, undefined, language)
         )
       setBusy(false)
       setPlanningBusy(false)
       setStatus(
-        controller.signal.aborted ? 'Planning stopped' : 'Planning finished'
+        controller.signal.aborted ? tp('planningStopped') : tp('planningFinished')
       )
       await reload().catch(() => {})
       await refreshHistory().catch(() => {})
@@ -768,9 +778,7 @@ export function TradingPlanningPage() {
         } else if (
           !['completed', 'cancelled', 'expired'].includes(checked.state)
         ) {
-          throw new Error(
-            'The previous trade is still active. Review Positions & orders below before placing another.'
-          )
+          throw new Error(tp('previousActive'))
         }
         checkingPreviousTrade = false
       }
@@ -846,9 +854,7 @@ export function TradingPlanningPage() {
       const checked = await planningAPI<LiveRun>('check-status', { id: r.id })
       await reload()
       setOrderNotice(
-        checked.state === 'completed'
-          ? 'Previous trade is closed. Your account is ready for a new order. Review a plan when you are ready.'
-          : ''
+        checked.state === 'completed' ? tp('previousClosed') : ''
       )
     } catch (e) {
       setTradeCheckError({
@@ -936,7 +942,7 @@ export function TradingPlanningPage() {
       : (currentBatch?.deferred || []).map((entry) => ({
           id: `deferred_${entry.kind}`,
           kind: entry.kind,
-          name: 'Wait for entry conditions',
+          name: tp('waitEntryConditions'),
           status: 'deferred',
           reason: entry.reason,
         }))
@@ -957,31 +963,31 @@ export function TradingPlanningPage() {
         {compare.includes(r.plan.id)
           ? String.fromCharCode(65 + compare.indexOf(r.plan.id)) + ' · '
           : ''}
-        {r.plan.idea.side === 'long' ? '↗ Long' : '↘ Short'} ·{' '}
+        {r.plan.idea.side === 'long' ? tp('cardLong') : tp('cardShort')} ·{' '}
         {r.plan.idea.execution.kind === 'market'
-          ? 'Market'
+          ? tp('kindMarket')
           : r.plan.idea.execution.kind === 'ladder'
-            ? 'Price ladder'
+            ? tp('kindLadder')
             : r.plan.idea.execution.kind === 'twap'
-              ? 'TWAP'
-              : 'Single limit'}
+              ? tp('kindTwap')
+              : tp('kindLimit')}
       </span>
       <strong>{r.plan.idea.name}</strong>
-      <span>Entry {format(r.plan.idea.entry)}</span>
+      <span>{tp('cardEntry', { price: format(r.plan.idea.entry) })}</span>
       <div>
         <span>
-          Planned loss <b>{format(r.plan.risk)}</b>
+          {tp('cardPlannedLoss')} <b>{format(r.plan.risk)}</b>
         </span>
         <span>
-          Net reward/risk <b>{Number(r.plan.reward_risk).toFixed(2)} : 1</b>
+          {tp('cardNetRR')} <b>{Number(r.plan.reward_risk).toFixed(2)} : 1</b>
         </span>
       </div>
       <small>
         {r.state === 'draft' && outsideEntryPolicy(r.plan)
-          ? 'Outside AI500 long-only policy · generate a new plan'
+          ? tp('outsidePolicy')
           : expired(r.plan, clock) && r.state === 'draft'
-            ? 'Expired · replan'
-            : states[r.state] || r.state}
+            ? tp('expiredReplan')
+            : stateLabel(r.state)}
       </small>
     </button>
   )
@@ -990,17 +996,17 @@ export function TradingPlanningPage() {
       <div className="planning-heading">
         <div>
           <h1>Frontier</h1>
-          <p>Your market. Your next move.</p>
+          <p>{tp('tagline')}</p>
         </div>
-        <nav className="frontier-workflow" aria-label="How Frontier works">
+        <nav className="frontier-workflow" aria-label={tp('workflowAria')}>
           <span data-active={!current && !turnPlanIDs.length}>
-            <b>1</b> Explore the market
+            <b>1</b> {tp('stepExplore')}
           </span>
           <span data-active={!current && turnPlanIDs.length > 0}>
-            <b>2</b> Compare plans
+            <b>2</b> {tp('stepCompare')}
           </span>
           <span data-active={Boolean(current)}>
-            <b>3</b> Review & trade
+            <b>3</b> {tp('stepReview')}
           </span>
         </nav>
         <a
@@ -1011,15 +1017,15 @@ export function TradingPlanningPage() {
             showSection('account')
           }}
         >
-          Positions & orders ↓
+          {tp('positionsLink')}
         </a>
-        <Link to={ROUTES.settings}>Settings ↗</Link>
+        <Link to={ROUTES.settings}>{tp('settingsLink')}</Link>
       </div>
       <div className="planning-toolbar">
         <div className="frontier-toolbar-field">
-          <span>Exchange</span>
+          <span>{tp('exchangeLabel')}</span>
           <select
-            aria-label="Market venue"
+            aria-label={tp('venueAria')}
             value={venue}
             disabled={busy}
             onChange={(e) =>
@@ -1029,15 +1035,15 @@ export function TradingPlanningPage() {
               )
             }
           >
-            <option value="binance">Binance · USDT perpetual</option>
-            <option value="hyperliquid">Hyperliquid · perpetual</option>
-            <option value="okx">OKX · USDT perpetual</option>
+            <option value="binance">{tp('venueBinance')}</option>
+            <option value="hyperliquid">{tp('venueHl')}</option>
+            <option value="okx">{tp('venueOkx')}</option>
           </select>
         </div>
         <div className="frontier-toolbar-field">
-          <span>Account</span>
+          <span>{tp('accountLabel')}</span>
           <select
-            aria-label="Trading account"
+            aria-label={tp('accountAria')}
             value={exchangeID}
             onChange={(e) => {
               if (e.target.value === '__add_account__') {
@@ -1048,7 +1054,7 @@ export function TradingPlanningPage() {
             }}
             disabled={busy}
           >
-            <option value="">Explore without an account</option>
+            <option value="">{tp('exploreNoAccount')}</option>
             {accounts
               .filter((a) => a.exchange_type === venue)
               .map((a) => (
@@ -1056,11 +1062,11 @@ export function TradingPlanningPage() {
                   {accountLabel(a, accounts)} · {a.exchange_type}
                 </option>
               ))}
-            <option value="__add_account__">+ Add another account…</option>
+            <option value="__add_account__">{tp('addAccount')}</option>
           </select>
         </div>
         <div className="frontier-toolbar-field">
-          <span>Market</span>
+          <span>{tp('marketLabel')}</span>
           <form
             onSubmit={(e) => {
               e.preventDefault()
@@ -1072,16 +1078,16 @@ export function TradingPlanningPage() {
             }}
           >
             <input
-              aria-label="Symbol"
+              aria-label={tp('symbolAria')}
               value={symbolInput}
               onChange={(e) => setSymbolInput(e.target.value)}
               disabled={busy}
             />
-            <button disabled={busy}>Open market</button>
+            <button disabled={busy}>{tp('openMarket')}</button>
           </form>
         </div>
         <span className="planning-live">
-          <i /> Live trading · You’re in control
+          <i /> {tp('liveTradingControl')}
         </span>
       </div>
       <FrontierSetup
@@ -1141,8 +1147,8 @@ export function TradingPlanningPage() {
           (item) => item.state === 'failed' && item.detail === error
         ) && (
           <div className="planning-error" role="alert">
-            {formatRequestError(error, 'en')}
-            <button onClick={() => setError('')} aria-label="Dismiss">
+            {formatRequestError(error, language)}
+            <button onClick={() => setError('')} aria-label={tp('dismiss')}>
               ×
             </button>
           </div>
@@ -1154,7 +1160,8 @@ export function TradingPlanningPage() {
               <b>{symbol}</b>
               <strong>{price === '—' ? price : format(price)}</strong>
               <small>
-                <i className="frontier-live-dot" /> Live market · {interval}
+                <i className="frontier-live-dot" />{' '}
+                {tp('liveMarket', { interval })}
               </small>
             </div>
             <div>
@@ -1185,7 +1192,7 @@ export function TradingPlanningPage() {
                 disabled={!current}
                 onClick={() => chart.current?.focusPlan()}
               >
-                Fit selected plan
+                {tp('fitPlan')}
               </button>
               <button
                 disabled={busy || comparisonPlans.length < 2}
@@ -1193,15 +1200,15 @@ export function TradingPlanningPage() {
                   setCompare(comparisonPlans.slice(0, 4).map((p) => p.id))
                 }}
               >
-                Compare plans
+                {tp('comparePlansBtn')}
               </button>
             </div>
           </div>
           <div className="frontier-sizing">
             <label>
-              Leverage{' '}
+              {tp('leverageLabel')}{' '}
               <select
-                aria-label="Planning leverage"
+                aria-label={tp('leverageAria')}
                 value={leverage}
                 disabled={busy}
                 onChange={(e) => setLeverage(Number(e.target.value))}
@@ -1215,8 +1222,8 @@ export function TradingPlanningPage() {
             </label>
             <span>
               {exchangeID
-                ? `Available margin × ${leverage}x · execution costs reserved`
-                : 'Connect an account for automatic sizing'}
+                ? tp('sizingAvailable', { lev: leverage })
+                : tp('sizingConnect')}
             </span>
           </div>
           <div className="planning-chart-frame">
@@ -1226,46 +1233,56 @@ export function TradingPlanningPage() {
             )}
           </div>
           <div className="planning-legend">
-            Entry <i className="entry" /> Stop loss <i className="stop" /> Take
-            profit <i className="target" />
+            {tp('legendEntry')} <i className="entry" /> {tp('legendStop')}{' '}
+            <i className="stop" /> {tp('legendTarget')} <i className="target" />
             {compare.length > 1 && (
               <button onClick={() => setCompare([])}>
-                Exit comparison · select one plan to focus
+                {tp('exitComparison')}
               </button>
             )}
           </div>
           <section
             className="frontier-plan-deck"
             id="frontier-plans"
-            aria-label="Entry plans"
+            aria-label={tp('deckAria')}
           >
             <div className="frontier-deck-heading">
               <div>
                 <h2>
                   {waitingForEntry
-                    ? 'Waiting for an entry'
+                    ? tp('deckWaiting')
                     : currentBatch
-                      ? 'Your latest plans'
+                      ? tp('deckLatest')
                       : deckPlans.length
-                        ? 'Saved idea'
-                        : 'Choose your entry'}
+                        ? tp('deckSaved')
+                        : tp('deckChoose')}
                 </h2>
                 <p>
                   {waitingForEntry ? (
-                    'No new entry selected. See the assistant’s explanation and conditions to watch.'
+                    tp('deckWaitingBody')
                   ) : (
                     <>
                       {currentBatch
-                        ? `Generated together · ${new Date(currentBatch.created).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}. `
-                        : 'Older drafts are in history below. '}
-                      Review updates the selected plan with current prices and
-                      funds.
+                        ? tp('deckGenerated', {
+                            date: new Date(currentBatch.created).toLocaleString(
+                              'en-US',
+                              {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              }
+                            ),
+                          })
+                        : tp('deckOlder')}
+                      {tp('deckReviewNote')}
                     </>
                   )}
                 </p>
               </div>
               <span>
-                {deckPlans.length} {deckPlans.length === 1 ? 'plan' : 'plans'}
+                {deckPlans.length}{' '}
+                {deckPlans.length === 1 ? tp('planSingular') : tp('planPlural')}
               </span>
             </div>
             <PlanStructures
@@ -1285,13 +1302,12 @@ export function TradingPlanningPage() {
               !entryChecks.length &&
               !waitingForEntry && (
                 <p className="frontier-deck-empty">
-                  Generate plans to compare market, limit, ladder and TWAP
-                  entries here.
+                  {tp('deckEmpty')}
                 </p>
               )}
             {archivedRecords.length > 0 && (
               <details className="planning-all-plans">
-                <summary>Plan history · {archivedRecords.length}</summary>
+                <summary>{tp('planHistory', { count: archivedRecords.length })}</summary>
                 <div className="planning-card-list">
                   {archivedRecords.map(renderPlanCard)}
                 </div>
@@ -1301,33 +1317,30 @@ export function TradingPlanningPage() {
           {current && (
             <div className="planning-selected">
               <b>
-                {current.state === 'draft'
-                  ? 'Draft · not submitted · '
-                  : 'Trade · '}
-                {current.plan.idea.name} ·{' '}
-                {current.plan.idea.side === 'long' ? 'Long' : 'Short'}
+                {current.state === 'draft' ? tp('draftPrefix') : tp('tradePrefix')}
+                {current.plan.idea.name} · {sideWord(current.plan.idea.side)}
               </b>
               <div className="planning-price-row">
                 <span>
                   {current.plan.idea.execution.kind === 'market'
-                    ? 'Est. market entry'
-                    : 'Entry'}{' '}
+                    ? tp('estMarketEntry')
+                    : tp('entryWord')}{' '}
                   <strong>{format(current.plan.idea.entry)}</strong>
                 </span>
                 <span>
-                  Stop loss{' '}
+                  {tp('stopLossWord')}{' '}
                   <strong className="stop-text">
                     {format(current.plan.idea.stop)}
                   </strong>
                 </span>
                 <span>
-                  Target{' '}
+                  {tp('targetWord')}{' '}
                   <strong className="target-text">
                     {format(current.plan.idea.target)}
                   </strong>
                 </span>
                 <span>
-                  Planned loss{' '}
+                  {tp('plannedLossWord')}{' '}
                   <strong>
                     {format(current.plan.risk)}{' '}
                     {current.plan.snapshot.quote_asset}
@@ -1337,20 +1350,21 @@ export function TradingPlanningPage() {
               <PlanFunding plan={current.plan} />
               <details>
                 <summary>
-                  {current.plan.orders.length || 1} child orders · Inspect
-                  prices, quantities and release times
+                  {tp('childOrdersSummary', {
+                    count: current.plan.orders.length || 1,
+                  })}
                 </summary>
                 <table>
                   <thead>
                     <tr>
-                      <th>Child order</th>
+                      <th>{tp('colChildOrder')}</th>
                       <th>
                         {current?.plan.idea.execution.kind === 'market'
-                          ? 'Execution estimate'
-                          : 'Limit price'}
+                          ? tp('colExecEstimate')
+                          : tp('colLimitPrice')}
                       </th>
-                      <th>Quantity</th>
-                      <th>Release time</th>
+                      <th>{tp('colQuantity')}</th>
+                      <th>{tp('colRelease')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1364,8 +1378,8 @@ export function TradingPlanningPage() {
                         </td>
                         <td>
                           {o.offset_seconds === 0
-                            ? 'At start'
-                            : o.offset_seconds + ' seconds later'}
+                            ? tp('atStart')
+                            : tp('secondsLater', { seconds: o.offset_seconds })}
                         </td>
                       </tr>
                     ))}
@@ -1376,13 +1390,13 @@ export function TradingPlanningPage() {
             </div>
           )}
           <details className="frontier-advanced">
-            <summary>Chart data & advanced tools</summary>
+            <summary>{tp('advancedSummary')}</summary>
             <div>
               <details
                 className="planning-tools"
                 onToggle={(e) => setExtrasOpen(e.currentTarget.open)}
               >
-                <summary>Market data and indicators</summary>
+                <summary>{tp('marketDataSummary')}</summary>
                 {extrasOpen && (
                   <PlanningDataPanel
                     exchangeID={exchangeID}
@@ -1393,7 +1407,7 @@ export function TradingPlanningPage() {
                 )}
               </details>
               <details className="planning-tools">
-                <summary>Risk budget, entry orders and advanced tools</summary>
+                <summary>{tp('riskSummary')}</summary>
                 <div className="planning-limit-grid">
                   {(
                     Object.keys(defaultLimits) as Exclude<
@@ -1414,13 +1428,12 @@ export function TradingPlanningPage() {
                       <label key={key}>
                         {
                           {
-                            equity: 'Equity budget',
-                            max_risk: 'Maximum planned loss',
-                            max_notional: 'Maximum notional',
-                            min_reward_risk:
-                              'Minimum net reward/risk (0 = no minimum)',
-                            fee_bps: 'Fee assumption / bps',
-                            slippage_bps: 'Slippage assumption / bps',
+                            equity: tp('limitEquity'),
+                            max_risk: tp('limitMaxRisk'),
+                            max_notional: tp('limitMaxNotional'),
+                            min_reward_risk: tp('limitMinRR'),
+                            fee_bps: tp('limitFee'),
+                            slippage_bps: tp('limitSlippage'),
                           }[key]
                         }
                         <input
@@ -1440,19 +1453,12 @@ export function TradingPlanningPage() {
                       </label>
                     ))}
                 </div>
-                <p>
-                  Live sizing refreshes before planning and review. Leverage is
-                  applied to current available margin, with execution costs
-                  reserved. Quantities are rounded to exchange steps. Market
-                  orders require enough depth within the approved price bound.
-                  Hyperliquid costs must include Builder fees. Gaps, failed
-                  protection and slippage may cause losses beyond the estimate.
-                </p>
+                <p>{tp('sizingNote')}</p>
                 <button disabled={busy} onClick={() => setBuilder(true)}>
-                  Custom market / limit / ladder / TWAP
+                  {tp('customBuilderBtn')}
                 </button>
                 <label>
-                  Discussion preferences
+                  {tp('discussionPrefs')}
                   <textarea
                     value={preferences}
                     onChange={(e) => setPreferences(e.target.value)}
@@ -1468,15 +1474,13 @@ export function TradingPlanningPage() {
                         body: JSON.stringify({ text: preferences }),
                       })
                       await handleJSONResponse(r)
-                      setStatus(
-                        'Preferences saved; hard risk constraints are unchanged'
-                      )
+                      setStatus(tp('prefsSaved'))
                     } catch (e) {
                       setError(String(e))
                     }
                   }}
                 >
-                  Save preferences
+                  {tp('savePrefs')}
                 </button>
                 <button
                   onClick={async () => {
@@ -1491,7 +1495,7 @@ export function TradingPlanningPage() {
                     }
                   }}
                 >
-                  Inspect entry calculators
+                  {tp('inspectCalculators')}
                 </button>
                 {tools.length > 0 && (
                   <pre>{JSON.stringify(tools, null, 2)}</pre>
@@ -1503,28 +1507,28 @@ export function TradingPlanningPage() {
         <aside className="planning-assistant" id="frontier-assistant">
           <div className="planning-assistant-title">
             <div>
-              <span className="frontier-eyebrow">YOUR TRADING COPILOT</span>
-              <b>Trade assistant</b>
+              <span className="frontier-eyebrow">{tp('copilot')}</span>
+              <b>{tp('assistantTitle')}</b>
             </div>
             <button onClick={newSession} disabled={busy}>
-              New idea
+              {tp('newIdea')}
             </button>
           </div>
           <details className="frontier-model-settings">
             <summary>
               {models.find((m) => m.id === modelID)?.customModelName ||
                 models.find((m) => m.id === modelID)?.name ||
-                'Choose AI'}{' '}
-              <span>Change model</span>
+                tp('chooseAI')}{' '}
+              <span>{tp('changeModel')}</span>
             </summary>
             <select
-              aria-label="NOFX AI model"
+              aria-label={tp('modelAria')}
               value={modelID}
               onChange={(e) => setModelID(e.target.value)}
               disabled={busy}
             >
               {models.length === 0 && (
-                <option>Enable AI in NOFX settings first</option>
+                <option>{tp('enableAI')}</option>
               )}
               {models.map((m) => (
                 <option value={m.id} key={m.id}>
@@ -1538,14 +1542,10 @@ export function TradingPlanningPage() {
               className="planning-primary"
               disabled={busy}
               onClick={() =>
-                send(
-                  instruction.trim() ||
-                    'Compare four plans in this order: market entry, single limit, weighted ladder and TWAP for this market.',
-                  true
-                )
+                send(instruction.trim() || tp('comparePrompt'), true)
               }
             >
-              Generate plans
+              {tp('generatePlans')}
             </button>
           </div>
           <a
@@ -1556,17 +1556,19 @@ export function TradingPlanningPage() {
               showSection('plans')
             }}
           >
-            {waitingForEntry ? 'View entry conditions' : 'View entry plans'}{' '}
+            {waitingForEntry ? tp('viewConditions') : tp('viewPlans')}{' '}
             <span>{waitingForEntry ? '→' : `${deckPlans.length} →`}</span>
           </a>
           {busy && (
             <div className="planning-progress" role="status" aria-live="polite">
               <span className="planning-spinner" />
               {planningBusy
-                ? status || 'Preparing plans…'
-                : 'Validating account and order details…'}
+                ? status || tp('preparingPlans')
+                : tp('validatingAccount')}
               {planningBusy && (
-                <button onClick={() => abort.current?.abort()}>Stop</button>
+                <button onClick={() => abort.current?.abort()}>
+                  {tp('stopWord')}
+                </button>
               )}
             </div>
           )}
@@ -1587,58 +1589,46 @@ export function TradingPlanningPage() {
                     <img src="/icons/nofx-flow.svg" alt="" />
                   </span>
                   <h2>
-                    Your next move,
+                    {tp('welcomeL1')}
                     <br />
-                    made clear.
+                    {tp('welcomeL2')}
                   </h2>
-                  <p>
-                    Tell me what you’re considering. I’ll map out entries, risk
-                    and exits for you to review.
-                  </p>
+                  <p>{tp('welcomeBody')}</p>
                   <div className="frontier-welcome-note">
-                    <span>01 Explore</span>
-                    <span>02 Compare</span>
-                    <span>03 Review & trade</span>
+                    <span>{tp('noteExplore')}</span>
+                    <span>{tp('noteCompare')}</span>
+                    <span>{tp('noteReview')}</span>
                   </div>
                   <div
                     className="frontier-starters"
-                    aria-label="Trade idea suggestions"
+                    aria-label={tp('suggestionsAria')}
                   >
                     <button
                       onClick={() =>
-                        setInstruction(
-                          'Find a pullback entry with clear risk and exits.'
-                        )
+                        setInstruction(tp('starter1Prompt'))
                       }
                     >
-                      Find a pullback entry <span>↗</span>
+                      {tp('starter1Label')} <span>↗</span>
                     </button>
                     <button
                       onClick={() =>
-                        setInstruction(
-                          'Compare market, single-limit, price-ladder and TWAP entries for this market.'
-                        )
+                        setInstruction(tp('starter2Prompt'))
                       }
                     >
-                      Compare ways to enter <span>↗</span>
+                      {tp('starter2Label')} <span>↗</span>
                     </button>
                     <button
                       onClick={() =>
-                        setInstruction(
-                          'Mark support and resistance, without creating orders.'
-                        )
+                        setInstruction(tp('starter3Prompt'))
                       }
                     >
-                      Explore key price levels <span>↗</span>
+                      {tp('starter3Label')} <span>↗</span>
                     </button>
                   </div>
                 </div>
               )}
               {messages.length === 0 && current && (
-                <p className="frontier-plan-hint">
-                  This plan is on the chart. Ask me to explain or revise it,
-                  then review the order when you are ready.
-                </p>
+                <p className="frontier-plan-hint">{tp('planHint')}</p>
               )}
               {messages
                 .filter(
@@ -1667,10 +1657,10 @@ export function TradingPlanningPage() {
             }}
           >
             <textarea
-              aria-label="Trade idea"
+              aria-label={tp('ideaAria')}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
-              placeholder="Ask about this market, or describe a trade…"
+              placeholder={tp('composerPlaceholder')}
               maxLength={8000}
               disabled={busy}
             />
@@ -1679,20 +1669,18 @@ export function TradingPlanningPage() {
                 type="button"
                 disabled={busy}
                 onClick={() =>
-                  send(
-                    'Mark potential support and resistance on the current chart. Explain assumptions without generating trade plans yet.'
-                  )
+                  send(tp('srPrompt'))
                 }
               >
-                Support / resistance
+                {tp('srBtn')}
               </button>
               {planningBusy ? (
                 <button type="button" onClick={() => abort.current?.abort()}>
-                  Stop planning
+                  {tp('stopPlanning')}
                 </button>
               ) : (
                 <button type="submit" disabled={busy || !instruction.trim()}>
-                  Send
+                  {tp('sendBtn')}
                 </button>
               )}
             </div>
@@ -1702,8 +1690,8 @@ export function TradingPlanningPage() {
               <>
                 <b>{current.plan.idea.name}</b>
                 <p>
-                  {states[run?.state || current.state] || current.state} · Live
-                  trading ·{' '}
+                  {stateLabel(run?.state || current.state)} ·{' '}
+                  {tp('liveTradingWord')} ·{' '}
                   {accounts.find((a) => a.id === data.accounts[selected])?.name}
                 </p>
                 {run?.error && <p className="stop-text">{run.error}</p>}
@@ -1720,10 +1708,10 @@ export function TradingPlanningPage() {
                     }}
                   >
                     {!exchangeID
-                      ? 'Connect account to trade'
+                      ? tp('connectToTradeBtn')
                       : expired(current.plan, clock)
-                        ? 'Refresh & review order'
-                        : 'Review order'}
+                        ? tp('refreshReviewBtn')
+                        : tp('reviewOrderBtn')}
                   </button>
                 ) : run?.state === 'approved' ? (
                   <>
@@ -1731,13 +1719,13 @@ export function TradingPlanningPage() {
                       disabled={busy}
                       onClick={() => runAction('execute', run)}
                     >
-                      Place approved orders
+                      {tp('placeApproved')}
                     </button>
                     <button
                       disabled={busy}
                       onClick={() => runAction('stop', run)}
                     >
-                      Revoke approval
+                      {tp('revokeApproval')}
                     </button>
                   </>
                 ) : (
@@ -1749,25 +1737,20 @@ export function TradingPlanningPage() {
                       disabled={busy}
                       onClick={() => runAction('stop', run)}
                     >
-                      Stop remaining entries
+                      {tp('stopRemaining')}
                     </button>
                   )
                 )}
-                <small>
-                  AI Revisions are not approval. Unknown orders are not
-                  resubmitted. Check live positions immediately if protection
-                  fails.
-                </small>
+                <small>{tp('revisionsNote')}</small>
               </>
             ) : (
               <p className="frontier-no-orders">
-                <span aria-hidden="true">○</span> Plans are drafts. You approve
-                every trade.
+                <span aria-hidden="true">○</span> {tp('noOrdersNote')}
               </p>
             )}
           </div>
           <details className="planning-history">
-            <summary>Planning conversations {history.length}</summary>
+            <summary>{tp('historySummary', { count: history.length })}</summary>
             {history.map((h) => (
               <button
                 key={h.id}
@@ -1807,14 +1790,13 @@ export function TradingPlanningPage() {
         />
         <details className="planning-tools">
           <summary>
-            Previous executions ·{' '}
-            {
-              data.runs.filter(
+            {tp('prevExecutions', {
+              count: data.runs.filter(
                 (r) =>
                   r.exchange_id === exchangeID &&
                   ['completed', 'cancelled', 'expired'].includes(r.state)
-              ).length
-            }
+              ).length,
+            })}
           </summary>
           {data.runs
             .filter(
@@ -1825,24 +1807,24 @@ export function TradingPlanningPage() {
             .map((r) => (
               <div className="planning-run" key={r.id}>
                 <b>
-                  {r.plan.idea.name} · {states[r.state] || r.state}
+                  {r.plan.idea.name} · {stateLabel(r.state)}
                 </b>
                 {r.error && <p className="stop-text">{r.error}</p>}
                 <table>
                   <thead>
                     <tr>
-                      <th>Type</th>
-                      <th>Native order ID</th>
-                      <th>State</th>
-                      <th>Filled quantity</th>
+                      <th>{tp('colType')}</th>
+                      <th>{tp('colNativeId')}</th>
+                      <th>{tp('colState')}</th>
+                      <th>{tp('colFilledQty')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {r.orders.map((o) => (
                       <tr key={o.client_id}>
                         <td>{o.role}</td>
-                        <td>{o.order_id || 'Unconfirmed'}</td>
-                        <td>{orderStates[o.status] || o.status}</td>
+                        <td>{o.order_id || tp('unconfirmed')}</td>
+                        <td>{orderStateLabel(o.status)}</td>
                         <td>{format(o.filled)}</td>
                       </tr>
                     ))}
@@ -1861,53 +1843,54 @@ export function TradingPlanningPage() {
             className="planning-modal"
           >
             <h2 id="planning-approval-title">
-              Place {review.idea.side === 'long' ? 'Long' : 'Short'} ·{' '}
-              {review.snapshot.symbol}
+              {tp('placeTitle', {
+                side: sideWord(review.idea.side),
+                symbol: review.snapshot.symbol,
+              })}
             </h2>
             <p>
               {account?.name} · {review.snapshot.venue} ·{' '}
-              {review.snapshot.symbol} ·{' '}
-              {review.idea.side === 'long' ? 'Long' : 'Short'}
+              {review.snapshot.symbol} · {sideWord(review.idea.side)}
             </p>
             <div className="planning-price-row">
               <span>
                 {review.idea.execution.kind === 'market'
-                  ? 'Est. market entry'
-                  : 'Entry'}{' '}
+                  ? tp('estMarketEntry')
+                  : tp('entryWord')}{' '}
                 {format(review.idea.entry)}
               </span>
-              <span>Stop loss {format(review.idea.stop)}</span>
-              <span>Target {format(review.idea.target)}</span>
+              <span>
+                {tp('stopLossWord')} {format(review.idea.stop)}
+              </span>
+              <span>
+                {tp('targetWord')} {format(review.idea.target)}
+              </span>
             </div>
             <p>
-              Total quantity {format(review.quantity)} · Planned loss{' '}
-              {format(review.risk)} {review.snapshot.quote_asset} ·{' '}
-              {review.orders.length || 1} child orders ·{' '}
-              {review.constraints.leverage || 1}x leverage
+              {tp('totalQtyLine', {
+                qty: format(review.quantity),
+                risk: format(review.risk),
+                quote: review.snapshot.quote_asset,
+                count: review.orders.length || 1,
+                lev: review.constraints.leverage || 1,
+              })}
             </p>
             <PlanFunding plan={review} />
             {reviewReplacement && (
               <p role="note">
-                Confirming this order replaces your earlier unsubmitted{' '}
-                {reviewReplacement.plan.snapshot.symbol} approval. Existing
-                exchange orders and positions are unchanged by the replacement.
+                {tp('replaceNote', {
+                  symbol: reviewReplacement.plan.snapshot.symbol,
+                })}
               </p>
             )}
-            <p>
-              Quantity is locked at this review; balance changes require a new
-              review.
-            </p>
+            <p>{tp('qtyLocked')}</p>
             <details>
-              <summary>Execution and protection details</summary>
+              <summary>{tp('execDetailsSummary')}</summary>
               <p>
                 {review.idea.execution.kind === 'market'
-                  ? 'Market entry is sent immediately after approval. Binance, OKX and Bitget use market orders; Hyperliquid uses an IOC order within the approved slippage bound. Actual fill may differ and any unfilled IOC quantity is canceled. '
-                  : 'Only the locked, fixed-limit basket will be submitted. '}
-                Ladder entries are released immediately; TWAP slices follow the
-                schedule. Partial fills receive matching reduce-only protection.
-                Protection failures stop further entries and require manual
-                review. Stopping entries does not close filled positions. Actual
-                loss can exceed the estimate.
+                  ? tp('marketExecBody')
+                  : tp('limitExecBody')}
+                {tp('execBodyTail')}
               </p>
             </details>
             <table>
@@ -1915,11 +1898,11 @@ export function TradingPlanningPage() {
                 <tr>
                   <th>
                     {review.idea.execution.kind === 'market'
-                      ? 'Execution estimate'
-                      : 'Limit price'}
+                      ? tp('colExecEstimate')
+                      : tp('colLimitPrice')}
                   </th>
-                  <th>Quantity</th>
-                  <th>Release time</th>
+                  <th>{tp('colQuantity')}</th>
+                  <th>{tp('colRelease')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1927,25 +1910,25 @@ export function TradingPlanningPage() {
                   <tr key={o.index}>
                     <td>{format(o.price)}</td>
                     <td>{format(o.quantity)}</td>
-                    <td>{o.offset_seconds} seconds</td>
+                    <td>{tp('secondsCell', { seconds: o.offset_seconds })}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <details>
-              <summary>Locked order reference</summary>
+              <summary>{tp('lockedRef')}</summary>
               <code>{review.hash}</code>
             </details>
             <div>
               <button disabled={busy} onClick={() => setReview(null)}>
-                Back to review
+                {tp('backToReview')}
               </button>
               <button
                 className="planning-primary"
                 disabled={busy || expired(review, clock)}
                 onClick={approveAndExecute}
               >
-                Confirm and place live order
+                {tp('confirmPlace')}
               </button>
             </div>
           </section>
@@ -1954,15 +1937,18 @@ export function TradingPlanningPage() {
       {builder && (
         <div className="planning-modal-backdrop">
           <section role="dialog" aria-modal="true" className="planning-modal">
-            <h2>Manual entry · {symbol}</h2>
+            <h2>{tp('manualTitle', { symbol })}</h2>
             <p>
-              {account?.name} · {venue} · {leverage}x · automatically sized from
-              free margin. Review before submitting.
+              {tp('manualMeta', {
+                account: account?.name || '',
+                venue,
+                lev: leverage,
+              })}
             </p>
             <label>
-              Leverage
+              {tp('leverageLabel')}
               <select
-                aria-label="Manual leverage"
+                aria-label={tp('manualLevAria')}
                 value={leverage}
                 onChange={(e) => setLeverage(Number(e.target.value))}
               >
@@ -1974,7 +1960,7 @@ export function TradingPlanningPage() {
               </select>
             </label>
             <select
-              aria-label="Custom entry method"
+              aria-label={tp('methodAria')}
               value={builderIdea.execution.kind}
               onChange={(e) =>
                 setBuilderIdea({
@@ -1988,13 +1974,13 @@ export function TradingPlanningPage() {
                 })
               }
             >
-              <option value="market">Market</option>
-              <option value="limit">Single limit</option>
-              <option value="ladder">Price ladder</option>
-              <option value="twap">TWAP fixed limit</option>
+              <option value="market">{tp('optMarket')}</option>
+              <option value="limit">{tp('optLimit')}</option>
+              <option value="ladder">{tp('optLadder')}</option>
+              <option value="twap">{tp('optTwap')}</option>
             </select>
             <select
-              aria-label="Custom direction"
+              aria-label={tp('directionAria')}
               value={builderIdea.side}
               onChange={(e) =>
                 setBuilderIdea({
@@ -2003,14 +1989,11 @@ export function TradingPlanningPage() {
                 })
               }
             >
-              <option value="long">Long</option>
-              <option value="short">Short</option>
+              <option value="long">{tp('optLong')}</option>
+              <option value="short">{tp('optShort')}</option>
             </select>
             {builderIdea.execution.kind === 'market' && (
-              <p>
-                Entry uses the current market quote when you create the draft.
-                Actual fill may differ.
-              </p>
+              <p>{tp('marketDraftNote')}</p>
             )}
             {(['entry', 'stop', 'target'] as const)
               .filter(
@@ -2020,10 +2003,10 @@ export function TradingPlanningPage() {
                 <label key={k}>
                   {
                     {
-                      name: 'Name',
-                      entry: 'Limit price',
-                      stop: 'Stop loss',
-                      target: 'Take profit',
+                      name: tp('fieldName'),
+                      entry: tp('fieldLimitPrice'),
+                      stop: tp('fieldStop'),
+                      target: tp('fieldTarget'),
                     }[k]
                   }
                   <input
@@ -2036,8 +2019,7 @@ export function TradingPlanningPage() {
               ))}
             {builderIdea.execution.kind === 'ladder' && (
               <label>
-                Enter one price and quantity weight per line; weights must sum
-                to 1
+                {tp('ladderLabel')}
                 <textarea
                   placeholder={'82000 0.3\n81500 0.3\n81000 0.4'}
                   value={levels}
@@ -2048,7 +2030,7 @@ export function TradingPlanningPage() {
             {builderIdea.execution.kind === 'twap' && (
               <>
                 <label>
-                  Slices
+                  {tp('slicesLabel')}
                   <input
                     value={builderIdea.execution.slices}
                     onChange={(e) =>
@@ -2063,7 +2045,7 @@ export function TradingPlanningPage() {
                   />
                 </label>
                 <label>
-                  Interval / seconds
+                  {tp('intervalLabel')}
                   <input
                     value={builderIdea.execution.interval_seconds}
                     onChange={(e) =>
@@ -2079,12 +2061,12 @@ export function TradingPlanningPage() {
                 </label>
               </>
             )}
-            <p>This creates an unapproved draft only. No orders are sent.</p>
+            <p>{tp('draftOnlyNote')}</p>
             <button disabled={busy} onClick={() => setBuilder(false)}>
-              Cancel
+              {t('cancel', language)}
             </button>
             <button disabled={busy} onClick={saveBuilder}>
-              Review order
+              {tp('reviewOrderBtn')}
             </button>
           </section>
         </div>
