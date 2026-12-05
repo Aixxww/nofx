@@ -5,6 +5,7 @@ import (
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/notify"
 	"nofx/store"
 	"time"
 )
@@ -25,15 +26,16 @@ const (
 
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
+	var err error
 	switch decision.Action {
 	case "open_long":
-		return at.executeOpenLongWithRecord(decision, actionRecord)
+		err = at.executeOpenLongWithRecord(decision, actionRecord)
 	case "open_short":
-		return at.executeOpenShortWithRecord(decision, actionRecord)
+		err = at.executeOpenShortWithRecord(decision, actionRecord)
 	case "close_long":
-		return at.executeCloseLongWithRecord(decision, actionRecord)
+		err = at.executeCloseLongWithRecord(decision, actionRecord)
 	case "close_short":
-		return at.executeCloseShortWithRecord(decision, actionRecord)
+		err = at.executeCloseShortWithRecord(decision, actionRecord)
 	case "hold":
 		return nil
 	case "wait":
@@ -41,6 +43,29 @@ func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actio
 	default:
 		return fmt.Errorf("unknown action: %s", decision.Action)
 	}
+	// Trade-open notification (P24b): fire-and-forget, emitted only after
+	// the open fully succeeded (order placed + protection set). Closes are
+	// notified from the lifecycle sync, where the authoritative realized
+	// P/L lands — not here, where it is still an estimate.
+	if err == nil && (decision.Action == "open_long" || decision.Action == "open_short") {
+		side := "LONG"
+		if decision.Action == "open_short" {
+			side = "SHORT"
+		}
+		notify.Emit(notify.Event{
+			Kind:       notify.KindTradeOpen,
+			UserID:     at.userID,
+			TraderID:   at.id,
+			TraderName: at.config.Name,
+			Symbol:     decision.Symbol,
+			Side:       side,
+			Action:     decision.Action,
+			Quantity:   actionRecord.Quantity,
+			Price:      actionRecord.Price,
+			Leverage:   decision.Leverage,
+		})
+	}
+	return err
 }
 
 // executeOpenLongWithRecord executes open long position and records detailed information

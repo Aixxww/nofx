@@ -7,6 +7,7 @@ import (
 
 	"nofx/logger"
 	"nofx/market"
+	"nofx/notify"
 	"nofx/store"
 )
 
@@ -280,6 +281,10 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					}
 					if err := ls.MarkClosed(lc.ID, row.ExitPrice, row.ExitTime, row.ExitOrderID, reason, row.RealizedPnL, row.Fee); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close lifecycle %d: %v", lc.ID, err)
+					} else {
+						// Trade-close notification (P24b): row.RealizedPnL is
+						// the authoritative settled P/L from the book.
+						at.emitCloseNotification(lc, row.ExitPrice, row.RealizedPnL, row.Fee, reason)
 					}
 				}
 				continue
@@ -300,11 +305,37 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					}
 					if err := ls.MarkClosed(lc.ID, exitPrice, now.UnixMilli(), "", "closed_external", pnl, 0); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close external lifecycle %d: %v", lc.ID, err)
+					} else {
+						// Trade-close notification (P24b): external close
+						// (exchange SL/TP or manual close outside the book);
+						// pnl is the gross price-difference estimate computed
+						// above — no settlement record exists for it.
+						at.emitCloseNotification(lc, exitPrice, pnl, 0, "closed_external")
 					}
 				}
 			}
 		}
 	}
+}
+
+// emitCloseNotification fires the P24b trade-close event for a lifecycle
+// that has just been marked closed. Fire-and-forget: notify.Emit never
+// blocks, so notification delivery can never slow the reconciler.
+func (at *AutoTrader) emitCloseNotification(lc *store.PositionLifecycle, exitPrice, pnl, fee float64, reason string) {
+	notify.Emit(notify.Event{
+		Kind:       notify.KindTradeClose,
+		UserID:     at.userID,
+		TraderID:   at.id,
+		TraderName: at.config.Name,
+		Symbol:     lc.Symbol,
+		Side:       lc.Side,
+		Quantity:   lc.Quantity,
+		EntryPrice: lc.EntryPrice,
+		Price:      exitPrice,
+		PnL:        pnl,
+		Fee:        fee,
+		Reason:     reason,
+	})
 }
 
 // startLifecycleSync runs the initial reconciliation at trader start:

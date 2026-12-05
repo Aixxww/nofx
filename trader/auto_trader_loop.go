@@ -6,6 +6,7 @@ import (
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/notify"
 	"nofx/provider/hyperliquid"
 	"nofx/store"
 	"strings"
@@ -100,6 +101,17 @@ func (at *AutoTrader) runCycle() error {
 		if dlStatus.JustTripped {
 			at.logErrorf("🛑 DAILY LOSS LIMIT REACHED — loss %.2f%% of day-start equity %.2f (limit %.2f%%). New opens are blocked until the next UTC day; closes and position protection continue.",
 				dlStatus.LossPct, dlStatus.DayStartEquity, dlStatus.LimitPct)
+			// Breaker-trip notification (P24b), fire-and-forget.
+			notify.Emit(notify.Event{
+				Kind:           notify.KindBreakerTripped,
+				UserID:         at.userID,
+				TraderID:       at.id,
+				TraderName:     at.config.Name,
+				LossPct:        dlStatus.LossPct,
+				LimitPct:       dlStatus.LimitPct,
+				DayStartEquity: dlStatus.DayStartEquity,
+				CurrentEquity:  dlStatus.CurrentEquity,
+			})
 		}
 	}
 

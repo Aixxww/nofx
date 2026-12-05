@@ -10,9 +10,11 @@ import (
 	"nofx/logger"
 	"nofx/manager"
 	_ "nofx/mcp/provider"
+	"nofx/notify"
 	"nofx/provider/costmap"
 	"nofx/provider/localdata"
 	"nofx/store"
+	"nofx/telegram"
 	"nofx/tracker"
 	"os"
 	"os/signal"
@@ -142,6 +144,10 @@ func main() {
 	// logger.Info("📊 WebSocket market monitor started")
 	// time.Sleep(500 * time.Millisecond)
 	logger.Info("📊 Using CoinAnk API for all market data (WebSocket cache disabled)")
+
+	// Telegram event notifications (P24b): the notifier is a notify.Sink;
+	// trader code emits fire-and-forget events and never waits on delivery.
+	notify.RegisterSink(telegram.NewNotifier(st, cryptoService))
 
 	// Create TraderManager
 	traderManager := manager.NewTraderManager()

@@ -625,7 +625,13 @@ type Strategy struct {
 	IsActive      bool      `gorm:"column:is_active;default:false;index" json:"is_active"`
 	IsDefault     bool      `gorm:"column:is_default;default:false" json:"is_default"`
 	IsPublic      bool      `gorm:"column:is_public;default:false;index" json:"is_public"`    // whether visible in strategy market
-	ConfigVisible bool      `gorm:"column:config_visible;default:true" json:"config_visible"` // whether config details are visible
+	// ConfigVisible intentionally has NO gorm default (P24b): GORM treats
+	// false as "unset" on insert and would substitute `default:true`,
+	// silently overriding an author's explicit choice to hide the config
+	// summary in the strategy market. Callers assign the value explicitly
+	// (the create handler defaults it in code when no publish config is
+	// supplied).
+	ConfigVisible bool      `gorm:"column:config_visible;not null" json:"config_visible"` // whether config details are visible
 	Config        string    `gorm:"not null;default:'{}'" json:"config"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -1158,6 +1164,59 @@ func (s *StrategyStore) Get(userID, id string) (*Strategy, error) {
 	return &st, nil
 }
 
+// ListPublic returns every strategy published to the strategy market
+// (is_public = true), newest updates first. Callers must serialize these
+// through the whitelist view in the API layer — the raw Config field can
+// carry credential-adjacent material (P24b security gate).
+func (s *StrategyStore) ListPublic() ([]*Strategy, error) {
+	var strategies []*Strategy
+	err := s.db.Where("is_public = ?", true).
+		Order("updated_at DESC").
+		Find(&strategies).Error
+	if err != nil {
+		return nil, err
+	}
+	return strategies, nil
+}
+
+// GetPublicByID returns one published strategy by id, or ErrRecordNotFound
+// when it does not exist or is not public.
+func (s *StrategyStore) GetPublicByID(id string) (*Strategy, error) {
+	var st Strategy
+	err := s.db.Where("id = ? AND is_public = ?", id, true).First(&st).Error
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// CountTradersByStrategy returns, for each given strategy id, how many
+// traders (across all users) reference it — the market's "used_by"
+// aggregate. Ids with no traders are absent from the map.
+func (s *StrategyStore) CountTradersByStrategy(ids []string) (map[string]int, error) {
+	out := make(map[string]int, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	type row struct {
+		StrategyID string
+		N          int
+	}
+	var rows []row
+	err := s.db.Model(&Trader{}).
+		Select("strategy_id, COUNT(*) AS n").
+		Where("strategy_id IN ?", ids).
+		Group("strategy_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.StrategyID] = r.N
+	}
+	return out, nil
+}
+
 // GetActive get user's currently active strategy
 func (s *StrategyStore) GetActive(userID string) (*Strategy, error) {
 	var st Strategy
@@ -1208,13 +1267,14 @@ func (s *StrategyStore) Duplicate(userID, sourceID, newID, newName string) error
 
 	// create new strategy
 	newStrategy := &Strategy{
-		ID:          newID,
-		UserID:      userID,
-		Name:        newName,
-		Description: "Created based on [" + source.Name + "]",
-		IsActive:    false,
-		IsDefault:   false,
-		Config:      source.Config,
+		ID:            newID,
+		UserID:        userID,
+		Name:          newName,
+		Description:   "Created based on [" + source.Name + "]",
+		IsActive:      false,
+		IsDefault:     false,
+		ConfigVisible: source.ConfigVisible,
+		Config:        source.Config,
 	}
 
 	return s.Create(newStrategy)

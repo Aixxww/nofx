@@ -6,6 +6,7 @@ import (
 	"nofx/logger"
 	"nofx/mcp"
 	_ "nofx/mcp/provider"
+	"nofx/notify"
 	"nofx/planning"
 	"nofx/planning/live"
 	"nofx/store"
@@ -402,13 +403,27 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 }
 
 // Run runs the automatic trading main loop
+// emitTraderError fires the P24b trader-error notification for a failed
+// start. Fire-and-forget; delivery never affects the error path itself.
+func (at *AutoTrader) emitTraderError(err error) {
+	notify.Emit(notify.Event{
+		Kind:       notify.KindTraderError,
+		UserID:     at.userID,
+		TraderID:   at.id,
+		TraderName: at.config.Name,
+		Err:        err.Error(),
+	})
+}
+
 func (at *AutoTrader) Run() error {
 	// All launch paths (API, restoration and manager) respect a planning lease.
 	var unlock func()
 	if at.store != nil && at.exchangeID != "" {
 		ex, err := at.store.Exchange().GetByID(at.userID, at.exchangeID)
 		if err != nil {
-			return fmt.Errorf("cannot verify planning account ownership: %w", err)
+			err = fmt.Errorf("cannot verify planning account ownership: %w", err)
+			at.emitTraderError(err)
+			return err
 		}
 		key := planning.AccountIdentity(ex.ExchangeType, string(ex.APIKey), ex.HyperliquidWalletAddr)
 		unlock = planning.LockAccount(key)
@@ -417,7 +432,9 @@ func (at *AutoTrader) Run() error {
 			err = at.store.GormDB().Model(&live.Lease{}).Where("account_key = ?", key).Count(&count).Error
 			if err != nil || count != 0 {
 				unlock()
-				return fmt.Errorf("account has an unresolved planning lease or lease lookup failed")
+				err = fmt.Errorf("account has an unresolved planning lease or lease lookup failed")
+				at.emitTraderError(err)
+				return err
 			}
 		}
 	}
@@ -477,7 +494,9 @@ func (at *AutoTrader) Run() error {
 		at.logInfof("🔲 Grid trading strategy detected, initializing grid...")
 		if err := at.InitializeGrid(); err != nil {
 			at.logErrorf("❌ Failed to initialize grid: %v", err)
-			return fmt.Errorf("grid initialization failed: %w", err)
+			err = fmt.Errorf("grid initialization failed: %w", err)
+			at.emitTraderError(err)
+			return err
 		}
 	}
 

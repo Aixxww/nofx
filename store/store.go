@@ -32,6 +32,8 @@ type Store struct {
 	lifecycle *PositionLifecycleStore
 	signalScore *SignalScoreStore
 	backtest       *BacktestStore
+	mfa            *MFAStore
+	telegram       *TelegramStore
 
 	mu sync.RWMutex
 }
@@ -171,6 +173,12 @@ func (s *Store) initTables() error {
 	}
 	if err := s.Backtest().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize backtest tables: %w", err)
+	}
+	if err := s.MFA().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize MFA tables: %w", err)
+	}
+	if err := s.Telegram().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize telegram tables: %w", err)
 	}
 	return nil
 }
@@ -333,6 +341,26 @@ func (s *Store) Backtest() *BacktestStore {
 		s.backtest = NewBacktestStore(s.gdb)
 	}
 	return s.backtest
+}
+
+// MFA gets the per-user multi-factor authentication store (P24b restore).
+func (s *Store) MFA() *MFAStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mfa == nil {
+		s.mfa = &MFAStore{db: s.gdb}
+	}
+	return s.mfa
+}
+
+// Telegram gets the per-user Telegram notification config store (P24b restore).
+func (s *Store) Telegram() *TelegramStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.telegram == nil {
+		s.telegram = &TelegramStore{db: s.gdb}
+	}
+	return s.telegram
 }
 
 // Close closes database connection
