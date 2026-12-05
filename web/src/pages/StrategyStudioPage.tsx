@@ -29,6 +29,7 @@ import type {
   CoinSourceConfig,
   GridStrategyConfig,
   IndicatorConfig,
+  KlineConfig,
   RiskControlConfig,
   Strategy,
   StrategyConfig,
@@ -53,6 +54,8 @@ const scopeOptions: Array<{ value: Scope; zh: string; en: string }> = [
 ]
 
 const timeframeOptions = ['5m', '15m', '30m', '1h', '4h', '1d']
+// Engine cap for selected_timeframes (store.MaxTimeframes).
+const MAX_TIMEFRAMES = 4
 const barCountOptions = [20, 30, 50]
 const topNOptions = [10, 20, 30, 50]
 const confidenceOptions = [65, 75, 82]
@@ -134,6 +137,178 @@ const profileOptions: Array<{
   },
 ]
 
+const coinSourceOptions: Array<{
+  value: CoinSourceType
+  zh: string
+  en: string
+  zhDesc: string
+  enDesc: string
+}> = [
+  {
+    value: 'static',
+    zh: '固定标的池',
+    en: 'Pinned universe',
+    zhDesc: '只交易你手动固定的标的（最多 10 个）。',
+    enDesc: 'Trade only the symbols you pin manually (up to 10).',
+  },
+  {
+    value: 'hyper_main',
+    zh: 'Hyperliquid 主板',
+    en: 'Hyperliquid main board',
+    zhDesc: '按 24h 成交量跟随 Hyperliquid 主板 Top N，每个周期刷新。数据来自 Hyperliquid。',
+    enDesc:
+      'Follow the Hyperliquid main board Top N by 24h volume, refreshed every cycle. Data from Hyperliquid.',
+  },
+  {
+    value: 'hyper_all',
+    zh: 'Hyperliquid 全部永续',
+    en: 'All Hyperliquid perps',
+    zhDesc: 'Hyperliquid 全部永续合约。数据来自 Hyperliquid。',
+    enDesc: 'Every Hyperliquid perpetual contract. Data from Hyperliquid.',
+  },
+  {
+    value: 'hyper_rank',
+    zh: 'Hyperliquid 动态榜',
+    en: 'Hyperliquid rank board',
+    zhDesc: '按分类（股票/商品/指数/外汇/加密等）与方向（涨幅/跌幅/成交量）动态排名。数据来自 Hyperliquid。',
+    enDesc:
+      'Dynamic ranking by category (stocks, commodities, indices, FX, crypto…) and direction (gainers, losers, volume). Data from Hyperliquid.',
+  },
+  {
+    value: 'ai500',
+    zh: 'AI500 本地评分榜',
+    en: 'AI500 local score board',
+    zhDesc: '每 5 分钟扫描币安 USD-M 全市场，按流动性、动量与 OI 增量打分取 Top N。数据来自币安（本地快照）。',
+    enDesc:
+      'Scans the full Binance USD-M market every 5 minutes and ranks by liquidity, momentum and OI change. Data from Binance (local snapshot).',
+  },
+  {
+    value: 'oi_top',
+    zh: 'OI 增幅榜',
+    en: 'OI increase board',
+    zhDesc: '币安合约持仓量增幅最大的 Top N，适合关注做多动能。数据来自币安（本地快照）。',
+    enDesc:
+      'Top N by open-interest growth on Binance futures. Data from Binance (local snapshot).',
+  },
+  {
+    value: 'oi_low',
+    zh: 'OI 降幅榜',
+    en: 'OI decrease board',
+    zhDesc: '币安合约持仓量降幅最大的 Top N，适合关注做空动能。数据来自币安（本地快照）。',
+    enDesc:
+      'Top N by open-interest decline on Binance futures. Data from Binance (local snapshot).',
+  },
+]
+
+const hyperRankCategories: Array<{ value: string; zh: string; en: string }> = [
+  { value: 'all', zh: '全部', en: 'All' },
+  { value: 'stock', zh: '股票', en: 'Stocks' },
+  { value: 'commodity', zh: '商品', en: 'Commodities' },
+  { value: 'index', zh: '指数', en: 'Indices' },
+  { value: 'forex', zh: '外汇', en: 'FX' },
+  { value: 'pre_ipo', zh: 'Pre-IPO', en: 'Pre-IPO' },
+  { value: 'crypto', zh: '加密', en: 'Crypto' },
+]
+
+const hyperRankDirections: Array<{ value: string; zh: string; en: string }> = [
+  { value: 'gainers', zh: '涨幅', en: 'Gainers' },
+  { value: 'losers', zh: '跌幅', en: 'Losers' },
+  { value: 'volume', zh: '成交量', en: 'Volume' },
+]
+
+// Limit choices for the ranked/local boards. The backend caps the
+// candidate count at 10 for these sources (store.ClampLimits), and the
+// hyper_rank engine caps at 10 as well.
+// Candidate-count options for board sources. The backend clamps
+// ai500/oi board limits to store.MaxCandidateCoins (10) on save, so a
+// larger pick round-trips as 10; hyper_rank is not clamped that way.
+const boardLimitOptions = [3, 5, 8, 10, 20]
+
+// Merge the currently stored value into an option list so a select never
+// silently jumps to a different value when the stored number is custom.
+function withCurrentValue(options: number[], current?: number): number[] {
+  if (current && current > 0 && !options.includes(current)) {
+    return [...options, current].sort((a, b) => a - b)
+  }
+  return options
+}
+
+// Comma-separated indicator periods editor ("20, 50"). Commits on blur;
+// an empty or invalid draft keeps the stored value.
+function PeriodsInput({
+  value,
+  placeholder,
+  onCommit,
+}: {
+  value?: number[]
+  placeholder: string
+  onCommit: (periods: number[]) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft ?? (value && value.length > 0 ? value.join(', ') : '')
+  return (
+    <input
+      value={shown}
+      placeholder={placeholder}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (draft === null) return
+        const parsed = draft
+          .split(/[,\s]+/)
+          .map((part) => parseInt(part, 10))
+          .filter((n) => Number.isFinite(n) && n > 0)
+        setDraft(null)
+        if (parsed.length > 0) {
+          onCommit(Array.from(new Set(parsed)))
+        }
+      }}
+      className="w-28 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+    />
+  )
+}
+
+// Comma-separated excluded-symbols editor. Keeps a local draft (remounted
+// per strategy via key) and commits on blur / Enter; the backend filters
+// excluded symbols out of every coin source.
+function ExcludedCoinsInput({
+  value,
+  placeholder,
+  onCommit,
+}: {
+  value?: string[]
+  placeholder: string
+  onCommit: (coins: string[]) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft ?? (value && value.length > 0 ? value.join(', ') : '')
+  const commit = (raw: string) => {
+    const parsed = raw
+      .split(/[,\s]+/)
+      .map((part) => part.trim().toUpperCase())
+      .filter((part) => part.length > 0)
+    onCommit(Array.from(new Set(parsed)))
+  }
+  return (
+    <input
+      value={shown}
+      placeholder={placeholder}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (draft === null) return
+        commit(draft)
+        setDraft(null)
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          ;(event.target as HTMLInputElement).blur()
+        }
+      }}
+      className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+    />
+  )
+}
+
 function getAIConfig(config: StrategyConfig): AIStrategyConfig | null {
   if (config.ai_config) return config.ai_config
   if (config.coin_source && config.indicators && config.risk_control) {
@@ -148,100 +323,143 @@ function getAIConfig(config: StrategyConfig): AIStrategyConfig | null {
   return null
 }
 
-// Derive the coin source for a config saved from this page. The signal
-// board this page used to follow no longer exists: pinned symbols make a
-// static universe, otherwise the strategy follows the Hyperliquid main
-// board (Top-N via hyper_main_limit). The backend's NormalizeProductSchema
-// re-derives the use_* flags from source_type, so source_type,
-// static_coins and hyper_main_limit are what matter here.
+// All coin source types the backend supports (store.NormalizeProductSchema
+// + kernel.GetCandidateCoins). The Studio exposes every one of them; the
+// legacy "vergex_signal" type is not selectable — the backend degrades it
+// to "static", and so does the fallback logic in defaultCoinSource below.
+const coinSourceTypes = [
+  'static',
+  'hyper_main',
+  'hyper_all',
+  'hyper_rank',
+  'ai500',
+  'oi_top',
+  'oi_low',
+] as const
+type CoinSourceType = (typeof coinSourceTypes)[number]
+
+// Build a complete coin-source config WITHOUT destroying stored values.
+// The backend's NormalizeProductSchema treats source_type as authoritative
+// and re-derives the use_* flags from it; mirror that derivation here and
+// pass every other stored field (per-source limits, excluded coins, rank
+// category/direction) through untouched. (The previous version zeroed the
+// limits and the excluded list on every load/save, and silently rewrote
+// hyper_rank strategies to hyper_main.)
 function defaultCoinSource(
   source?: Partial<CoinSourceConfig>
 ): CoinSourceConfig {
   const staticCoins = source?.static_coins || []
-  const previousType = source?.source_type
-  const dynamicType =
-    previousType === 'hyper_all' ||
-    previousType === 'ai500' ||
-    previousType === 'oi_top' ||
-    previousType === 'oi_low' ||
-    previousType === 'hyper_main'
-      ? previousType
-      : 'hyper_main'
+  const rawType = source?.source_type as string | undefined
+  const sourceType: CoinSourceType = (
+    coinSourceTypes as readonly string[]
+  ).includes(rawType || '')
+    ? (rawType as CoinSourceType)
+    : rawType === 'vergex_signal'
+      ? 'static'
+      : staticCoins.length > 0
+        ? 'static'
+        : 'hyper_main'
   return {
-    source_type: staticCoins.length > 0 ? 'static' : dynamicType,
+    source_type: sourceType,
     static_coins: staticCoins,
-    excluded_coins: [],
-    use_ai500: false,
-    ai500_limit: 0,
-    use_oi_top: false,
-    oi_top_limit: 0,
-    use_oi_low: false,
-    oi_low_limit: 0,
-    use_hyper_all: false,
-    use_hyper_main: false,
-    hyper_main_limit: source?.hyper_main_limit || 30,
+    excluded_coins: source?.excluded_coins || [],
+    use_ai500: sourceType === 'ai500',
+    ai500_limit: source?.ai500_limit ?? 0,
+    use_oi_top: sourceType === 'oi_top',
+    oi_top_limit: source?.oi_top_limit ?? 0,
+    use_oi_low: sourceType === 'oi_low',
+    oi_low_limit: source?.oi_low_limit ?? 0,
+    use_hyper_all: sourceType === 'hyper_all',
+    use_hyper_main: sourceType === 'hyper_main',
+    hyper_main_limit: source?.hyper_main_limit ?? 0,
     hyper_rank_category: source?.hyper_rank_category || 'all',
-    hyper_rank_direction: 'gainers',
-    hyper_rank_limit: 0,
-    vergex_limit: 0,
-    vergex_market_type: 'all',
-    vergex_chain: 'hyperliquid',
-    vergex_liq_band: '',
+    hyper_rank_direction: source?.hyper_rank_direction || 'gainers',
+    hyper_rank_limit: source?.hyper_rank_limit ?? 0,
+    vergex_limit: source?.vergex_limit ?? 0,
+    vergex_market_type: source?.vergex_market_type || 'all',
+    vergex_chain: source?.vergex_chain || 'hyperliquid',
+    vergex_liq_band: source?.vergex_liq_band || '',
   }
 }
 
+// Build a complete indicator config WITHOUT destroying stored values.
+// Every stored flag, period array and ranking parameter is passed through;
+// defaults only fill fields that are absent entirely. (The previous version
+// rebuilt the config from the primary timeframe alone: it switched every
+// indicator off, flattened selected_timeframes to a single entry, and
+// dropped the period arrays, ranking params and external data sources —
+// so opening a strategy in the Studio and saving it silently wiped any
+// indicator setup made via the API.)
 function defaultIndicators(
   indicators?: Partial<IndicatorConfig>
 ): IndicatorConfig {
-  const klines = indicators?.klines || {
-    primary_timeframe: '15m',
-    primary_count: 30,
-    enable_multi_timeframe: false,
-  }
+  const klines = indicators?.klines
+  const primaryTimeframe = klines?.primary_timeframe || '15m'
+  const storedTimeframes = (klines?.selected_timeframes || []).filter(
+    (tf): tf is string => typeof tf === 'string' && tf.length > 0
+  )
+  const selectedTimeframes =
+    storedTimeframes.length > 0 ? storedTimeframes : [primaryTimeframe]
 
   return {
     klines: {
-      primary_timeframe: klines.primary_timeframe || '15m',
-      primary_count: klines.primary_count || 30,
-      longer_timeframe: '',
-      longer_count: 0,
-      enable_multi_timeframe: false,
-      selected_timeframes: [klines.primary_timeframe || '15m'],
+      primary_timeframe: primaryTimeframe,
+      primary_count: klines?.primary_count || 30,
+      longer_timeframe: klines?.longer_timeframe || '',
+      longer_count: klines?.longer_count || 0,
+      enable_multi_timeframe:
+        klines?.enable_multi_timeframe ?? selectedTimeframes.length > 1,
+      selected_timeframes: selectedTimeframes,
     },
-    enable_raw_klines: true,
-    enable_ema: false,
-    enable_macd: false,
-    enable_rsi: false,
-    enable_atr: false,
-    enable_boll: false,
-    enable_volume: false,
-    enable_oi: false,
-    enable_funding_rate: false,
-    enable_cost_map: false,
-    enable_quant_data: false,
-    enable_quant_oi: false,
-    enable_quant_netflow: false,
-    enable_oi_ranking: false,
-    enable_netflow_ranking: false,
-    enable_price_ranking: false,
+    enable_raw_klines: indicators?.enable_raw_klines ?? true,
+    enable_ema: indicators?.enable_ema ?? false,
+    enable_macd: indicators?.enable_macd ?? false,
+    enable_rsi: indicators?.enable_rsi ?? false,
+    enable_atr: indicators?.enable_atr ?? false,
+    enable_boll: indicators?.enable_boll ?? false,
+    enable_volume: indicators?.enable_volume ?? false,
+    enable_oi: indicators?.enable_oi ?? false,
+    enable_funding_rate: indicators?.enable_funding_rate ?? false,
+    enable_cost_map: indicators?.enable_cost_map ?? false,
+    ema_periods: indicators?.ema_periods,
+    rsi_periods: indicators?.rsi_periods,
+    atr_periods: indicators?.atr_periods,
+    boll_periods: indicators?.boll_periods,
+    external_data_sources: indicators?.external_data_sources,
+    nofxos_api_key: indicators?.nofxos_api_key,
+    enable_quant_data: indicators?.enable_quant_data ?? false,
+    enable_quant_oi: indicators?.enable_quant_oi ?? false,
+    enable_quant_netflow: indicators?.enable_quant_netflow ?? false,
+    enable_oi_ranking: indicators?.enable_oi_ranking ?? false,
+    oi_ranking_duration: indicators?.oi_ranking_duration,
+    oi_ranking_limit: indicators?.oi_ranking_limit,
+    enable_netflow_ranking: indicators?.enable_netflow_ranking ?? false,
+    netflow_ranking_duration: indicators?.netflow_ranking_duration,
+    netflow_ranking_limit: indicators?.netflow_ranking_limit,
+    enable_price_ranking: indicators?.enable_price_ranking ?? false,
+    price_ranking_duration: indicators?.price_ranking_duration,
+    price_ranking_limit: indicators?.price_ranking_limit,
   }
 }
 
+// Preserve each stored risk field independently; fallbacks only fill
+// fields that are absent. (The previous version collapsed the BTC/ETH and
+// altcoin leverage into a single value whenever either was set.)
 function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
-  const leverage =
-    risk?.altcoin_max_leverage || risk?.btc_eth_max_leverage || 10
   return {
-    max_positions: risk?.max_positions || 8,
-    btc_eth_max_leverage: leverage,
-    altcoin_max_leverage: leverage,
+    max_positions: risk?.max_positions ?? 8,
+    btc_eth_max_leverage:
+      risk?.btc_eth_max_leverage ?? risk?.altcoin_max_leverage ?? 10,
+    altcoin_max_leverage:
+      risk?.altcoin_max_leverage ?? risk?.btc_eth_max_leverage ?? 10,
     btc_eth_max_position_value_ratio:
-      risk?.btc_eth_max_position_value_ratio || 5,
+      risk?.btc_eth_max_position_value_ratio ?? 5,
     altcoin_max_position_value_ratio:
-      risk?.altcoin_max_position_value_ratio || 5,
-    max_margin_usage: risk?.max_margin_usage || 1.0,
-    min_position_size: risk?.min_position_size || 12,
-    min_risk_reward_ratio: risk?.min_risk_reward_ratio || 3,
-    min_confidence: risk?.min_confidence || 78,
+      risk?.altcoin_max_position_value_ratio ?? 5,
+    max_margin_usage: risk?.max_margin_usage ?? 1.0,
+    min_position_size: risk?.min_position_size ?? 12,
+    min_risk_reward_ratio: risk?.min_risk_reward_ratio ?? 3,
+    min_confidence: risk?.min_confidence ?? 78,
   }
 }
 
@@ -353,6 +571,29 @@ export function StrategyStudioPage() {
   const indicators = aiConfig?.indicators
   const risk = aiConfig?.risk_control
   const selectedSymbols = coinSource?.static_coins || []
+  // The active coin source type. defaultCoinSource already guarantees a
+  // valid stored type; the fallback only covers defensive edge cases.
+  const sourceType: CoinSourceType = (
+    coinSourceTypes as readonly string[]
+  ).includes(coinSource?.source_type || '')
+    ? (coinSource!.source_type as CoinSourceType)
+    : selectedSymbols.length > 0
+      ? 'static'
+      : 'hyper_main'
+  const isBoardSource =
+    sourceType === 'ai500' || sourceType === 'oi_top' || sourceType === 'oi_low'
+  const boardLimitField =
+    sourceType === 'ai500'
+      ? 'ai500_limit'
+      : sourceType === 'oi_top'
+        ? 'oi_top_limit'
+        : 'oi_low_limit'
+  const boardLimitValue =
+    sourceType === 'ai500'
+      ? coinSource?.ai500_limit
+      : sourceType === 'oi_top'
+        ? coinSource?.oi_top_limit
+        : coinSource?.oi_low_limit
   const activeProfile = profileFromRisk(risk)
 
   const visibleSymbols = useMemo(() => {
@@ -828,26 +1069,72 @@ export function StrategyStudioPage() {
     setScopeState(nextScope)
   }
 
-  const setTimeframe = (timeframe: string) => {
+  // The stored timeframe list, with the primary timeframe guaranteed to
+  // be a member (the engine fetches exactly this list, capped at
+  // MAX_TIMEFRAMES by the backend).
+  const storedTimeframes = useMemo(() => {
+    const primary = indicators?.klines.primary_timeframe || '15m'
+    const list = (indicators?.klines.selected_timeframes || []).filter(
+      (tf) => typeof tf === 'string' && tf.length > 0
+    )
+    return list.length > 0 ? list : [primary]
+  }, [indicators])
+
+  const patchKlines = (patch: Partial<KlineConfig>) => {
+    const current = indicators?.klines
     patchIndicators({
       klines: {
-        primary_timeframe: timeframe,
-        primary_count: indicators?.klines.primary_count || 30,
-        enable_multi_timeframe: false,
-        selected_timeframes: [timeframe],
+        primary_timeframe: current?.primary_timeframe || '15m',
+        primary_count: current?.primary_count || 30,
+        longer_timeframe: current?.longer_timeframe || '',
+        longer_count: current?.longer_count || 0,
+        enable_multi_timeframe: current?.enable_multi_timeframe ?? false,
+        selected_timeframes: storedTimeframes,
+        ...patch,
       },
     })
   }
 
-  const setBarCount = (count: number) => {
-    patchIndicators({
-      klines: {
-        primary_timeframe: indicators?.klines.primary_timeframe || '15m',
-        primary_count: count,
-        enable_multi_timeframe: false,
-        selected_timeframes: [indicators?.klines.primary_timeframe || '15m'],
-      },
+  const setPrimaryTimeframe = (timeframe: string) => {
+    const rest = storedTimeframes.filter((tf) => tf !== timeframe)
+    const next = [timeframe, ...rest].slice(0, MAX_TIMEFRAMES)
+    patchKlines({
+      primary_timeframe: timeframe,
+      selected_timeframes: next,
+      enable_multi_timeframe: next.length > 1,
     })
+  }
+
+  // Toggle an additional timeframe in/out of selected_timeframes. The
+  // primary timeframe always stays in the list; the list is capped at
+  // MAX_TIMEFRAMES entries (extra clicks are ignored, the UI shows the
+  // cap). Order follows timeframeOptions so the list reads coarse-to-fine
+  // consistently regardless of click order.
+  const toggleTimeframe = (timeframe: string) => {
+    const primary = indicators?.klines.primary_timeframe || '15m'
+    if (timeframe === primary) return
+    if (storedTimeframes.includes(timeframe)) {
+      const next = storedTimeframes.filter((tf) => tf !== timeframe)
+      patchKlines({
+        selected_timeframes: next,
+        enable_multi_timeframe: next.length > 1,
+      })
+      return
+    }
+    if (storedTimeframes.length >= MAX_TIMEFRAMES) return
+    const next = [...storedTimeframes, timeframe].sort((a, b) => {
+      const ia = timeframeOptions.indexOf(a)
+      const ib = timeframeOptions.indexOf(b)
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib)
+    })
+    patchKlines({
+      selected_timeframes: next,
+      enable_multi_timeframe: true,
+    })
+  }
+
+  const setBarCount = (count: number) => {
+    patchKlines({ primary_count: count })
   }
 
   const setLeverage = (leverage: number) => {
@@ -914,8 +1201,8 @@ export function StrategyStudioPage() {
             <p className="mt-1 text-sm text-nofx-text-muted">
               {text(
                 language,
-                '在固定标的池或 Hyperliquid 主板上自主选币。',
-                'Autonomous market selection over a pinned universe or the Hyperliquid main board.'
+                '在可选的标的来源上自主选币：固定池、Hyperliquid 榜单或币安本地榜单。',
+                'Autonomous market selection over a configurable coin source: pinned universe, Hyperliquid boards, or Binance local boards.'
               )}
             </p>
           </div>
@@ -1256,39 +1543,240 @@ export function StrategyStudioPage() {
                     <div className="mt-1 text-xs text-nofx-text-muted">
                       {text(
                         language,
-                        '固定最多 10 个标的组成固定标的池——或不固定，跟随 Hyperliquid 主板',
-                        'Pin up to 10 symbols for a fixed universe — or leave unpinned to follow the Hyperliquid main board'
+                        '选择标的来源：固定标的池、Hyperliquid 榜单，或币安本地榜单（AI500 / OI 排行）。',
+                        'Choose the coin source: a pinned universe, Hyperliquid boards, or Binance local boards (AI500 / OI rankings).'
                       )}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void loadSymbols()
-                      }}
-                      disabled={symbolsLoading}
-                      className="inline-flex items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`h-3.5 w-3.5 ${symbolsLoading ? 'animate-spin' : ''}`}
-                      />
-                      {text(language, '刷新', 'Refresh')}
-                    </button>
-                    {selectedSymbols.length > 0 ? (
+                  {sourceType === 'static' ? (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        onClick={() => {
+                          void loadSymbols()
+                        }}
+                        disabled={symbolsLoading}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${symbolsLoading ? 'animate-spin' : ''}`}
+                        />
+                        {text(language, '刷新', 'Refresh')}
+                      </button>
+                      {selectedSymbols.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchCoinSource({
+                              static_coins: [],
+                            })
+                          }
+                          className="rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text"
+                        >
+                          {text(language, '清空已选', 'Clear selected')}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="mb-2 text-xs text-nofx-text-muted">
+                  {text(language, '选币来源', 'Coin source')}
+                </div>
+                <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {coinSourceOptions.map((option) => {
+                    const active = sourceType === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
                         onClick={() =>
+                          patchCoinSource({ source_type: option.value })
+                        }
+                        className={`rounded-lg border p-3 text-left transition ${
+                          active
+                            ? 'border-nofx-gold bg-nofx-gold/10'
+                            : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper hover:border-[rgba(25,36,52,0.24)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="text-sm font-semibold text-nofx-text">
+                            {text(language, option.zh, option.en)}
+                          </div>
+                          {active ? (
+                            <Check className="h-4 w-4 shrink-0 text-nofx-gold" />
+                          ) : null}
+                        </div>
+                        <div className="mt-1.5 text-xs text-nofx-text-muted">
+                          {text(language, option.zhDesc, option.enDesc)}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {sourceType === 'hyper_main' ? (
+                  <div className="mb-4 flex flex-wrap items-center gap-3">
+                    <span className="text-sm text-nofx-text-muted">
+                      {text(language, '主板条数', 'Board size')}
+                    </span>
+                    <select
+                      value={coinSource.hyper_main_limit || 30}
+                      onChange={(event) =>
+                        patchCoinSource({
+                          hyper_main_limit: Math.max(
+                            Number(event.target.value),
+                            1
+                          ),
+                        })
+                      }
+                      className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                    >
+                      {withCurrentValue(
+                        topNOptions,
+                        coinSource.hyper_main_limit
+                      ).map((value) => (
+                        <option key={value} value={value}>
+                          Top {value}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '运行时交易主板 Top N；主板每个周期刷新。',
+                        'Trade the main board Top N at runtime; the board refreshes each cycle.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
+                {isBoardSource ? (
+                  <div className="mb-4 flex flex-wrap items-center gap-3">
+                    <span className="text-sm text-nofx-text-muted">
+                      {text(language, '榜单条数', 'Board size')}
+                    </span>
+                    <select
+                      value={boardLimitValue || 3}
+                      onChange={(event) =>
+                        patchCoinSource({
+                          [boardLimitField]: Math.max(
+                            Number(event.target.value),
+                            1
+                          ),
+                        })
+                      }
+                      className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                    >
+                      {withCurrentValue(boardLimitOptions, boardLimitValue).map(
+                        (value) => (
+                          <option key={value} value={value}>
+                            Top {value}
+                          </option>
+                        )
+                      )}
+                    </select>
+                    <span className="text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '本地榜单每 5 分钟由币安市场快照重算；候选上限 10 个。',
+                        'The local board is recomputed from Binance market snapshots every 5 minutes; capped at 10 candidates.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
+                {sourceType === 'hyper_rank' ? (
+                  <div className="mb-4 flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2">
+                      <span className="text-sm text-nofx-text-muted">
+                        {text(language, '分类', 'Category')}
+                      </span>
+                      <select
+                        value={coinSource.hyper_rank_category || 'all'}
+                        onChange={(event) =>
                           patchCoinSource({
-                            static_coins: [],
+                            hyper_rank_category: event.target
+                              .value as CoinSourceConfig['hyper_rank_category'],
                           })
                         }
-                        className="rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-xs text-nofx-text-muted hover:text-nofx-text"
+                        className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
                       >
-                        {text(language, '清空已选', 'Clear selected')}
-                      </button>
-                    ) : null}
+                        {hyperRankCategories.map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {text(language, item.zh, item.en)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-sm text-nofx-text-muted">
+                        {text(language, '方向', 'Direction')}
+                      </span>
+                      <select
+                        value={coinSource.hyper_rank_direction || 'gainers'}
+                        onChange={(event) =>
+                          patchCoinSource({
+                            hyper_rank_direction: event.target
+                              .value as CoinSourceConfig['hyper_rank_direction'],
+                          })
+                        }
+                        className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                      >
+                        {hyperRankDirections.map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {text(language, item.zh, item.en)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <span className="text-sm text-nofx-text-muted">
+                        {text(language, '条数', 'Size')}
+                      </span>
+                      <select
+                        value={coinSource.hyper_rank_limit || 5}
+                        onChange={(event) =>
+                          patchCoinSource({
+                            hyper_rank_limit: Math.max(
+                              Number(event.target.value),
+                              1
+                            ),
+                          })
+                        }
+                        className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                      >
+                        {withCurrentValue(
+                          boardLimitOptions,
+                          coinSource.hyper_rank_limit
+                        ).map((value) => (
+                          <option key={value} value={value}>
+                            Top {value}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                   </div>
+                ) : null}
+
+                {sourceType === 'hyper_all' ? (
+                  <div className="mb-4 text-xs text-nofx-text-muted">
+                    {text(
+                      language,
+                      '运行时扫描 Hyperliquid 全部永续合约，无条数参数。',
+                      'Scans every Hyperliquid perpetual at runtime; no size parameter.'
+                    )}
+                  </div>
+                ) : null}
+
+                {sourceType === 'static' ? (
+                  <>
+                <div className="mb-3 text-sm text-nofx-text-muted">
+                  {text(
+                    language,
+                    `已选 ${selectedSymbols.length} 个标的（最多 10 个）；点击下方卡片固定或取消。`,
+                    `${selectedSymbols.length} symbols pinned (up to 10); tap a card below to pin or unpin.`
+                  )}
                 </div>
 
                 <div className="relative mb-4">
@@ -1332,109 +1820,6 @@ export function StrategyStudioPage() {
                       </button>
                     )
                   })}
-                </div>
-
-                <div className="mb-4 grid gap-3 md:grid-cols-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      patchCoinSource({
-                        static_coins: [],
-                      })
-                    }}
-                    className={`rounded-lg border p-4 text-left transition ${
-                      selectedSymbols.length === 0
-                        ? 'border-nofx-success bg-nofx-success/10'
-                        : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper hover:border-[rgba(25,36,52,0.24)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="text-sm font-semibold text-nofx-text">
-                        {text(
-                          language,
-                          '动态跟随 Hyperliquid 主板',
-                          'Follow the Hyperliquid main board dynamically'
-                        )}
-                      </div>
-                      {selectedSymbols.length === 0 ? (
-                        <Check className="h-4 w-4 text-nofx-success" />
-                      ) : null}
-                    </div>
-                    <div className="mt-2 text-xs text-nofx-text-muted">
-                      {text(
-                        language,
-                        `运行时交易主板 Top ${coinSource.hyper_main_limit || 30}；主板每个周期刷新。`,
-                        `At runtime, trade the main board Top ${coinSource.hyper_main_limit || 30}; the board refreshes each cycle.`
-                      )}
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`rounded-lg border p-4 text-left transition ${
-                      selectedSymbols.length > 0
-                        ? 'border-nofx-gold bg-nofx-gold/10'
-                        : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper hover:border-[rgba(25,36,52,0.24)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="text-sm font-semibold text-nofx-text">
-                        {text(language, '固定标的池', 'Pinned universe')}
-                      </div>
-                      {selectedSymbols.length > 0 ? (
-                        <Check className="h-4 w-4 text-nofx-gold" />
-                      ) : null}
-                    </div>
-                    <div className="mt-2 text-xs text-nofx-text-muted">
-                      {selectedSymbols.length > 0
-                        ? text(
-                            language,
-                            `已固定 ${selectedSymbols.length} 个标的；只交易这些。`,
-                            `${selectedSymbols.length} symbols fixed; trade only these.`
-                          )
-                        : text(
-                            language,
-                            '默认由 Autopilot 跟随主板。',
-                            'Autopilot follows the main board by default.'
-                          )}
-                    </div>
-                  </button>
-                </div>
-
-                <div className="mb-4 flex flex-wrap items-center gap-3">
-                  <span className="text-sm text-nofx-text-muted">
-                    {selectedSymbols.length > 0
-                      ? text(
-                          language,
-                          `已选 ${selectedSymbols.length} 个`,
-                          `${selectedSymbols.length} selected`
-                        )
-                      : text(
-                          language,
-                          `未手动选择时，运行时使用 Hyperliquid 主板 Top ${coinSource.hyper_main_limit || 30}`,
-                          `Without manual picks, runtime uses the Hyperliquid main board Top ${coinSource.hyper_main_limit || 30}`
-                        )}
-                  </span>
-                  {selectedSymbols.length === 0 ? (
-                    <select
-                      value={coinSource.hyper_main_limit || 30}
-                      onChange={(event) =>
-                        patchCoinSource({
-                          hyper_main_limit: Math.max(
-                            Number(event.target.value),
-                            1
-                          ),
-                        })
-                      }
-                      className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-                    >
-                      {topNOptions.map((value) => (
-                        <option key={value} value={value}>
-                          Top {value}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
                 </div>
 
                 {symbolsError ? (
@@ -1490,6 +1875,33 @@ export function StrategyStudioPage() {
                       : text(language, '暂无可用市场。', 'No markets available.')}
                   </div>
                 ) : null}
+                  </>
+                ) : null}
+
+                <div className="mt-4 border-t border-[rgba(25,36,52,0.14)] pt-4">
+                  <div className="mb-1 text-sm font-semibold text-nofx-text">
+                    {text(language, '排除标的', 'Excluded symbols')}
+                  </div>
+                  <div className="mb-2 text-xs text-nofx-text-muted">
+                    {text(
+                      language,
+                      '这些标的会从任何选币来源中剔除。逗号分隔，输入后失焦生效。',
+                      'These symbols are filtered out of every coin source. Comma-separated; applies on blur.'
+                    )}
+                  </div>
+                  <ExcludedCoinsInput
+                    key={selectedStrategy.id}
+                    value={coinSource.excluded_coins}
+                    placeholder={text(
+                      language,
+                      '如 DOGEUSDT, XRPUSDT',
+                      'e.g. DOGEUSDT, XRPUSDT'
+                    )}
+                    onCommit={(coins) =>
+                      patchCoinSource({ excluded_coins: coins })
+                    }
+                  />
+                </div>
               </section>
 
               <details className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
@@ -1526,14 +1938,14 @@ export function StrategyStudioPage() {
                     <div className="space-y-4">
                       <div>
                         <div className="mb-2 text-xs text-nofx-text-muted">
-                          {text(language, '时间周期', 'Timeframe')}
+                          {text(language, '主周期', 'Primary timeframe')}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {timeframeOptions.map((timeframe) => (
                             <button
                               key={timeframe}
                               type="button"
-                              onClick={() => setTimeframe(timeframe)}
+                              onClick={() => setPrimaryTimeframe(timeframe)}
                               className={`rounded-lg border px-3 py-2 text-sm ${
                                 indicators.klines.primary_timeframe ===
                                 timeframe
@@ -1544,6 +1956,75 @@ export function StrategyStudioPage() {
                               {timeframe}
                             </button>
                           ))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="mb-2 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            `附加周期（多选，最多共 ${MAX_TIMEFRAMES} 个）`,
+                            `Additional timeframes (multi-select, up to ${MAX_TIMEFRAMES} total)`
+                          )}
+                          <span className="ml-2">
+                            {text(
+                              language,
+                              `已选 ${storedTimeframes.length}/${MAX_TIMEFRAMES}`,
+                              `${storedTimeframes.length}/${MAX_TIMEFRAMES} selected`
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {timeframeOptions.map((timeframe) => {
+                            const isPrimary =
+                              indicators.klines.primary_timeframe === timeframe
+                            const selected =
+                              storedTimeframes.includes(timeframe)
+                            const capped =
+                              !selected &&
+                              storedTimeframes.length >= MAX_TIMEFRAMES
+                            return (
+                              <button
+                                key={timeframe}
+                                type="button"
+                                disabled={isPrimary || capped}
+                                onClick={() => toggleTimeframe(timeframe)}
+                                title={
+                                  isPrimary
+                                    ? text(
+                                        language,
+                                        '主周期始终包含在内',
+                                        'The primary timeframe is always included'
+                                      )
+                                    : capped
+                                      ? text(
+                                          language,
+                                          `最多选择 ${MAX_TIMEFRAMES} 个周期`,
+                                          `At most ${MAX_TIMEFRAMES} timeframes`
+                                        )
+                                      : undefined
+                                }
+                                className={`rounded-lg border px-3 py-2 text-sm ${
+                                  selected
+                                    ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
+                                    : 'border-[rgba(25,36,52,0.14)] text-nofx-text-muted hover:text-nofx-text'
+                                } ${isPrimary || capped ? 'cursor-not-allowed opacity-60' : ''}`}
+                              >
+                                {timeframe}
+                                {isPrimary ? (
+                                  <span className="ml-1 text-[10px] opacity-70">
+                                    {text(language, '主', 'main')}
+                                  </span>
+                                ) : null}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <div className="mt-2 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '引擎会把每个所选周期的 K 线表与指标序列并排写入决策提示，供 AI 多周期对照判断。',
+                            'The engine writes each selected timeframe\u2019s candle table and indicator series side by side into the decision prompt for multi-timeframe analysis.'
+                          )}
                         </div>
                       </div>
                       <div>
@@ -1599,6 +2080,420 @@ export function StrategyStudioPage() {
                         </span>
                       </span>
                     </label>
+                  </div>
+
+                  <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                    <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                      <Sparkles className="h-4 w-4 text-nofx-gold" />
+                      {text(language, '技术指标', 'Technical indicators')}
+                    </div>
+                    <div className="mb-2 text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '开启的指标会按每个所选周期计算序列并写入决策提示；关闭则不喂给 AI。',
+                        'Enabled indicators are computed per selected timeframe and written into the decision prompt; disabled ones are not fed to the AI.'
+                      )}
+                    </div>
+                    <div className="divide-y divide-[rgba(25,36,52,0.08)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_ema}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_ema: e.target.checked,
+                              })
+                            }
+                          />
+                          EMA
+                        </label>
+                        {indicators.enable_ema ? (
+                          <span className="flex items-center gap-2 text-xs text-nofx-text-muted">
+                            {text(language, '周期', 'Periods')}
+                            <PeriodsInput
+                              value={indicators.ema_periods}
+                              placeholder="20, 50"
+                              onCommit={(periods) =>
+                                patchIndicators({ ema_periods: periods })
+                              }
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_macd}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_macd: e.target.checked,
+                              })
+                            }
+                          />
+                          MACD
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_rsi}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_rsi: e.target.checked,
+                              })
+                            }
+                          />
+                          RSI
+                        </label>
+                        {indicators.enable_rsi ? (
+                          <span className="flex items-center gap-2 text-xs text-nofx-text-muted">
+                            {text(language, '周期', 'Periods')}
+                            <PeriodsInput
+                              value={indicators.rsi_periods}
+                              placeholder="7, 14"
+                              onCommit={(periods) =>
+                                patchIndicators({ rsi_periods: periods })
+                              }
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_atr}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_atr: e.target.checked,
+                              })
+                            }
+                          />
+                          ATR
+                        </label>
+                        {indicators.enable_atr ? (
+                          <span className="flex items-center gap-2 text-xs text-nofx-text-muted">
+                            {text(language, '周期', 'Periods')}
+                            <PeriodsInput
+                              value={indicators.atr_periods}
+                              placeholder="14"
+                              onCommit={(periods) =>
+                                patchIndicators({ atr_periods: periods })
+                              }
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_boll}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_boll: e.target.checked,
+                              })
+                            }
+                          />
+                          BOLL
+                        </label>
+                        {indicators.enable_boll ? (
+                          <span className="flex items-center gap-2 text-xs text-nofx-text-muted">
+                            {text(language, '周期', 'Periods')}
+                            <PeriodsInput
+                              value={indicators.boll_periods}
+                              placeholder="20"
+                              onCommit={(periods) =>
+                                patchIndicators({ boll_periods: periods })
+                              }
+                            />
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_volume}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_volume: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '成交量', 'Volume')}
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_oi}
+                            onChange={(e) =>
+                              patchIndicators({ enable_oi: e.target.checked })
+                            }
+                          />
+                          {text(language, '持仓量（OI）', 'Open interest (OI)')}
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_funding_rate}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_funding_rate: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '资金费率', 'Funding rate')}
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                    <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                      <Sparkles className="h-4 w-4 text-nofx-gold" />
+                      {text(language, '量化与市场排行', 'Quant & market rankings')}
+                    </div>
+                    <div className="mb-2 text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '量化数据来自币安本地快照（OI 变化等）；排行榜为全市场截面数据，开启后整段写入决策提示。',
+                        'Quant data comes from the local Binance snapshot (OI changes and more); rankings are market-wide cross-sections appended to the decision prompt when enabled.'
+                      )}
+                    </div>
+                    <div className="divide-y divide-[rgba(25,36,52,0.08)]">
+                      <div className="py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_quant_data}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_quant_data: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '量化数据（总开关）', 'Quant data (master switch)')}
+                        </label>
+                        <div className="mt-1 pl-6 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '关闭时下面的单币量化项都不会抓取。',
+                            'When off, none of the per-coin quant items below are fetched.'
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_quant_oi}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_quant_oi: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '单币 OI 变化', 'Per-coin OI change')}
+                        </label>
+                      </div>
+                      <div className="py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_quant_netflow}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_quant_netflow: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '单币净流', 'Per-coin net flow')}
+                          <span className="rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-[11px] font-medium text-nofx-gold">
+                            {text(language, '暂无数据', 'No data source')}
+                          </span>
+                        </label>
+                        <div className="mt-1 pl-6 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '币安不公布机构/个人资金流拆分，本地数据源无法提供此数据；开启也不会在提示中产生内容。',
+                            'Binance does not publish institution/retail flow splits, so the local data source cannot provide this; enabling it adds nothing to the prompt.'
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_oi_ranking}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_oi_ranking: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, 'OI 增减幅榜', 'OI change ranking')}
+                        </label>
+                        {indicators.enable_oi_ranking ? (
+                          <span className="flex flex-wrap items-center gap-2 text-xs text-nofx-text-muted">
+                            <select
+                              value={indicators.oi_ranking_duration || '1h'}
+                              onChange={(e) =>
+                                patchIndicators({
+                                  oi_ranking_duration: e.target.value,
+                                })
+                              }
+                              className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                            >
+                              {['1h', '4h', '24h'].map((d) => (
+                                <option key={d} value={d}>
+                                  {d}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={indicators.oi_ranking_limit || 10}
+                              onChange={(e) =>
+                                patchIndicators({
+                                  oi_ranking_limit: Number(e.target.value),
+                                })
+                              }
+                              className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                            >
+                              {withCurrentValue(
+                                [5, 10, 20],
+                                indicators.oi_ranking_limit
+                              ).map((n) => (
+                                <option key={n} value={n}>
+                                  Top {n}
+                                </option>
+                              ))}
+                            </select>
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                            <input
+                              type="checkbox"
+                              checked={!!indicators.enable_netflow_ranking}
+                              onChange={(e) =>
+                                patchIndicators({
+                                  enable_netflow_ranking: e.target.checked,
+                                })
+                              }
+                            />
+                            {text(language, '全市场净流榜', 'Market net-flow ranking')}
+                            <span className="rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-[11px] font-medium text-nofx-gold">
+                              {text(language, '暂无数据', 'No data source')}
+                            </span>
+                          </label>
+                          {indicators.enable_netflow_ranking ? (
+                            <span className="flex flex-wrap items-center gap-2 text-xs text-nofx-text-muted">
+                              <select
+                                value={indicators.netflow_ranking_duration || '1h'}
+                                onChange={(e) =>
+                                  patchIndicators({
+                                    netflow_ranking_duration: e.target.value,
+                                  })
+                                }
+                                className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                              >
+                                {['1h', '4h', '24h'].map((d) => (
+                                  <option key={d} value={d}>
+                                    {d}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={indicators.netflow_ranking_limit || 10}
+                                onChange={(e) =>
+                                  patchIndicators({
+                                    netflow_ranking_limit: Number(e.target.value),
+                                  })
+                                }
+                                className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                              >
+                                {withCurrentValue(
+                                  [5, 10, 20],
+                                  indicators.netflow_ranking_limit
+                                ).map((n) => (
+                                  <option key={n} value={n}>
+                                    Top {n}
+                                  </option>
+                                ))}
+                              </select>
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-1 pl-6 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '与单币净流同一数据源限制：本地数据源返回不可用，开启后提示中不会出现该榜单。',
+                            'Same data-source limit as per-coin net flow: the local source reports it unavailable, so the ranking never appears in the prompt.'
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm text-nofx-text">
+                          <input
+                            type="checkbox"
+                            checked={!!indicators.enable_price_ranking}
+                            onChange={(e) =>
+                              patchIndicators({
+                                enable_price_ranking: e.target.checked,
+                              })
+                            }
+                          />
+                          {text(language, '涨跌幅榜', 'Price change ranking')}
+                        </label>
+                        {indicators.enable_price_ranking ? (
+                          <span className="flex flex-wrap items-center gap-2 text-xs text-nofx-text-muted">
+                            <select
+                              value={indicators.price_ranking_duration || '1h,4h,24h'}
+                              onChange={(e) =>
+                                patchIndicators({
+                                  price_ranking_duration: e.target.value,
+                                })
+                              }
+                              className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                            >
+                              {['1h', '4h', '24h', '1h,4h,24h'].map((d) => (
+                                <option key={d} value={d}>
+                                  {d}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={indicators.price_ranking_limit || 10}
+                              onChange={(e) =>
+                                patchIndicators({
+                                  price_ranking_limit: Number(e.target.value),
+                                })
+                              }
+                              className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-1.5 text-xs text-nofx-text"
+                            >
+                              {withCurrentValue(
+                                [5, 10, 20],
+                                indicators.price_ranking_limit
+                              ).map((n) => (
+                                <option key={n} value={n}>
+                                  Top {n}
+                                </option>
+                              ))}
+                            </select>
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
                   </div>
 
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
