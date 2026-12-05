@@ -23,6 +23,7 @@ import {
 import { formatRequestError } from '../lib/requestErrors'
 import { preservePlanningPlans } from '../lib/planningPresentation'
 import { PlanningDataPanel } from '../components/planning/PlanningDataPanel'
+import { PlanningCoinFlow } from '../components/planning/PlanningCoinFlow'
 import { FrontierMarkets } from '../components/planning/FrontierMarkets'
 import { ExecutionSchedule } from '../components/planning/ExecutionSchedule'
 import {
@@ -1104,6 +1105,7 @@ export function TradingPlanningPage() {
           onAI500Markets={setAI500Symbols}
         />
       }
+      <PlanningCoinFlow venue={venue} symbol={symbol} />
       {blockingRun && (
         <FrontierOrderBlocker
           run={blockingRun}
