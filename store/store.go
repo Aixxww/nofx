@@ -31,6 +31,7 @@ type Store struct {
 	market   *MarketDataStore
 	lifecycle *PositionLifecycleStore
 	signalScore *SignalScoreStore
+	backtest       *BacktestStore
 
 	mu sync.RWMutex
 }
@@ -167,6 +168,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.SignalScore().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize signal score tables: %w", err)
+	}
+	if err := s.Backtest().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize backtest tables: %w", err)
 	}
 	return nil
 }
@@ -319,6 +323,16 @@ func (s *Store) SignalScore() *SignalScoreStore {
 		s.signalScore = NewSignalScoreStore(s.gdb)
 	}
 	return s.signalScore
+}
+
+// Backtest gets backtest run storage (P21, restored module)
+func (s *Store) Backtest() *BacktestStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.backtest == nil {
+		s.backtest = NewBacktestStore(s.gdb)
+	}
+	return s.backtest
 }
 
 // Close closes database connection
