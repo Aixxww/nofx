@@ -14,11 +14,9 @@ import type {
 import { OrchestrationTopology } from './OrchestrationTopology'
 import { OrderBook } from './OrderBook'
 import { CostMapPanel } from './CostMapPanel'
-import { WinrateMatrix } from './WinrateMatrix'
 import { KlineChart } from './KlineChart'
 import { ExecutionLog } from './ExecutionLog'
 import { formatRequestError } from '../../lib/requestErrors'
-import { SignalMatrix } from './SignalMatrix'
 import { RiskRadar } from './RiskRadar'
 import { EdgeProfile } from './EdgeProfile'
 import { useDemoEngine } from '../../lib/demo/useDemoEngine'
@@ -35,7 +33,6 @@ const CRYPTO_MAJORS = new Set([
 
 // fixed height for the three row-1 panels so the row stays balanced at any width
 const ROW1_H = 500
-import { FlowMarkets } from './FlowMarkets'
 import { SignalScoreRows } from './SignalScores'
 import './terminal.css'
 
@@ -208,19 +205,6 @@ export function TerminalDashboard({
     () => api.getTraderConfig(traderId!, true),
     { refreshInterval: 120000, shouldRetryOnError: false }
   )
-  const { data: realFlow } = useSWR(
-    traderId ? ['flow-markets', traderId] : null,
-    () => api.getFlowMarkets(selectedTrader?.ai_model, 'mainnet', '1h', 50, true),
-    // paid x402 endpoint — poll slowly (5m) to conserve claw402 funds; the
-    // topology beam animation is client-side and stays fast regardless
-    { refreshInterval: 300000, shouldRetryOnError: false }
-  )
-  const { data: realSignalRank } = useSWR(
-    traderId ? ['signal-rank', traderId] : null,
-    () => api.getDirectionChangeLeaderboard(30, true),
-    // paid x402 endpoint — poll slowly (5m) to conserve claw402 funds
-    { refreshInterval: 300000, shouldRetryOnError: false }
-  )
   const { data: realScores } = useSWR(
     traderId ? ['signal-scores', traderId] : null,
     () => api.getSignalScores(traderId!, 30, true),
@@ -258,57 +242,33 @@ export function TerminalDashboard({
   const fullStats = on ? sim!.fullStats : realFullStats
   const history = on ? sim!.history : realHistory
   const config = on ? (sim!.config as unknown as typeof realConfig) : realConfig
-  const flow = on ? sim!.flow : realFlow
-  const signalRank = on ? sim!.signalRank : realSignalRank
   const scores = on ? undefined : realScores
   const cost = on ? undefined : realCost
 
   const latest = decisions && decisions.length > 0 ? decisions[0] : undefined
   const candidateCoins = latest?.candidate_coins ?? []
-  const flowItems = flow?.data?.inflow ?? []
 
-  // Both the cost/liq map and the order book follow this symbol so they stay in
-  // sync. The heatmap only covers hip3_perp synthetic markets, so we pick a
-  // synthetic (non-crypto) the bot trades — preferring the BUSIEST one (most
-  // 1h trades, per flow-markets) so the shared order book ticks as fast as
-  // possible. Falls back to any held synthetic, then SP500.
+  // Fallback instrument for the price panels when the bot holds nothing and
+  // has no candidates: a synthetic (non-crypto) the bot trades, else SP500.
   const heatmapSymbol = useMemo(() => {
-    const held = new Set(
-      [...(positions ?? []).map((p) => p.symbol), ...candidateCoins]
-        .map(baseLabel)
-        .filter((b) => b && !CRYPTO_MAJORS.has(b)),
-    )
-    const synthByActivity = flowItems
-      .map((i) => ({ b: baseLabel(i.symbol), trades: i.trades || 0 }))
-      .filter((x) => x.b && !CRYPTO_MAJORS.has(x.b))
-      .sort((a, b) => b.trades - a.trades)
-    const busiestHeld = synthByActivity.find((x) => held.has(x.b))
-    if (busiestHeld) return busiestHeld.b
-    if (held.size) return [...held][0]
-    if (synthByActivity.length) return synthByActivity[0].b
-    return 'SP500'
-  }, [positions, candidateCoins, flowItems])
+    const held = [...(positions ?? []).map((p) => p.symbol), ...candidateCoins]
+      .map(baseLabel)
+      .filter((b) => b && !CRYPTO_MAJORS.has(b))
+    return held[0] || 'SP500'
+  }, [positions, candidateCoins])
 
-  // user can click a signal-matrix cell to drive both the cost/liq map and the
-  // order book. Default to the instrument the bot is ACTUALLY holding (first
-  // open position, else this cycle's first candidate) so the price panels match
-  // the real traded symbol; only fall back to the busiest synthetic if the bot
-  // holds nothing.
-  const [selectedSym, setSelectedSym] = useState<string | null>(null)
+  // Both the cost/liq map and the order book follow this symbol so they stay
+  // in sync. Default to the instrument the bot is ACTUALLY holding (first
+  // open position, else this cycle's first candidate) so the price panels
+  // match the real traded symbol; only fall back to a synthetic if flat.
   const defaultSym = useMemo(() => {
-    // the bot's actual first open position (else this cycle's first candidate);
-    // every market — synthetic or crypto — now has a cost/liq heatmap, so no
-    // need to prefer one type. Falls back to the busiest synthetic if flat.
     const heldBases = [...(positions ?? []).map((p) => p.symbol), ...candidateCoins].map(baseLabel).filter(Boolean)
     return heldBases[0] || heatmapSymbol || 'SP500'
   }, [positions, candidateCoins, heatmapSymbol])
-  const activeSym = baseLabel(selectedSym || defaultSym)
-  const activeSignal = signalRank?.items?.find((item) => baseLabel(item.symbol) === activeSym)
-  const sourceSymbol = activeSignal?.symbol || [...(positions ?? []).map((p) => p.symbol), ...candidateCoins].find((s) => baseLabel(s) === activeSym) || selectedSym || defaultSym
-  const activeMarketType = activeSignal?.market_type === 'core_perp' || activeSignal?.market_type === 'hip3_perp'
-    ? activeSignal.market_type
-    : /^xyz:/i.test(sourceSymbol) ? 'hip3_perp'
-      : /USDT$/i.test(sourceSymbol) || CRYPTO_MAJORS.has(activeSym) ? 'core_perp' : 'hip3_perp'
+  const activeSym = baseLabel(defaultSym)
+  const sourceSymbol = [...(positions ?? []).map((p) => p.symbol), ...candidateCoins].find((s) => baseLabel(s) === activeSym) || defaultSym
+  const activeMarketType = /^xyz:/i.test(sourceSymbol) ? 'hip3_perp'
+    : /USDT$/i.test(sourceSymbol) || CRYPTO_MAJORS.has(activeSym) ? 'core_perp' : 'hip3_perp'
   const activeRequestSymbol = activeMarketType === 'hip3_perp' ? `xyz:${activeSym}` : activeSym
 
   const pnl = account?.total_pnl ?? 0
@@ -316,33 +276,27 @@ export function TerminalDashboard({
   const up = pnl >= 0
   const running = status?.is_running
 
-  // direction per symbol — priority: AI's actual decision > signal bias >
-  // net flow > prevailing market majority (never blindly default to long).
+  // direction per symbol — priority: AI's actual decision > live position
+  // side > this cycle's prevailing decision majority.
   const dirFor = useMemo(() => {
     const dec = new Map<string, 'long' | 'short'>()
-    ;(latest?.decisions ?? []).forEach((d) => {
-      const b = baseLabel(d.symbol)
-      if (d.action === 'open_long' || d.action === 'close_short') dec.set(b, 'long')
-      else if (d.action === 'open_short' || d.action === 'close_long') dec.set(b, 'short')
-    })
-    const sig = new Map<string, 'long' | 'short'>()
     let bull = 0
     let bear = 0
-    ;(signalRank?.items ?? []).forEach((s) => {
-      const b = baseLabel(s.symbol)
-      const bias = (s.bias || '').toLowerCase()
-      if (bias === 'bearish') { sig.set(b, 'short'); bear++ }
-      else if (bias === 'bullish') { sig.set(b, 'long'); bull++ }
+    ;(latest?.decisions ?? []).forEach((d) => {
+      const b = baseLabel(d.symbol)
+      if (d.action === 'open_long' || d.action === 'close_short') { dec.set(b, 'long'); bull++ }
+      else if (d.action === 'open_short' || d.action === 'close_long') { dec.set(b, 'short'); bear++ }
     })
-    const fl = new Map<string, 'long' | 'short'>()
-    ;(flow?.data?.inflow ?? []).forEach((i) => fl.set(baseLabel(i.symbol), 'long'))
-    ;(flow?.data?.outflow ?? []).forEach((i) => fl.set(baseLabel(i.symbol), 'short'))
+    const pos = new Map<string, 'long' | 'short'>()
+    ;(positions ?? []).forEach((p) => {
+      pos.set(baseLabel(p.symbol), /short/i.test(p.side || '') ? 'short' : 'long')
+    })
     const majority: 'long' | 'short' = bear > bull ? 'short' : 'long'
     return (sym: string): 'long' | 'short' => {
       const b = baseLabel(sym)
-      return dec.get(b) ?? sig.get(b) ?? fl.get(b) ?? majority
+      return dec.get(b) ?? pos.get(b) ?? majority
     }
-  }, [latest, signalRank, flow])
+  }, [latest, positions])
 
   const scanMin = config?.scan_interval_minutes || parseScanMinutes(status?.scan_interval)
   const nextCycleMs = useMemo(() => {
@@ -534,7 +488,7 @@ export function TerminalDashboard({
           </>
         )}
 
-        {/* ── row 1: cost/liq map · live L2 order book · signal matrix (instrument selector)
+        {/* ── row 1: cost/liq map · live L2 order book · K-line
               all three columns are locked to one fixed height so the row is always
               balanced; the K-line flexes to fill any remaining space ── */}
         <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.5fr) minmax(0,0.8fr) minmax(0,0.95fr)' }}>
@@ -547,25 +501,11 @@ export function TerminalDashboard({
             <OrderBook symbol={activeRequestSymbol} demo={on} markPrice={positions?.find((p) => baseLabel(p.symbol) === activeSym)?.entry_price} />
           </div>
           <div style={{ ...sc, height: ROW1_H, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-            <SignalMatrix items={signalRank?.items} max={18} active={activeSym} onSelect={setSelectedSym} />
-            {/* the live K-line always sits under the selector and flexes to fill */}
-            <div className="tm-rule" style={{ margin: '10px 0 8px' }} />
+            {/* the live K-line fills the column */}
             <div style={{ flex: 1, minHeight: 0 }}>
               <KlineChart symbol={activeRequestSymbol} fill demo={on} />
             </div>
           </div>
-        </div>
-        <div className="tm-rule" />
-
-        {/* ── win-rate matrix (holder cost × win-rate grid, claw402 paid data).
-              Full-width panel under row 1; long/short grids side by side with
-              click-to-drill address lists. ── */}
-        <div style={sc}>
-          <WinrateMatrix
-            symbol={activeSym}
-            demo={on}
-            marketType={activeMarketType}
-          />
         </div>
         <div className="tm-rule" />
 
@@ -577,24 +517,6 @@ export function TerminalDashboard({
           </div>
           <OrchestrationTopology
             layers={[
-              {
-                key: 'flow',
-                title: t('p14.kline.layerFlow', language),
-                zh: 'flow',
-                items: [
-                  ...(flow?.data?.inflow ?? []).map((i) => ({ symbol: i.symbol, dir: 'long' as const })),
-                  ...(flow?.data?.outflow ?? []).map((i) => ({ symbol: i.symbol, dir: 'short' as const })),
-                ],
-              },
-              {
-                key: 'signal',
-                title: t('p14.kline.layerSignal', language),
-                zh: 'signal',
-                items: (signalRank?.items ?? []).map((s) => ({
-                  symbol: s.symbol,
-                  dir: (s.bias || '').toLowerCase() === 'bearish' ? ('short' as const) : ('long' as const),
-                })),
-              },
               {
                 // every candidate the AI actually judged this cycle (its full decision set)
                 key: 'decision',
@@ -760,16 +682,8 @@ export function TerminalDashboard({
         </div>
         <div className="tm-rule" />
 
-        {/* market net inflow (Vergex) · by-symbol history · edge profile — footer */}
-        <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,0.9fr) minmax(0,0.9fr)' }}>
-          <div style={{ ...sc, borderRight: cellBorder }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 8 }}>
-              <span className="tm-px" style={{ fontSize: 12 }}>{tt('marketNetInflow')}</span>
-              <span className="tm-sc">{tt('marketNetInflowSub', { window: flow?.data?.window || '1h' })}</span>
-              <span className="tm-sc" style={{ marginLeft: 'auto' }}>{tt('marketsCount', { count: flowItems.length })}</span>
-            </div>
-            <FlowMarkets items={flowItems} window={flow?.data?.window} />
-          </div>
+        {/* by-symbol history · edge profile — footer */}
+        <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)' }}>
           <div style={{ ...sc, borderRight: cellBorder }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
               <span className="tm-px" style={{ fontSize: 11 }}>{tt('bySymbol')}</span>
