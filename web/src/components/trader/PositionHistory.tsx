@@ -175,7 +175,7 @@ function DirectionStatsCard({ stat, language }: { stat: DirectionStats; language
           className="font-bold uppercase"
           style={{ color: iconColor }}
         >
-          {stat.side || 'Unknown'}
+          {stat.side || t('p14.chrome.unknownSide', language)}
         </span>
       </div>
       <div className="grid grid-cols-4 gap-4">
@@ -368,7 +368,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
         setSymbolStats(data.symbol_stats || [])
         setDirectionStats(data.direction_stats || [])
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load history')
+        setError(err instanceof Error ? err.message : t('p14.chrome.historyLoadFailed', language))
       } finally {
         setLoading(false)
       }
@@ -838,7 +838,7 @@ export function PositionHistory({ traderId }: PositionHistoryProps) {
             {/* Page size selector */}
             <div className="flex items-center gap-2">
               <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                {language === 'zh' ? 'Per page' : 'Per page'}:
+                {t('p14.chrome.perPage', language)}:
               </span>
               <NofxSelect
                 value={pageSize}

@@ -5,6 +5,8 @@ import React, {
   useCallback,
   useEffect,
 } from 'react'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -55,6 +57,7 @@ export function ConfirmDialogProvider({
 }: {
   children: React.ReactNode
 }) {
+  const { language } = useLanguage()
   const [state, setState] = useState<ConfirmState>({
     isOpen: false,
     message: '',
@@ -68,12 +71,12 @@ export function ConfirmDialogProvider({
         isOpen: true,
         title: options.title,
         message: options.message,
-        okText: options.okText || 'Confirm',
-        cancelText: options.cancelText || 'Cancel',
+        okText: options.okText || t('p14.chrome.confirmDefault', language),
+        cancelText: options.cancelText || t('cancel', language),
         resolve,
       })
     })
-  }, [])
+  }, [language])
 
   // Register global confirm function
   useEffect(() => {

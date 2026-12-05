@@ -226,7 +226,7 @@ export function DecisionCard({ decision, language, onSymbolClick }: DecisionCard
   const copyToClipboard = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      alert(`${label} copied!`)
+      alert(t('p14.chrome.copiedAlert', language, { label }))
     } catch (err) {
       console.error('Failed to copy:', err)
     }
@@ -304,18 +304,18 @@ export function DecisionCard({ decision, language, onSymbolClick }: DecisionCard
               <div className="flex items-center gap-2">
                 <span className="text-base">⚙️</span>
                 <span className="font-semibold" style={{ color: 'var(--color-nofx-gold)' }}>
-                  System Prompt
+                  {t('strategyStudio.systemPrompt', language)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    copyToClipboard(decision.system_prompt, 'System Prompt')
+                    copyToClipboard(decision.system_prompt, t('strategyStudio.systemPrompt', language))
                   }}
                   className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{ background: 'rgba(41,91,232, 0.2)', color: 'var(--color-nofx-gold)', border: '1px solid rgba(41,91,232, 0.3)' }}
-                  title="Copy to clipboard"
+                  title={t('p14.chrome.copyTitle', language)}
                 >
                   <span>📋</span>
                 </button>
@@ -326,7 +326,7 @@ export function DecisionCard({ decision, language, onSymbolClick }: DecisionCard
                   }}
                   className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{ background: 'rgba(41,91,232, 0.2)', color: 'var(--color-nofx-gold)', border: '1px solid rgba(41,91,232, 0.3)' }}
-                  title="Download as file"
+                  title={t('p14.chrome.downloadTitle', language)}
                 >
                   <span>💾</span>
                 </button>
@@ -363,18 +363,18 @@ export function DecisionCard({ decision, language, onSymbolClick }: DecisionCard
               <div className="flex items-center gap-2">
                 <span className="text-base">📥</span>
                 <span className="font-semibold" style={{ color: 'var(--color-nofx-gold)' }}>
-                  User Prompt
+                  {t('strategyStudio.userPrompt', language)}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    copyToClipboard(decision.input_prompt, 'User Prompt')
+                    copyToClipboard(decision.input_prompt, t('strategyStudio.userPrompt', language))
                   }}
                   className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{ background: 'rgba(41,91,232, 0.2)', color: 'var(--color-nofx-gold)', border: '1px solid rgba(41,91,232, 0.3)' }}
-                  title="Copy to clipboard"
+                  title={t('p14.chrome.copyTitle', language)}
                 >
                   <span>📋</span>
                 </button>
@@ -385,7 +385,7 @@ export function DecisionCard({ decision, language, onSymbolClick }: DecisionCard
                   }}
                   className="text-xs px-2.5 py-1 rounded-sm hover:opacity-80 transition-opacity flex items-center gap-1"
                   style={{ background: 'rgba(41,91,232, 0.2)', color: 'var(--color-nofx-gold)', border: '1px solid rgba(41,91,232, 0.3)' }}
-                  title="Download as file"
+                  title={t('p14.chrome.downloadTitle', language)}
                 >
                   <span>💾</span>
                 </button>
