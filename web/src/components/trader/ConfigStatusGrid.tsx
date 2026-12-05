@@ -9,7 +9,7 @@ import {
   ArrowUpRight,
 } from 'lucide-react'
 import type { AIModel, Exchange, ExchangeAccountState } from '../../types'
-import type { Language } from '../../i18n/translations'
+import { t, type Language } from '../../i18n/translations'
 import { getModelIcon } from '../common/ModelIcons'
 import { getExchangeIcon } from '../common/ExchangeIcons'
 import { AI_PROVIDER_CONFIG, truncateAddress } from './model-constants'
@@ -48,16 +48,17 @@ const displayFunds = (value: string) => {
     maximumFractionDigits: amount > 0 && amount < 0.01 ? 6 : 2,
   })
 }
-const accountStatus = (state?: ExchangeAccountState) => {
-  if (!state) return 'Verification needed'
+const accountStatus = (state: ExchangeAccountState | undefined, lang: Language) => {
+  const L = (key: string) => t('p14.cfg.' + key, lang)
+  if (!state) return L('gridVerifyNeeded')
   const labels: Record<string, string> = {
-    ok: 'Connected',
-    disabled: 'Disabled',
-    missing_credentials: 'Finish setup',
-    invalid_credentials: 'Check credentials',
-    permission_denied: 'Check permissions',
+    ok: L('gridConnected'),
+    disabled: L('gridDisabled'),
+    missing_credentials: L('gridFinishSetup'),
+    invalid_credentials: L('gridCheckCreds'),
+    permission_denied: L('gridCheckPerms'),
   }
-  return labels[state.status] || 'Connection unavailable'
+  return labels[state.status] || L('gridUnavailable')
 }
 const accountBalance = (state: ExchangeAccountState) => {
   const asset = state.asset || ''
@@ -68,12 +69,18 @@ const accountBalance = (state: ExchangeAccountState) => {
       : balance
   return `${displayFunds(numeric)}${asset ? ' ' + asset : ''}`
 }
-const usage = (value: UsageInfo) =>
+const usage = (value: UsageInfo, lang: Language) =>
   value.runningCount > 0
-    ? `${value.runningCount} running Autopilot${value.runningCount === 1 ? '' : 's'}`
+    ? t('p14.cfg.gridUsageRunning', lang, {
+        count: value.runningCount,
+        s: value.runningCount === 1 ? '' : 's',
+      })
     : value.totalCount > 0
-      ? `${value.totalCount} saved Autopilot${value.totalCount === 1 ? '' : 's'}`
-      : 'Not used by Autopilot'
+      ? t('p14.cfg.gridUsageSaved', lang, {
+          count: value.totalCount,
+          s: value.totalCount === 1 ? '' : 's',
+        })
+      : t('p14.cfg.gridUsageNone', lang)
 
 export function ConfigStatusGrid({
   configuredModels,
@@ -93,7 +100,10 @@ export function ConfigStatusGrid({
   onAddModel,
   onAddExchange,
   loading,
+  language,
 }: ConfigStatusGridProps) {
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t('p14.cfg.' + key, language, params)
   return (
     <div className="config-connections">
       <section className="config-card" aria-labelledby="config-models-title">
@@ -102,21 +112,21 @@ export function ConfigStatusGrid({
             <Brain size={20} />
           </div>
           <div>
-            <h2 id="config-models-title">AI connections</h2>
-            <p>The intelligence behind your trade plans.</p>
+            <h2 id="config-models-title">{tc('gridAiTitle')}</h2>
+            <p>{tc('gridAiSub')}</p>
           </div>
           <button
             className="config-add"
             onClick={onAddModel}
             disabled={loading}
           >
-            <Plus size={14} /> Add AI
+            <Plus size={14} /> {tc('gridAddAI')}
           </button>
         </header>
         <div className="config-card-body">
           {loading ? (
             <p role="status" className="config-loading">
-              Loading AI connections…
+              {tc('gridLoadingAI')}
             </p>
           ) : (
             configuredModels.map((model) => (
@@ -124,7 +134,7 @@ export function ConfigStatusGrid({
                 <button
                   className="config-connection-main"
                   onClick={() => onModelClick(model.id)}
-                  aria-label={`Edit ${model.name}`}
+                  aria-label={tc('gridEditAria', { name: model.name })}
                 >
                   <span className="config-provider-icon">
                     {getModelIcon(model.provider || model.id, {
@@ -145,14 +155,14 @@ export function ConfigStatusGrid({
                       'config-status ' + (model.enabled ? 'positive' : '')
                     }
                   >
-                    {model.enabled ? 'Enabled' : 'Disabled'}
+                    {model.enabled ? tc('gridEnabled') : tc('gridDisabledWord')}
                   </span>
                   <ArrowUpRight size={14} />
                 </button>
                 <div className="config-connection-foot">
-                  <span>{usage(getModelUsageInfo(model.id))}</span>
+                  <span>{usage(getModelUsageInfo(model.id), language)}</span>
                   <button onClick={() => onModelClick(model.id)}>
-                    {'Manage connection'}
+                    {tc('gridManageConnection')}
                   </button>
                 </div>
               </article>
@@ -161,19 +171,16 @@ export function ConfigStatusGrid({
           {!loading && !configuredModels.length && (
             <div className="config-empty">
               <Brain size={28} />
-              <h3>Add your first AI connection</h3>
-              <p>
-                Connect a supported AI provider with your own API key. Trading
-                funds stay separate.
-              </p>
+              <h3>{tc('gridFirstAITitle')}</h3>
+              <p>{tc('gridFirstAIBody')}</p>
               <button onClick={onAddModel}>
-                Connect AI <ArrowUpRight size={14} />
+                {tc('gridConnectAI')} <ArrowUpRight size={14} />
               </button>
             </div>
           )}
         </div>
         <footer>
-          AI fees pay for analysis. They are separate from your trading balance.
+          {tc('gridAiFooter')}
         </footer>
       </section>
       <section className="config-card" aria-labelledby="config-accounts-title">
@@ -182,15 +189,15 @@ export function ConfigStatusGrid({
             <Landmark size={20} />
           </div>
           <div>
-            <h2 id="config-accounts-title">Trading accounts</h2>
-            <p>Choose where your approved orders are placed.</p>
+            <h2 id="config-accounts-title">{tc('gridAccountsTitle')}</h2>
+            <p>{tc('gridAccountsSub')}</p>
           </div>
           <button
             className="config-add"
             onClick={onAddExchange}
             disabled={loading}
           >
-            <Plus size={14} /> Add account
+            <Plus size={14} /> {tc('gridAddAccount')}
           </button>
         </header>
         <div className="config-card-body">
@@ -201,7 +208,7 @@ export function ConfigStatusGrid({
           )}
           {loading ? (
             <p role="status" className="config-loading">
-              Loading trading accounts…
+              {tc('gridLoadingAccounts')}
             </p>
           ) : (
             configuredExchanges.map((exchange) => {
@@ -213,7 +220,7 @@ export function ConfigStatusGrid({
                   <button
                     className="config-connection-main"
                     onClick={() => onExchangeClick(exchange.id)}
-                    aria-label={`Edit ${exchange.name}`}
+                    aria-label={tc('gridEditAria', { name: exchange.name })}
                   >
                     <span className="config-provider-icon">
                       {getExchangeIcon(exchange.exchange_type || exchange.id, {
@@ -225,7 +232,7 @@ export function ConfigStatusGrid({
                       <strong>{exchange.account_name || exchange.name}</strong>
                       <span>
                         {exchange.exchange_type || exchange.type}
-                        {exchange.testnet ? ' · Testnet' : ' · Mainnet'}
+                        {exchange.testnet ? tc('gridTestnet') : tc('gridMainnet')}
                       </span>
                     </span>
                     <span
@@ -235,31 +242,31 @@ export function ConfigStatusGrid({
                       }
                     >
                       {isExchangeAccountStatesLoading && !state
-                        ? 'Checking…'
+                        ? tc('gridChecking')
                         : accountStateError
-                          ? 'Verification unavailable'
-                          : accountStatus(state)}
+                          ? tc('gridVerificationUnavailable')
+                          : accountStatus(state, language)}
                     </span>
                     <ArrowUpRight size={14} />
                   </button>
                   <div className="config-account-balance">
                     <span>
                       {exchange.exchange_type === 'binance'
-                        ? 'USDT Futures balance'
-                        : 'Account balance'}
+                        ? tc('gridUsdtBalance')
+                        : tc('gridAccountBalance')}
                     </span>
                     <strong>
                       {state?.status === 'ok' && state.display_balance
                         ? accountBalance(state)
                         : isExchangeAccountStatesLoading
-                          ? 'Checking…'
-                          : 'Not verified'}
+                          ? tc('gridChecking')
+                          : tc('gridNotVerified')}
                     </strong>
                   </div>
                   {state?.status === 'ok' &&
                     state.available_balance !== undefined && (
                       <div className="config-account-available">
-                        <span>Available to trade</span>
+                        <span>{tc('gridAvailable')}</span>
                         <strong>
                           {displayFunds(String(state.available_balance))}{' '}
                           {state.asset}
@@ -277,13 +284,13 @@ export function ConfigStatusGrid({
                         {visible ? address : truncateAddress(address)}
                       </code>
                       <button
-                        aria-label={`${visible ? 'Hide' : 'Show'} ${exchange.name} wallet address`}
+                        aria-label={tc('gridAddressAria', { action: visible ? tc('gridHide') : tc('gridShow'), name: exchange.name })}
                         onClick={() => onToggleExchangeAddress(exchange.id)}
                       >
                         {visible ? <EyeOff size={13} /> : <Eye size={13} />}
                       </button>
                       <button
-                        aria-label={`Copy ${exchange.name} wallet address`}
+                        aria-label={tc('gridCopyAria', { name: exchange.name })}
                         onClick={() =>
                           onCopyAddress(`exchange-${exchange.id}`, address)
                         }
@@ -299,19 +306,19 @@ export function ConfigStatusGrid({
                   <div className="config-connection-foot">
                     <span>
                       {getExchangeUsageInfo(exchange.id).totalCount > 0
-                        ? usage(getExchangeUsageInfo(exchange.id))
-                        : 'Autopilot optional · not required for Frontier'}
+                        ? usage(getExchangeUsageInfo(exchange.id), language)
+                        : tc('gridOptional')}
                     </span>
                     <button
                       disabled={isExchangeAccountStatesLoading}
                       onClick={onCheckAccounts}
                     >
                       {isExchangeAccountStatesLoading
-                        ? 'Checking…'
-                        : 'Verify connection'}
+                        ? tc('gridChecking')
+                        : tc('gridVerify')}
                     </button>
                     <button onClick={() => onExchangeClick(exchange.id)}>
-                      Manage account
+                      {tc('gridManageAccount')}
                     </button>
                   </div>
                 </article>
@@ -321,20 +328,16 @@ export function ConfigStatusGrid({
           {!loading && !configuredExchanges.length && (
             <div className="config-empty">
               <Landmark size={28} />
-              <h3>Connect a trading account</h3>
-              <p>
-                Add Hyperliquid, Binance or another supported exchange.
-                Connecting does not start trading.
-              </p>
+              <h3>{tc('gridConnectTitle')}</h3>
+              <p>{tc('gridConnectBody')}</p>
               <button onClick={onAddExchange}>
-                Add account <ArrowUpRight size={14} />
+                {tc('gridAddAccount')} <ArrowUpRight size={14} />
               </button>
             </div>
           )}
         </div>
         <footer>
-          Review permissions and balances before trading. A saved account is not
-          an active bot.
+          {tc('gridAccountsFooter')}
         </footer>
       </section>
     </div>

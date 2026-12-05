@@ -266,7 +266,7 @@ function TraderRow({
                 onToggleTraderAddress(trader.trader_id)
               }}
               className="p-0.5 rounded-sm hover:bg-nofx-bg-deeper transition-colors"
-              title={isVisible ? (language === 'zh' ? 'Hide' : 'Hide') : (language === 'zh' ? 'Show' : 'Show')}
+              title={isVisible ? t('p14.cfg.gridHide', language) : t('p14.cfg.gridShow', language)}
             >
               {isVisible ? (
                 <EyeOff className="w-3 h-3" style={{ color: 'var(--text-tertiary)' }} />
@@ -281,7 +281,7 @@ function TraderRow({
                 onCopyAddress(trader.trader_id, walletAddr)
               }}
               className="p-0.5 rounded-sm hover:bg-nofx-bg-deeper transition-colors"
-              title={language === 'zh' ? 'Copy' : 'Copy'}
+              title={t('p14.cfg.copyWord', language)}
             >
               {isCopied ? (
                 <Check className="w-3 h-3" style={{ color: '#2E8B57' }} />
@@ -391,7 +391,7 @@ function TraderRow({
                   color: 'var(--text-tertiary)',
                 }
             }
-            title={trader.show_in_competition !== false ? 'Shown in arena' : 'Hidden from arena'}
+            title={trader.show_in_competition !== false ? t('p14.cfg.shownArena', language) : t('p14.cfg.hiddenArena', language)}
           >
             {trader.show_in_competition !== false ? (
               <Eye className="w-3 h-3 md:w-4 md:h-4" />

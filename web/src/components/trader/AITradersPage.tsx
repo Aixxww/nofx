@@ -38,6 +38,8 @@ interface AITradersPageProps {
 
 export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   const { language } = useLanguage()
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t('p14.cfg.' + key, language, params)
   const { user, token } = useAuth()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -706,9 +708,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       document
         .getElementById('autopilot-launch-panel')
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      toast.info(
-        'Deposit USDC to your Hyperliquid account, the balance check updates automatically.'
-      )
+      toast.info(tc('depositNote'))
     } else {
       return
     }
@@ -750,27 +750,28 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     <div className="config-page">
       <header className="config-page-heading">
         <div>
-          <span className="config-eyebrow">YOUR WORKSPACE</span>
-          <h1>Configuration</h1>
-          <p>Connect your AI. Link your accounts. Choose how you trade.</p>
+          <span className="config-eyebrow">{tc('eyebrow')}</span>
+          <h1>{tc('heading')}</h1>
+          <p>{tc('headingSub')}</p>
         </div>
         <button
           className="config-primary"
           onClick={() => navigate(ROUTES.planning)}
         >
-          Open Frontier <ArrowUpRight size={15} />
+          {tc('openFrontier')} <ArrowUpRight size={15} />
         </button>
       </header>
       <div className="config-layout">
         <aside className="config-sidebar">
-          <span className="config-nav-label">SETUP</span>
+          <span className="config-nav-label">{tc('setupLabel')}</span>
           <button
             aria-current={configView === 'connections' ? 'page' : undefined}
             onClick={() => changeConfigView('connections')}
           >
             <Cable size={17} />
             <span>
-              Connections<small>AI & trading accounts</small>
+              {tc('connections')}
+              <small>{tc('connectionsSub')}</small>
             </span>
           </button>
           <button
@@ -779,37 +780,33 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
           >
             <Bot size={17} />
             <span>
-              Autopilot<small>Optional automated trading</small>
+              Autopilot<small>{tc('autopilotSub')}</small>
             </span>
             <b>{traders?.length || 0}</b>
           </button>
-          <span className="config-nav-label">PREFERENCES</span>
+          <span className="config-nav-label">{tc('prefsLabel')}</span>
           <button onClick={() => navigate(ROUTES.settings)}>
             <Settings2 size={17} />
             <span>
-              Account settings<small>Profile & security</small>
+              {tc('accountSettings')}
+              <small>{tc('accountSettingsSub')}</small>
             </span>
           </button>
           <div className="config-sidebar-note">
-            <strong>You’re in control.</strong>
-            <p>
-              Frontier requires approval for each trade. Autopilot runs only
-              when you start it.
-            </p>
+            <strong>{tc('controlTitle')}</strong>
+            <p>{tc('controlBody')}</p>
           </div>
         </aside>
         <div className="config-main">
           <div className="config-content-heading">
             <div>
               <h2>
-                {configView === 'connections'
-                  ? 'Your connections'
-                  : 'Autopilot'}
+                {configView === 'connections' ? tc('yourConnections') : 'Autopilot'}
               </h2>
               <p>
                 {configView === 'connections'
-                  ? 'Manage the services you use across NOFX.'
-                  : 'Configure and manage your automated traders.'}
+                  ? tc('manageServices')
+                  : tc('manageTraders')}
               </p>
             </div>
             <button
@@ -820,7 +817,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               }}
             >
               <RefreshCw size={14} />{' '}
-              {configsLoading ? 'Refreshing…' : 'Refresh'}
+              {configsLoading ? tc('refreshing') : tc('refresh')}
             </button>
           </div>
           {configError && (
@@ -857,26 +854,20 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               )}
 
               <section className="config-next">
-                <span className="config-eyebrow">WHAT’S NEXT?</span>
-                <h3>From connections to your first trade.</h3>
+                <span className="config-eyebrow">{tc('whatsNext')}</span>
+                <h3>{tc('nextTitle')}</h3>
                 <div>
                   <button onClick={() => navigate(ROUTES.planning)}>
                     <span>
-                      <strong>Explore with Frontier</strong>
-                      <small>
-                        Build plans with AI. Review and approve each trade
-                        yourself.
-                      </small>
+                      <strong>{tc('exploreFrontier')}</strong>
+                      <small>{tc('exploreFrontierSub')}</small>
                     </span>
                     <ArrowUpRight size={18} />
                   </button>
                   <button onClick={() => changeConfigView('autopilot')}>
                     <span>
-                      <strong>Set up Autopilot</strong>
-                      <small>
-                        Choose a strategy and explicitly start an automated
-                        trader.
-                      </small>
+                      <strong>{tc('setupAutopilot')}</strong>
+                      <small>{tc('setupAutopilotSub')}</small>
                     </span>
                     <ArrowUpRight size={18} />
                   </button>
@@ -890,19 +881,24 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 <div>
                   <strong>
                     {isTradersLoading
-                      ? 'Checking Autopilot status…'
+                      ? tc('checkingStatus')
                       : hasRunningTrader
-                        ? 'Autopilot is running'
-                        : 'No Autopilot is running'}
+                        ? tc('autopilotRunning')
+                        : tc('noAutopilot')}
                   </strong>
                   <p>
                     {configsLoading
-                      ? 'Checking saved connections…'
-                      : `${configuredModels.length} AI connection${configuredModels.length === 1 ? '' : 's'} · ${configuredExchanges.length} trading account${configuredExchanges.length === 1 ? '' : 's'}`}
+                      ? tc('checkingConnections')
+                      : tc('countsLine', {
+                          models: configuredModels.length,
+                          s1: configuredModels.length === 1 ? '' : 's',
+                          accounts: configuredExchanges.length,
+                          s2: configuredExchanges.length === 1 ? '' : 's',
+                        })}
                   </p>
                 </div>
                 <button onClick={() => setShowLaunch((v) => !v)}>
-                  {showLaunch ? 'Hide guided setup' : 'Guided setup'}
+                  {showLaunch ? tc('hideSetup') : tc('guidedSetup')}
                 </button>
                 <button
                   className="config-primary"
@@ -913,7 +909,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                     !configuredExchanges.length
                   }
                 >
-                  <Plus size={14} /> Create Autopilot
+                  <Plus size={14} /> {tc('createAutopilot')}
                 </button>
               </div>
               {showLaunch && launchPanel}

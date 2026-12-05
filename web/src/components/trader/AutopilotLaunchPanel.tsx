@@ -28,6 +28,7 @@ import type {
   TraderInfo,
 } from '../../types'
 import { HyperliquidWalletConnect } from '../common/HyperliquidWalletConnect'
+import { t, type Language } from '../../i18n/translations'
 
 type LaunchStepStatus = 'ready' | 'action' | 'blocked'
 
@@ -76,6 +77,9 @@ export function AutopilotLaunchPanel({
   onOpenHyperliquidConfig,
 }: AutopilotLaunchPanelProps) {
   const navigate = useNavigate()
+  const lang = language as Language
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t('p14.cfg.' + key, lang, params)
   const [launching, setLaunching] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const isZh = language === 'zh'
@@ -233,7 +237,7 @@ export function AutopilotLaunchPanel({
         toast.warning(outcome.warning)
       }
       await onRefresh()
-      toast.success('NOFX Autopilot is running')
+      toast.success(tc('launchToastRunning'))
       navigate(buildDashboardPath(outcome.traderId))
     } finally {
       setLaunching(false)
@@ -248,13 +252,12 @@ export function AutopilotLaunchPanel({
     action?: JSX.Element
   }> = [
     {
-      title: 'Step 1 · Connect your AI model',
-      detail:
-        'Bring your own API key — DeepSeek, OpenAI, Claude, Qwen, Gemini, Grok, Kimi, MiniMax, or any OpenAI-compatible endpoint. You pay your provider directly; NOFX never charges per call.',
+      title: tc('launchStep1Title'),
+      detail: tc('launchStep1Detail'),
       status: aiReady ? 'ready' : 'action',
       meta: aiModel
         ? `${aiModel.name} · ${aiModel.provider}`
-        : 'Takes 1 minute — paste an API key',
+        : tc('launchStep1None'),
       action: (
         <button
           type="button"
@@ -262,18 +265,17 @@ export function AutopilotLaunchPanel({
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-nofx-gold hover:text-nofx-accent"
         >
           <ArrowRight className="h-3.5 w-3.5" />
-          {aiModel ? 'Manage' : 'Set up'}
+          {aiModel ? tc('launchManage') : tc('launchSetup')}
         </button>
       ),
     },
     {
-      title: 'Step 2 · Connect Hyperliquid',
-      detail:
-        'Approve NOFX once with your crypto wallet (Rabby or MetaMask). This lets the AI place trades for you — it can never withdraw your money.',
+      title: tc('launchStep2Title'),
+      detail: tc('launchStep2Detail'),
       status: hyperliquidConnected ? 'ready' : 'action',
       meta: hyperliquidExchange?.hyperliquidWalletAddr
-        ? `${shortAddress(hyperliquidExchange.hyperliquidWalletAddr)} · ${hyperliquidConnected ? 'authorized' : 'authorization not verified — reconnect'} `
-        : 'A few clicks + 3 wallet signatures',
+        ? `${shortAddress(hyperliquidExchange.hyperliquidWalletAddr)} · ${hyperliquidConnected ? tc('launchAuthorized') : tc('launchNotVerified')} `
+        : tc('launchStep2None'),
       action: (
         <button
           type="button"
@@ -281,37 +283,38 @@ export function AutopilotLaunchPanel({
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-nofx-gold hover:text-nofx-accent"
         >
           <Wallet className="h-3.5 w-3.5" />
-          Open
+          {tc('launchOpen')}
         </button>
       ),
     },
     {
-      title: 'Step 3 · Add trading money ($12+)',
-      detail:
-        'Deposit USDC into your Hyperliquid account (app.hyperliquid.xyz → Deposit, USDC on Arbitrum). This is what the AI trades with — start small, you can add more anytime.',
+      title: tc('launchStep3Title'),
+      detail: tc('launchStep3Detail'),
       status: tradingBalanceReady
         ? 'ready'
         : hyperliquidConnected
           ? 'action'
           : 'blocked',
       meta: hyperliquidConnected
-        ? `${formatUSDC(tradingBalance)} USDC available${
-            tradingBalanceReady ? '' : ` · needs ≥ ${minTradingUSDC} USDC`
-          }`
-        : 'Finish step 2 first',
+        ? tc('launchStep3Meta', {
+            amount: formatUSDC(tradingBalance),
+            suffix: tradingBalanceReady
+              ? ''
+              : tc('launchStep3Needs', { min: minTradingUSDC }),
+          })
+        : tc('launchStep3Blocked'),
     },
     {
-      title: 'Step 4 · Press start',
-      detail:
-        'The AI reads the market every few minutes, picks its trades, and manages them on its own. Watch every decision live on the dashboard — stop it with one click anytime.',
+      title: tc('launchStep4Title'),
+      detail: tc('launchStep4Detail'),
       status: allReady ? 'ready' : 'blocked',
       meta: autopilotTrader?.is_running
-        ? 'Running — open the dashboard to watch'
+        ? tc('launchStep4Running')
         : autopilotTrader
-          ? 'Ready to start'
+          ? tc('launchStep4Ready')
           : allReady
-            ? 'Everything is ready — press the button'
-            : 'Unlocks when steps 1–3 are green',
+            ? tc('launchStep4AllReady')
+            : tc('launchStep4Blocked'),
     },
   ]
 
@@ -323,7 +326,7 @@ export function AutopilotLaunchPanel({
           onClick={() => onOpenModelConfig?.()}
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-nofx-gold px-4 py-3 text-sm font-bold text-white hover:bg-nofx-accent"
         >
-          Set up your AI model
+          {tc('launchSetupAI')}
           <ArrowRight className="h-4 w-4" />
         </button>
       )
@@ -344,7 +347,7 @@ export function AutopilotLaunchPanel({
           }}
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-nofx-gold px-4 py-3 text-sm font-bold text-white hover:bg-nofx-accent"
         >
-          Connect Hyperliquid
+          {tc('launchConnectHl')}
           <ArrowRight className="h-4 w-4" />
         </button>
       )
@@ -358,7 +361,7 @@ export function AutopilotLaunchPanel({
           rel="noreferrer"
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-nofx-gold px-4 py-3 text-sm font-bold text-white hover:bg-nofx-accent"
         >
-          Deposit USDC on Hyperliquid
+          {tc('launchDeposit')}
           <ExternalLink className="h-4 w-4" />
         </a>
       )
@@ -373,7 +376,7 @@ export function AutopilotLaunchPanel({
           }
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-nofx-success px-4 py-3 text-sm font-bold text-white hover:bg-nofx-success/80"
         >
-          Open dashboard
+          {tc('launchOpenDashboard')}
           <ArrowRight className="h-4 w-4" />
         </button>
       )
@@ -391,7 +394,7 @@ export function AutopilotLaunchPanel({
         ) : (
           <Zap className="h-4 w-4" />
         )}
-        Start NOFX Autopilot
+        {tc('launchStart')}
       </button>
     )
   }
@@ -407,14 +410,13 @@ export function AutopilotLaunchPanel({
             <div>
               <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-nofx-gold/25 bg-nofx-gold/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-nofx-gold">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                Guided Launch
+                {tc('launchGuided')}
               </div>
               <h2 className="text-2xl font-bold tracking-tight text-nofx-text md:text-3xl">
-                Start NOFX Autopilot in minutes
+                {tc('launchPanelTitle')}
               </h2>
               <p className="mt-2 max-w-2xl text-sm leading-6 text-nofx-text-muted">
-                Four small steps, about $13 total. No API keys, no config files
-                — the AI trades for you, and you can stop it anytime.
+                {tc('launchPanelBody')}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -427,7 +429,7 @@ export function AutopilotLaunchPanel({
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
                 />
-                Refresh
+                {tc('launchRefresh')}
               </button>
               {renderPrimaryAction()}
             </div>
@@ -480,20 +482,19 @@ export function AutopilotLaunchPanel({
         <aside className="border-t border-nofx-gold/20 bg-nofx-bg p-5 md:p-6 xl:border-l xl:border-t-0">
           <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-nofx-text">
             <Wallet className="h-4 w-4 text-nofx-gold" />
-            Hyperliquid setup
+            {tc('launchHlSetup')}
           </div>
           {hyperliquidConnected ? (
             <div className="rounded-lg border border-nofx-success/25 bg-nofx-success/10 p-4">
               <div className="flex items-center gap-2 text-sm font-semibold text-nofx-success">
                 <CheckCircle2 className="h-4 w-4" />
-                Trading authorization is ready
+                {tc('launchAuthReady')}
               </div>
               <div className="mt-2 font-mono text-xs text-nofx-success/90">
                 {shortAddress(hyperliquidExchange?.hyperliquidWalletAddr)}
               </div>
               <p className="mt-3 text-xs leading-5 text-nofx-text-muted">
-                Funds stay in your Hyperliquid account. NOFX only stores the
-                authorized Agent key required for automated execution.
+                {tc('launchAuthBody')}
               </p>
             </div>
           ) : (
