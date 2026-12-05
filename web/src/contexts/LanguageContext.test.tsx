@@ -1,17 +1,36 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { LanguageProvider, useLanguage } from './LanguageContext'
-import { Header } from '../components/common/Header'
+import type { Language } from '../i18n/translations'
 
 function LanguageProbe() {
-  const { language } = useLanguage()
-  return <div>{language}</div>
+  const { language, setLanguage } = useLanguage()
+  return (
+    <div>
+      <span>{language}</span>
+      {(['en', 'zh', 'id'] as Language[]).map((code) => (
+        <button key={code} onClick={() => setLanguage(code)}>
+          {`pick-${code}`}
+        </button>
+      ))}
+    </div>
+  )
 }
 
-describe('English-only language policy', () => {
+describe('language selection', () => {
   beforeEach(() => localStorage.clear())
 
-  it('ignores stale Chinese browser state and normalizes storage to English', async () => {
+  it('defaults to English when nothing is stored', () => {
+    render(
+      <LanguageProvider>
+        <LanguageProbe />
+      </LanguageProvider>
+    )
+
+    expect(screen.getByText('en')).toBeTruthy()
+  })
+
+  it('honors a previously stored locale', () => {
     localStorage.setItem('language', 'zh')
 
     render(
@@ -20,19 +39,31 @@ describe('English-only language policy', () => {
       </LanguageProvider>
     )
 
-    expect(screen.getByText('en')).toBeTruthy()
-    await waitFor(() => expect(localStorage.getItem('language')).toBe('en'))
+    expect(screen.getByText('zh')).toBeTruthy()
   })
 
-  it('does not render a language switcher anywhere in the English-only header', () => {
+  it('falls back to English for an unsupported stored value', () => {
+    localStorage.setItem('language', 'fr')
+
     render(
       <LanguageProvider>
-        <Header simple />
+        <LanguageProbe />
       </LanguageProvider>
     )
 
-    expect(screen.queryByRole('button', { name: 'Chinese' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'EN' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'ID' })).toBeNull()
+    expect(screen.getByText('en')).toBeTruthy()
+  })
+
+  it('applies a new selection immediately and persists it', () => {
+    render(
+      <LanguageProvider>
+        <LanguageProbe />
+      </LanguageProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'pick-id' }))
+
+    expect(screen.getByText('id')).toBeTruthy()
+    expect(localStorage.getItem('language')).toBe('id')
   })
 })

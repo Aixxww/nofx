@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, Settings, LogOut, Menu, X } from 'lucide-react'
+import { Check, ChevronDown, Globe, Settings, LogOut, Menu, X } from 'lucide-react'
 import { t, type Language } from '../../i18n/translations'
 import { getCurrentPageForPath, ROUTES, type Page } from '../../router/paths'
 import { HyperliquidWalletConnect } from './HyperliquidWalletConnect'
@@ -20,11 +20,18 @@ interface HeaderBarProps {
   onLoginRequired?: (featureName: string) => void
 }
 
+const LANGUAGE_OPTIONS: { code: Language; label: string; short: string }[] = [
+  { code: 'en', label: 'English', short: 'EN' },
+  { code: 'zh', label: '简体中文', short: '中文' },
+  { code: 'id', label: 'Bahasa Indonesia', short: 'ID' },
+]
+
 export default function HeaderBar({
   onLoginClick,
   isLoggedIn = false,
   currentPage,
   language = 'en',
+  onLanguageChange,
   user,
   onLogout,
   onPageChange,
@@ -34,16 +41,21 @@ export default function HeaderBar({
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [userOpen, setUserOpen] = useState(false)
+  const [langOpen, setLangOpen] = useState(false)
   const userRef = useRef<HTMLDivElement>(null)
+  const langRef = useRef<HTMLDivElement>(null)
   const resolvedPage = currentPage ?? getCurrentPageForPath(location.pathname)
   useEffect(() => {
     const close = (event: MouseEvent) => {
       if (userRef.current && !userRef.current.contains(event.target as Node))
         setUserOpen(false)
+      if (langRef.current && !langRef.current.contains(event.target as Node))
+        setLangOpen(false)
     }
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setUserOpen(false)
+        setLangOpen(false)
         setMenuOpen(false)
       }
     }
@@ -57,6 +69,7 @@ export default function HeaderBar({
   useEffect(() => {
     setMenuOpen(false)
     setUserOpen(false)
+    setLangOpen(false)
   }, [location.pathname])
   const tabs: { page: Page; path: string; label: string; auth: boolean }[] = [
     {
@@ -119,6 +132,40 @@ export default function HeaderBar({
         <div id="dash-header-slot" />
         <div className="nofx-navigation-actions">
           <ThemeToggle />
+          <div className="nofx-user" ref={langRef}>
+            <button
+              className="nofx-lang-button"
+              aria-label="Language"
+              aria-haspopup="menu"
+              aria-expanded={langOpen}
+              onClick={() => setLangOpen(!langOpen)}
+            >
+              <Globe size={16} />
+              <span>
+                {LANGUAGE_OPTIONS.find((o) => o.code === language)?.short ??
+                  'EN'}
+              </span>
+              <ChevronDown size={14} />
+            </button>
+            {langOpen && (
+              <div className="nofx-user-menu nofx-lang-menu" role="menu">
+                {LANGUAGE_OPTIONS.map((option) => (
+                  <button
+                    key={option.code}
+                    role="menuitemradio"
+                    aria-checked={language === option.code}
+                    onClick={() => {
+                      onLanguageChange?.(option.code)
+                      setLangOpen(false)
+                    }}
+                  >
+                    {option.label}
+                    {language === option.code && <Check size={14} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="nofx-nav-wallet">
             <HyperliquidWalletConnect
               language={language}

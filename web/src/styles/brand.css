@@ -270,6 +270,32 @@ html {
   border-top: 1px solid var(--line);
   margin-top: 5px;
 }
+.nofx-lang-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  color: #748096;
+  padding: 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nofx-lang-button:hover {
+  color: var(--ink);
+}
+.nofx-lang-menu {
+  width: 200px;
+}
+.nofx-lang-menu > button svg {
+  margin-left: auto;
+}
+.nofx-lang-menu > button[aria-checked='true'] {
+  color: var(--brand);
+  font-weight: 650;
+}
 .nofx-sign-in {
   padding: 9px 20px;
   background: var(--brand);
