@@ -203,6 +203,7 @@ func (s *Server) setupRoutes() {
 		authRoutes := api.Group("/", rateLimitMiddleware(s.authLimiter))
 		s.route(authRoutes, "POST", "/register", "Register new user", s.handleRegister)
 		s.route(authRoutes, "POST", "/login", "User login, returns JWT token", s.handleLogin)
+		s.route(authRoutes, "POST", "/mfa/login/verify", "Complete MFA login with TOTP or recovery code", s.handleMFALoginVerify)
 		// SECURITY: password/account recovery is NOT exposed over HTTP. An
 		// unauthenticated recovery endpoint is a remote auth-bypass on any
 		// public-facing deployment (the confirm phrase is in the frontend and
@@ -228,6 +229,17 @@ func (s *Server) setupRoutes() {
 			s.routeWithSchema(protected, "PUT", "/user/password", "Change current user password",
 				`Body: {"new_password":"<string, min 8 chars>"}`,
 				s.handleChangePassword)
+
+			// MFA / TOTP (P24b restore; enrollment is opt-in, default off)
+			s.route(protected, "GET", "/mfa/status", "Get current user's MFA status", s.handleMFAStatus)
+			s.route(protected, "POST", "/mfa/setup", "Create an authenticator setup secret", s.handleMFASetup)
+			s.route(protected, "POST", "/mfa/enable", "Confirm and enable TOTP MFA", s.handleMFAEnable)
+			s.route(protected, "POST", "/mfa/disable", "Disable TOTP MFA with a current code", s.handleMFADisable)
+
+			// Telegram notifications (P24b restore, notification subset)
+			s.route(protected, "GET", "/telegram/config", "Get Telegram notification config (token masked)", s.handleGetTelegramConfig)
+			s.route(protected, "PUT", "/telegram/config", "Update Telegram notification config", s.handleUpdateTelegramConfig)
+			s.route(protected, "POST", "/telegram/test", "Send a Telegram test message", s.handleTelegramTest)
 
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
@@ -336,7 +348,13 @@ CRITICAL: Always use the "id" field for strategy_id.`,
 			s.routeWithSchema(protected, "GET", "/strategies/default-config", "Get default strategy config with all fields and sensible values — use as reference for building configs",
 				`No parameters needed. Returns a complete StrategyConfig object with all fields populated with recommended defaults. Read this before building a custom config.`,
 				s.handleGetDefaultStrategyConfig)
-			s.route(protected, "POST", "/strategies/preview-prompt", "Preview the AI prompt that will be generated from a config", s.handlePreviewPrompt)
+			// Strategy market (P24b restore; whitelist-serialized public views,
+		// see api/strategy_market.go for the security gate)
+		s.route(protected, "GET", "/strategies/market", "List strategies published to the strategy market", s.handleListPublicStrategies)
+		s.route(protected, "GET", "/strategies/market/:id", "Get a published strategy's public detail view", s.handleGetPublicStrategy)
+		s.route(protected, "POST", "/strategies/market/:id/clone", "Clone a published strategy into your strategies", s.handleClonePublicStrategy)
+
+		s.route(protected, "POST", "/strategies/preview-prompt", "Preview the AI prompt that will be generated from a config", s.handlePreviewPrompt)
 			s.route(protected, "POST", "/strategies/test-run", "Test-run strategy AI analysis", s.handleStrategyTestRun)
 			s.route(protected, "GET", "/strategies/:id", "Get strategy by ID", s.handleGetStrategy)
 			s.routeWithSchema(protected, "POST", "/strategies", "Create a new trading strategy",

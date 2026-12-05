@@ -176,11 +176,23 @@ func TestSecurityLoginThrottleRejectsSpoofedHeaders(t *testing.T) {
 	}
 }
 
+// TestRemovedTelegramRoutes guards the removal of the upstream Telegram
+// *conversational assistant* surface (binding flow, model switching,
+// webhooks). P24b restored a deliberately smaller, notification-only
+// surface — per-user bot config + a test send, all behind auth — so this
+// test now pins BOTH halves of that decision: the legacy assistant routes
+// stay 404, and the only telegram routes in the router are the three
+// notification endpoints.
 func TestRemovedTelegramRoutes(t *testing.T) {
 	s := NewServer(nil, nil, nil, 0)
+	allowed := map[string]bool{
+		"GET /api/telegram/config":  true,
+		"PUT /api/telegram/config":  true,
+		"POST /api/telegram/test":   true,
+	}
 	for _, route := range s.router.Routes() {
-		if strings.Contains(route.Path, "telegram") {
-			t.Fatalf("removed endpoint still registered: %s", route.Path)
+		if strings.Contains(route.Path, "telegram") && !allowed[route.Method+" "+route.Path] {
+			t.Fatalf("unexpected telegram endpoint registered: %s %s", route.Method, route.Path)
 		}
 	}
 	for _, tc := range []struct{ method, path string }{
