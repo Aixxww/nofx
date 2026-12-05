@@ -98,13 +98,19 @@ func okxRowFloat(row []string, idx int) (float64, bool) {
 }
 
 // FetchFlowStats pulls the OKX Rubik equivalents of the Binance five-pack
-// for one pool symbol (BTCUSDT → ccy BTC, instId BTC-USDT-SWAP):
+// for one pool symbol (BTCUSDT → instId BTC-USDT-SWAP):
 // taker-volume-contract, long-short-account-ratio-contract (all accounts),
 // long-short-account-ratio-contract-top-trader,
 // long-short-position-ratio-contract-top-trader, open-interest-history.
 // Series merge by bucket timestamp. Partial failure is tolerated per leg;
 // an error is returned only when every leg failed (e.g. symbol not listed
 // on OKX).
+//
+// Parameter caution: every leg here takes instId, including the three
+// long/short ratio endpoints. They reject ccy with code 50014
+// ("instId can't be empty") — verified live against www.okx.com on
+// 2026-12-05 (the ccy form returns that error for every symbol, which is
+// why the P11 deployment landed OKX rows with all LS fields empty).
 //
 // Column caution: taker-volume-contract rows are [ts, sellVol, buyVol] —
 // SELL first. Reading them in the other order silently inverts the taker
@@ -155,16 +161,17 @@ func (c *OKXClient) FetchFlowStats(ctx context.Context, symbol string) ([]FlowSt
 		}
 	}
 
-	// Ratio legs: rows [ts, ratio].
+	// Ratio legs: rows [ts, ratio]. These endpoints require instId;
+	// passing ccy instead is rejected with code 50014 (see above).
 	ratioLegs := []struct {
 		path string
 		set  func(*FlowStatPoint, float64)
 	}{
-		{"/api/v5/rubik/stat/contracts/long-short-account-ratio-contract?ccy=" + base + "&period=5m",
+		{"/api/v5/rubik/stat/contracts/long-short-account-ratio-contract?instId=" + instID + "&period=5m",
 			func(p *FlowStatPoint, v float64) { p.GlobalLS = fptr(v) }},
-		{"/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader?ccy=" + base + "&period=5m",
+		{"/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader?instId=" + instID + "&period=5m",
 			func(p *FlowStatPoint, v float64) { p.TopLSAccount = fptr(v) }},
-		{"/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader?ccy=" + base + "&period=5m",
+		{"/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader?instId=" + instID + "&period=5m",
 			func(p *FlowStatPoint, v float64) { p.TopLSPos = fptr(v) }},
 	}
 	for _, leg := range ratioLegs {

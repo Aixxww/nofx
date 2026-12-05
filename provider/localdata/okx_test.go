@@ -23,16 +23,34 @@ func fixtureOKX(t *testing.T) *httptest.Server {
 		}
 		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%s","400.5","600.5"],["%s","500.5","450.5"]]}`, ms(0), ms(5))
 	})
+	// The three LS legs must carry instId: the live API rejects ccy with
+	// code 50014 ("instId can't be empty"), which is exactly the failure
+	// the P11 deployment hit (all OKX LS fields landed empty).
 	mux.HandleFunc("/api/v5/rubik/stat/contracts/long-short-account-ratio-contract", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("instId"); got != "BTC-USDT-SWAP" {
+			t.Errorf("global LS instId = %q, want BTC-USDT-SWAP (ccy is rejected live)", got)
+		}
+		if got := r.URL.Query().Get("ccy"); got != "" {
+			t.Errorf("global LS must not send ccy, got %q", got)
+		}
 		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%s","1.40"],["%s","1.20"]]}`, ms(0), ms(5))
 	})
 	mux.HandleFunc("/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("instId"); got != "BTC-USDT-SWAP" {
+			t.Errorf("top account LS instId = %q, want BTC-USDT-SWAP", got)
+		}
 		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%s","0.80"]]}`, ms(0))
 	})
 	mux.HandleFunc("/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("instId"); got != "BTC-USDT-SWAP" {
+			t.Errorf("top position LS instId = %q, want BTC-USDT-SWAP", got)
+		}
 		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%s","1.15"]]}`, ms(0))
 	})
 	mux.HandleFunc("/api/v5/rubik/stat/contracts/open-interest-history", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("instId"); got != "BTC-USDT-SWAP" {
+			t.Errorf("OI history instId = %q, want BTC-USDT-SWAP", got)
+		}
 		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%s","48000.5","4800050.25"],["%s","49000.5","4900050.25"]]}`, ms(0), ms(5))
 	})
 	srv := httptest.NewServer(mux)
