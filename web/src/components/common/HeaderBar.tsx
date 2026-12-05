@@ -94,6 +94,12 @@ export default function HeaderBar({
       auth: true,
     },
     {
+      page: 'market',
+      path: ROUTES.strategyMarket,
+      label: t('p24b.market.nav', language),
+      auth: true,
+    },
+    {
       page: 'backtest',
       path: ROUTES.backtest,
       label: t('backtest', language),

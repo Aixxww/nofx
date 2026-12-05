@@ -1508,6 +1508,60 @@ export function StrategyStudioPage() {
                 </div>
               </section>
 
+              {/* Publish to the strategy market (P24b). The flags ride the
+                  normal save flow (PUT /strategies/:id carries is_public /
+                  config_visible); the public payload is whitelist-serialized
+                  server-side — prompt text and data-source credentials are
+                  never exposed. */}
+              <section className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                <div className="mb-1 text-sm font-semibold text-nofx-text">
+                  {text(language, '发布到策略市场', 'Publish to the strategy market')}
+                </div>
+                <p className="mb-4 text-xs text-nofx-text-muted">
+                  {text(language, '发布后，其他登录用户可以在策略市场看到名称、说明与使用人数，并可克隆到自己的策略列表。公开载荷由服务端白名单序列化：提示词正文与外部数据源凭据永远不会公开。', 'Once published, other signed-in users can see the name, description and usage count in the strategy market and clone it into their own list. The public payload is whitelist-serialized on the server: prompt text and external data-source credentials are never exposed.')}
+                </p>
+                <div className="space-y-3">
+                  <label className="flex items-center justify-between gap-4 cursor-pointer">
+                    <span className="text-sm text-nofx-text">
+                      {text(language, '在策略市场公开此策略', 'List this strategy in the market')}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={!!selectedStrategy.is_public}
+                      onChange={(event) => {
+                        setSelectedStrategy({
+                          ...selectedStrategy,
+                          is_public: event.target.checked,
+                        })
+                        setHasChanges(true)
+                      }}
+                      className="h-4 w-4 accent-[#C9A227]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-4 cursor-pointer">
+                    <span className="text-sm text-nofx-text">
+                      {text(language, '公开配置摘要', 'Show the config summary')}
+                      <span className="block text-xs text-nofx-text-muted mt-0.5">
+                        {text(language, '仅含币源类型、周期、指标名与风控上限等结构信息，不含提示词与凭据。', 'Structural facts only — coin source, timeframes, indicator names and risk caps. No prompts, no credentials.')}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={!!selectedStrategy.config_visible}
+                      disabled={!selectedStrategy.is_public}
+                      onChange={(event) => {
+                        setSelectedStrategy({
+                          ...selectedStrategy,
+                          config_visible: event.target.checked,
+                        })
+                        setHasChanges(true)
+                      }}
+                      className="h-4 w-4 accent-[#C9A227] disabled:opacity-40"
+                    />
+                  </label>
+                </div>
+              </section>
+
               {isGrid && gridConfig ? (
                 <GridConfigEditor
                   config={gridConfig}

@@ -21,6 +21,7 @@ import { AITradersPage } from '../components/trader/AITradersPage'
 import { FAQPage } from '../pages/FAQPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { StrategyStudioPage } from '../pages/StrategyStudioPage'
+import { StrategyMarketPage } from '../pages/StrategyMarketPage'
 import { BacktestPage } from '../components/backtest/BacktestPage'
 import { TradingPlanningPage } from '../pages/TradingPlanningPage'
 import { TerminalDashboard } from '../components/terminal/TerminalDashboard'
@@ -509,6 +510,18 @@ export function AppRoutes() {
             isAuthenticated ? (
               <AppChrome currentPage="strategy" animateContent>
                 <StrategyStudioPage />
+              </AppChrome>
+            ) : (
+              <Navigate to={ROUTES.login} replace />
+            )
+          }
+        />
+        <Route
+          path={ROUTES.strategyMarket}
+          element={
+            isAuthenticated ? (
+              <AppChrome currentPage="market" animateContent>
+                <StrategyMarketPage />
               </AppChrome>
             ) : (
               <Navigate to={ROUTES.login} replace />

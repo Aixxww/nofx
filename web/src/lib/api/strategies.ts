@@ -125,4 +125,67 @@ export const strategyApi = {
     if (!result.success) throw new Error('Failed to estimate tokens')
     return result.data!
   },
+
+  /**
+   * Strategy market (P24b): list published strategies. Payloads are
+   * whitelist-serialized server-side — no raw config ever crosses here.
+   */
+  async getMarketStrategies(): Promise<PublicStrategyView[]> {
+    const result = await httpClient.get<{ strategies: PublicStrategyView[] }>(
+      `${API_BASE}/strategies/market`,
+      { silent: true }
+    )
+    if (!result.success) throw new Error('Failed to fetch strategy market')
+    const strategies = result.data?.strategies
+    return Array.isArray(strategies) ? strategies : []
+  },
+
+  async getMarketStrategy(id: string): Promise<PublicStrategyView> {
+    const result = await httpClient.get<PublicStrategyView>(
+      `${API_BASE}/strategies/market/${id}`,
+      { silent: true }
+    )
+    if (!result.success) throw new Error('Failed to fetch strategy detail')
+    return result.data!
+  },
+
+  async cloneMarketStrategy(id: string): Promise<{ id: string }> {
+    const result = await httpClient.request<{ id: string }>(
+      `${API_BASE}/strategies/market/${id}/clone`,
+      { method: 'POST', silent: true }
+    )
+    if (!result.success) throw new Error('Failed to clone strategy')
+    return result.data!
+  },
+}
+
+/** Structural digest of a published strategy's config (detail view only,
+ * and only when the author enabled config visibility). Never contains
+ * prompt text, data-source URLs, or credentials. */
+export interface PublicConfigSummary {
+  strategy_type: string
+  language?: string
+  coin_source_type?: string
+  timeframes?: string[]
+  enabled_indicators?: string[]
+  max_positions?: number
+  btc_eth_max_leverage?: number
+  altcoin_max_leverage?: number
+  min_confidence?: number
+  grid_symbol?: string
+  grid_count?: number
+}
+
+/** Whitelist-serialized public view of a published strategy. */
+export interface PublicStrategyView {
+  id: string
+  name: string
+  description: string
+  author: string
+  strategy_type: string
+  config_visible: boolean
+  used_by: number
+  created_at: string
+  updated_at: string
+  config_summary?: PublicConfigSummary
 }
