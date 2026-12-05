@@ -199,6 +199,10 @@ type Payload struct {
 	Symbol    string    `json:"symbol"`
 	MarkPrice float64   `json:"markPrice"`
 	Estimate  bool      `json:"estimate"` // always true — modelled, never measured
+	// NotSupported is set (with empty bins) when the symbol has no
+	// Binance USDT perpetual market: a typed, non-error outcome the UI
+	// renders as a neutral note instead of a failure.
+	NotSupported bool `json:"notSupported,omitempty"`
 	Meta      Meta      `json:"meta"`
 	Bins      []Bin     `json:"bins"`
 	Signals   Signals   `json:"signals"`

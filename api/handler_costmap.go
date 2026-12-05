@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"nofx/market"
@@ -30,6 +31,19 @@ func (s *Server) handleCostMap(c *gin.Context) {
 	}
 	payload, err := svc.Get(c.Request.Context(), market.Normalize(symbol))
 	if err != nil {
+		// No Binance USDT perpetual for this symbol (e.g. a tokenized
+		// stock): a typed not-supported result with HTTP 200, so the
+		// panel renders a neutral note instead of a red error. Real
+		// computation failures keep the error path below.
+		if errors.Is(err, costmap.ErrNotSupported) {
+			c.JSON(http.StatusOK, &costmap.Payload{
+				Symbol:       market.Normalize(symbol),
+				Estimate:     true,
+				NotSupported: true,
+				Bins:         []costmap.Bin{},
+			})
+			return
+		}
 		SafeInternalError(c, "Compute cost map", err)
 		return
 	}

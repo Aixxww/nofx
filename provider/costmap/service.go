@@ -14,6 +14,20 @@ import (
 // ErrNoData is returned when a symbol has no usable candle history.
 var ErrNoData = errors.New("costmap: no usable market data for symbol")
 
+// ErrNotSupported is returned when a symbol has no Binance USDT
+// perpetual market at all (e.g. a tokenized stock like SP500): a typed
+// "not applicable" outcome, not a computation failure. Detection is via
+// the futures symbol set (exchangeInfo) or Binance's structured
+// invalid-symbol response (code -1121) — never error-text matching.
+var ErrNotSupported = errors.New("costmap: symbol has no Binance USDT perpetual market")
+
+// universeSource is an optional Sources extension: the live Binance
+// USDT-perpetual symbol set, used to short-circuit symbols that have
+// no derivatives market before any kline fetch is attempted.
+type universeSource interface {
+	FuturesSymbols() (map[string]bool, error)
+}
+
 // Sources abstracts every external input of a computation so the engine
 // is fully testable with fixtures. The production implementation reads
 // Binance klines through the market package and mark/OI from the P6
@@ -200,7 +214,7 @@ func (s *Service) refreshWatchlist(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	for _, sym := range symbols {
-		if _, err := s.Get(ctx, sym); err != nil {
+		if _, err := s.Get(ctx, sym); err != nil && !errors.Is(err, ErrNotSupported) {
 			log.Printf("⚠️ cost map: refresh %s failed (serving last good map): %v", sym, err)
 		}
 	}
@@ -209,11 +223,25 @@ func (s *Service) refreshWatchlist(ctx context.Context) {
 // ── computation ──────────────────────────────────────────────────────
 
 func (s *Service) compute(ctx context.Context, symbol string) (*Payload, error) {
+	// Symbols outside the Binance USDT-perpetual universe (tokenized
+	// stocks, spot-only assets) have no cost map by definition. Check
+	// the futures symbol set first when the source can provide it; a
+	// failed set lookup falls through to the kline fetch, whose typed
+	// invalid-symbol response maps to the same outcome.
+	if us, ok := s.sources.(universeSource); ok {
+		if set, err := us.FuturesSymbols(); err == nil && set != nil && !set[symbol] {
+			return nil, ErrNotSupported
+		}
+	}
+
 	now := time.Now().UTC()
 	from := now.AddDate(0, 0, -s.cfg.LookbackDays)
 
 	klines, err := s.sources.Klines(symbol, from, now)
 	if err != nil {
+		if errors.Is(err, market.ErrInvalidSymbol) {
+			return nil, ErrNotSupported
+		}
 		return nil, err
 	}
 	if len(klines) == 0 {
@@ -294,11 +322,41 @@ func avgDailyQuoteVolume(klines []market.Kline, days int) float64 {
 // and the market package's Binance kline range fetch.
 type StoreSources struct {
 	md *store.MarketDataStore
+
+	universeMu  sync.Mutex
+	universe    map[string]bool
+	universeAt  time.Time
+	universeTTL time.Duration
 }
 
 // NewStoreSources builds production sources over a MarketDataStore.
 func NewStoreSources(md *store.MarketDataStore) *StoreSources {
-	return &StoreSources{md: md}
+	return &StoreSources{md: md, universeTTL: time.Hour}
+}
+
+// FuturesSymbols returns the live Binance USDT-perpetual symbol set
+// (TRADING perpetuals quoted in USDT) from fapi exchangeInfo, cached
+// for an hour: the authoritative "has a derivatives market" test used
+// to short-circuit unsupported symbols.
+func (s *StoreSources) FuturesSymbols() (map[string]bool, error) {
+	s.universeMu.Lock()
+	defer s.universeMu.Unlock()
+	if s.universe != nil && time.Since(s.universeAt) < s.universeTTL {
+		return s.universe, nil
+	}
+	info, err := market.NewAPIClient().GetExchangeInfo()
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(info.Symbols))
+	for _, sym := range info.Symbols {
+		if sym.Status == "TRADING" && sym.ContractType == "PERPETUAL" && sym.QuoteAsset == "USDT" {
+			set[sym.Symbol] = true
+		}
+	}
+	s.universe = set
+	s.universeAt = time.Now()
+	return set, nil
 }
 
 // Klines fetches hourly candles through the market package.

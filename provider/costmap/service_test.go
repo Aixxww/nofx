@@ -115,3 +115,39 @@ func TestServiceNoData(t *testing.T) {
 		t.Fatalf("SummaryFor on failure = %q, want empty", got)
 	}
 }
+
+// universeSources extends fakeSources with a futures symbol set that
+// does not contain the requested symbol.
+type universeSources struct {
+	fakeSources
+	set map[string]bool
+}
+
+func (u *universeSources) FuturesSymbols() (map[string]bool, error) {
+	return u.set, nil
+}
+
+func TestServiceNotSupportedViaUniverseSet(t *testing.T) {
+	svc := NewService(DefaultConfig, &universeSources{set: map[string]bool{"BTCUSDT": true}})
+	_, err := svc.Get(context.Background(), "SP500")
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("err = %v, want ErrNotSupported", err)
+	}
+}
+
+func TestServiceNotSupportedViaInvalidSymbol(t *testing.T) {
+	svc := NewService(DefaultConfig, &fakeSources{klinesErr: market.ErrInvalidSymbol})
+	_, err := svc.Get(context.Background(), "SP500")
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("err = %v, want ErrNotSupported", err)
+	}
+}
+
+func TestServiceRealFailureStaysError(t *testing.T) {
+	boom := errors.New("boom")
+	svc := NewService(DefaultConfig, &fakeSources{klinesErr: boom})
+	_, err := svc.Get(context.Background(), "BTCUSDT")
+	if !errors.Is(err, boom) || errors.Is(err, ErrNotSupported) {
+		t.Fatalf("err = %v, want the original failure", err)
+	}
+}

@@ -2,6 +2,7 @@ package market
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,21 @@ const (
 	binanceFuturesKlinesURL = "https://fapi.binance.com/fapi/v1/klines"
 	binanceMaxKlineLimit    = 1500
 )
+
+// ErrInvalidSymbol marks a Binance futures rejection with error code
+// -1121 ("Invalid symbol"): the requested symbol has no Binance USDT-M
+// futures market. Detection uses the structured numeric code in the
+// API error body, never the human-readable message text, so callers can
+// errors.Is() it and treat "no such market" as a typed outcome rather
+// than a failure.
+var ErrInvalidSymbol = errors.New("market: invalid symbol (no Binance futures market)")
+
+// binanceErrorBody is the structured error envelope Binance returns
+// alongside a non-200 status.
+type binanceErrorBody struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+}
 
 // GetKlinesRange fetches K-line series within specified time range (closed interval), returns data sorted by time in ascending order.
 func GetKlinesRange(symbol string, timeframe string, start, end time.Time) ([]Kline, error) {
@@ -57,6 +73,10 @@ func GetKlinesRange(symbol string, timeframe string, start, end time.Time) ([]Kl
 			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
+			var apiErr binanceErrorBody
+			if json.Unmarshal(body, &apiErr) == nil && apiErr.Code == -1121 {
+				return nil, fmt.Errorf("%w: %s", ErrInvalidSymbol, string(body))
+			}
 			return nil, fmt.Errorf("binance klines api returned status %d: %s", resp.StatusCode, string(body))
 		}
 
