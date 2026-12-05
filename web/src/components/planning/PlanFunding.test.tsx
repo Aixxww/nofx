@@ -1,5 +1,9 @@
 import { afterEach, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render as rtlRender, screen } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import type { Plan } from '../../lib/planning'
 import { PlanFunding } from './PlanFunding'
 
@@ -29,7 +33,11 @@ it('labels equity previews without presenting equity as free margin', () => {
     screen.getByText(/Equity preview only: no free margin/)
   ).toBeInTheDocument()
   expect(screen.queryByText(/Available margin at sizing/)).toBeNull()
-  view.rerender(<PlanFunding plan={preview} compact />)
+  view.rerender(
+    <LanguageProvider>
+      <PlanFunding plan={preview} compact />
+    </LanguageProvider>
+  )
   expect(
     screen.getByText('Equity preview · refresh before trading')
   ).toBeInTheDocument()

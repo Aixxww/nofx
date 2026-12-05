@@ -1,10 +1,14 @@
 import {
-  render,
+  render as rtlRender,
   screen,
   fireEvent,
   waitFor,
   cleanup,
 } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   PlanningDataPanel,
@@ -97,7 +101,9 @@ it('drops a pending response when the market changes', async () => {
   await screen.findByLabelText('Funding rate')
   fireEvent.click(screen.getByRole('button', { name: 'Read and display' }))
   view.rerender(
-    <PlanningDataPanel exchangeID="account" symbol="ETHUSDT" venue="binance" />
+    <LanguageProvider>
+      <PlanningDataPanel exchangeID="account" symbol="ETHUSDT" venue="binance" />
+    </LanguageProvider>
   )
   resolve(result)
   await waitFor(() =>

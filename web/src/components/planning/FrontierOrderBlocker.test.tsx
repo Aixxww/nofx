@@ -1,4 +1,8 @@
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render as rtlRender, screen, cleanup, fireEvent } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import { afterEach, expect, it, vi } from 'vitest'
 import type { LiveRun } from '../../lib/planning'
 import type { AccountObservation } from '../../lib/frontierWorkspace'
@@ -57,11 +61,13 @@ it('removes the open-position claim as soon as a fresh flat snapshot arrives', (
   )
   expect(screen.getByText('BTC Short open · 5x')).toBeVisible()
   rerender(
-    <FrontierOrderBlocker
-      {...actions}
-      run={run}
-      observation={{ ...observation, positions: [], orders: [] }}
-    />
+    <LanguageProvider>
+      <FrontierOrderBlocker
+        {...actions}
+        run={run}
+        observation={{ ...observation, positions: [], orders: [] }}
+      />
+    </LanguageProvider>
   )
   expect(screen.queryByText('BTC Short open · 5x')).toBeNull()
   expect(
@@ -96,11 +102,13 @@ it('does not claim a position is open using stale or other-account data', () => 
   )
   expect(screen.getByText('BTC trade status needs verification')).toBeVisible()
   rerender(
-    <FrontierOrderBlocker
-      {...actions}
-      run={run}
-      observation={{ ...observation, accountID: 'other' }}
-    />
+    <LanguageProvider>
+      <FrontierOrderBlocker
+        {...actions}
+        run={run}
+        observation={{ ...observation, accountID: 'other' }}
+      />
+    </LanguageProvider>
   )
   expect(screen.getByRole('button', { name: 'Verify status' })).toBeVisible()
   expect(screen.queryByText('BTC Short open · 5x')).toBeNull()

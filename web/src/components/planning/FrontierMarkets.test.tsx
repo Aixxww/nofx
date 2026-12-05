@@ -1,4 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import { afterEach, expect, it, vi } from 'vitest'
 import { FrontierMarkets } from './FrontierMarkets'
 const mocks = vi.hoisted(() => ({ api: vi.fn() }))

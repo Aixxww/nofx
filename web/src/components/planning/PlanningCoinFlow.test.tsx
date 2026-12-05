@@ -1,4 +1,8 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render as rtlRender, screen } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { PlanningCoinFlow } from './PlanningCoinFlow'
 const mocks = vi.hoisted(() => ({ api: vi.fn() }))
@@ -6,6 +10,7 @@ vi.mock('../../lib/planning', () => ({ planningAPI: mocks.api }))
 afterEach(() => {
   cleanup()
   mocks.api.mockReset()
+  localStorage.removeItem('language')
 })
 
 const fullFlow = {
@@ -49,6 +54,7 @@ const fullFlow = {
 
 describe('PlanningCoinFlow', () => {
   it('renders the three provenance layers with honest labels', async () => {
+    localStorage.setItem('language', 'zh')
     mocks.api.mockResolvedValue(fullFlow)
     render(<PlanningCoinFlow venue="binance" symbol="BTCUSDT" />)
     expect(await screen.findByText('官方统计')).toBeVisible()
@@ -62,11 +68,12 @@ describe('PlanningCoinFlow', () => {
     expect(screen.queryByText(/机构/)).toBeNull()
     expect(screen.queryByText(/散户/)).toBeNull()
     // A partial bucket is flagged, not hidden.
-    expect(screen.getByText(/partial bucket/)).toBeVisible()
+    expect(screen.getByText(/部分桶/)).toBeVisible()
     expect(mocks.api).toHaveBeenCalledWith('coin-flow?symbol=BTCUSDT')
   })
 
   it('shows the accumulating empty state when no source has data', async () => {
+    localStorage.setItem('language', 'zh')
     mocks.api.mockResolvedValue({ symbol: 'BTCUSDT' })
     render(<PlanningCoinFlow venue="binance" symbol="BTCUSDT" />)
     expect(await screen.findByText(/暂无资金流数据/)).toBeVisible()

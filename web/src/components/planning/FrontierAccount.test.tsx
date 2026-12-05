@@ -1,10 +1,14 @@
 import {
-  render,
+  render as rtlRender,
   screen,
   fireEvent,
   cleanup,
   waitFor,
 } from '@testing-library/react'
+import { LanguageProvider } from '../../contexts/LanguageContext'
+
+const render = (ui: Parameters<typeof rtlRender>[0]) =>
+  rtlRender(<LanguageProvider>{ui}</LanguageProvider>)
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FrontierAccount } from './FrontierAccount'
 import { CloseNotSubmittedError } from '../../lib/planning'
@@ -354,7 +358,11 @@ it('discards a close confirmation when the selected Binance account changes', as
   const view = render(<FrontierAccount {...props} account={first} />)
   await screen.findByText('ETHUSDT', { selector: 'strong' })
   fireEvent.click(screen.getAllByRole('button', { name: 'Close position' })[0])
-  view.rerender(<FrontierAccount {...props} account={second} />)
+  view.rerender(
+    <LanguageProvider>
+      <FrontierAccount {...props} account={second} />
+    </LanguageProvider>
+  )
   await waitFor(() =>
     expect(mocks.positions).toHaveBeenCalledWith(undefined, true, 'two')
   )
