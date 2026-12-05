@@ -20,10 +20,12 @@ interface HeaderBarProps {
   onLoginRequired?: (featureName: string) => void
 }
 
+// P14 (user decision 2026-12-05): the UI ships English + 简体中文 only.
+// The id locale data stays in translations.ts (key-symmetric) but is no
+// longer offered in the switcher.
 const LANGUAGE_OPTIONS: { code: Language; label: string; short: string }[] = [
   { code: 'en', label: 'English', short: 'EN' },
   { code: 'zh', label: '简体中文', short: '中文' },
-  { code: 'id', label: 'Bahasa Indonesia', short: 'ID' },
 ]
 
 export default function HeaderBar({

@@ -1,6 +1,8 @@
 import { useMemo } from 'react'
 import type { DecisionRecord } from '../../types'
 import { formatRequestError } from '../../lib/requestErrors'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t, type Language } from '../../i18n/translations'
 
 /**
  * ExecutionLog renders the AI trading agent's real decisions and order results
@@ -88,18 +90,18 @@ const TONE_GLYPH: Record<LogTone, string> = { ok: '✓', warn: '⚠', risk: '❌
  * own), the symbol (already shown), and collapses the wordy throttle phrasing
  * to "throttle · closed 28m ago, wait 2m". Falls back to the original line.
  */
-function cleanLog(raw: string): string {
+function cleanLog(raw: string, language: Language = 'en'): string {
   let s = raw.replace(/^[\s└>•·]*[✓✗⚠❌]?\s*/, '').trim()
 
   const throttle = s.match(/closed\s+([0-9smhd.]+)\s+ago;\s*wait\s+([0-9smhd.]+)/i)
   if (throttle) {
     const ago = throttle[1].replace(/(\d)0s$/, '$1').replace(/0s$/, '')
     const wait = throttle[2].replace(/(\d)0s$/, '$1').replace(/0s$/, '')
-    return `throttle · closed ${ago} ago, wait ${wait}`
+    return t('p14.exec.throttleLine', language, { ago, wait })
   }
   // drop a redundant leading "SYMBOL action" prefix when present
   s = s.replace(/^[A-Z0-9:_-]{2,12}\s+(open_long|open_short|close_long|close_short)\s+/i, '')
-  return formatRequestError(s)
+  return formatRequestError(s, language)
 }
 
 interface ExecutionLogProps {
@@ -108,6 +110,9 @@ interface ExecutionLogProps {
 }
 
 export function ExecutionLog({ decisions, height = 440 }: ExecutionLogProps) {
+  const { language } = useLanguage()
+  const te = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.exec.${key}`, language, params)
   // Newest cycle first.
   const cycles = useMemo(() => {
     const list = decisions ?? []
@@ -118,16 +123,16 @@ export function ExecutionLog({ decisions, height = 440 }: ExecutionLogProps) {
     <div style={{ fontFamily: 'var(--tm-mono)' }}>
       {/* header */}
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 2 }}>
-        <span className="tm-px" style={{ fontSize: 11 }}>Execution log</span>
+        <span className="tm-px" style={{ fontSize: 11 }}>{te('title')}</span>
         <span
           className="tm-sc"
           style={{ marginLeft: 'auto', color: cycles.length ? 'var(--tm-up)' : 'var(--tm-muted)' }}
         >
-          {cycles.length ? `${cycles.length} cyc` : '—'}
+          {cycles.length ? te('cycCount', { n: cycles.length }) : '—'}
         </span>
       </div>
       <div className="tm-sc" style={{ fontSize: 9, marginBottom: 5 }}>
-        Execution log · AI decisions & fills per cycle
+        {te('sub')}
       </div>
 
       {/* legend */}
@@ -135,15 +140,15 @@ export function ExecutionLog({ decisions, height = 440 }: ExecutionLogProps) {
         className="tm-sc"
         style={{ display: 'flex', flexWrap: 'wrap', gap: 12, marginBottom: 6, fontSize: 9 }}
       >
-        <Legend glyph="✓" c="var(--tm-up)" label="ok" />
-        <Legend glyph="⚠" c={C_AMBER} label="throttle" />
-        <Legend glyph="❌" c="var(--tm-dn)" label="risk" />
+        <Legend glyph="✓" c="var(--tm-up)" label={te('ok')} />
+        <Legend glyph="⚠" c={C_AMBER} label={te('throttle')} />
+        <Legend glyph="❌" c="var(--tm-dn)" label={te('risk')} />
       </div>
 
       <div className="tm-hair" style={{ marginBottom: 0 }} />
 
       {!cycles.length ? (
-        <div className="tm-sc" style={{ padding: '16px 0' }}>No execution events yet.</div>
+        <div className="tm-sc" style={{ padding: '16px 0' }}>{te('none')}</div>
       ) : (
         <div
           style={{
@@ -177,6 +182,9 @@ interface CycleProps {
 }
 
 function Cycle({ record }: CycleProps) {
+  const { language } = useLanguage()
+  const te = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.exec.${key}`, language, params)
   const time = fmtTime(record.timestamp)
   const actions = record.decisions ?? []
   const logs = record.execution_log ?? []
@@ -195,7 +203,11 @@ function Cycle({ record }: CycleProps) {
   const totalTokens = record.total_tokens ?? 0
   const tokenLabel =
     totalTokens > 0
-      ? `输入 ${fmtCount(record.input_tokens)} · 输出 ${fmtCount(record.output_tokens)} · 合计 ${fmtCount(totalTokens)}`
+      ? te('tokenLine', {
+          input: fmtCount(record.input_tokens),
+          output: fmtCount(record.output_tokens),
+          total: fmtCount(totalTokens),
+        })
       : null
 
   return (
@@ -216,26 +228,28 @@ function Cycle({ record }: CycleProps) {
           color: 'var(--tm-ink-2)',
         }}
       >
-        <span style={{ color: 'var(--tm-ink)', fontWeight: 700 }}>CYCLE {record.cycle_number}</span>
+        <span style={{ color: 'var(--tm-ink)', fontWeight: 700 }}>{te('cycle', { n: record.cycle_number })}</span>
         <span style={{ color: 'var(--tm-muted)' }}>·</span>
-        <span style={{ color: 'var(--tm-muted)' }} title="Local time">{time}</span>
+        <span style={{ color: 'var(--tm-muted)' }} title={te('localTime')}>{time}</span>
         {durationLabel ? (
           <>
             <span style={{ color: 'var(--tm-muted)' }}>·</span>
-            <span title="AI call duration">{durationLabel}</span>
+            <span title={te('aiDuration')}>{durationLabel}</span>
           </>
         ) : null}
         {tokenLabel ? (
           <>
             <span style={{ color: 'var(--tm-muted)' }}>·</span>
-            <span title="AI token usage for this cycle">{tokenLabel}</span>
+            <span title={te('aiTokens')}>{tokenLabel}</span>
           </>
         ) : null}
         <span style={{ marginLeft: 'auto', color: 'var(--tm-muted)' }}>
-          {count === 0 ? 'no action' : `${count} action${count > 1 ? 's' : ''}`}
+          {count === 0
+            ? te('noAction')
+            : te(count > 1 ? 'actionsMany' : 'actionOne', { n: count })}
         </span>
         {fault ? (
-          <span style={{ color: 'var(--tm-dn)', fontWeight: 700 }}>FAULT{failed > 0 ? ` · ${failed}/${trades.length} trades failed/blocked` : ''}</span>
+          <span style={{ color: 'var(--tm-dn)', fontWeight: 700 }}>{te('fault')}{failed > 0 ? te('faultTrades', { f: failed, t: trades.length }) : ''}</span>
         ) : null}
       </div>
 
@@ -263,7 +277,7 @@ function Cycle({ record }: CycleProps) {
             </span>
             {a.confidence != null ? (
               <span style={{ color: 'var(--tm-muted)', flex: '0 0 auto' }}>
-                conf<span style={{ color: 'var(--tm-ink-2)' }}>{Math.round(a.confidence)}</span>
+                {te('conf')}<span style={{ color: 'var(--tm-ink-2)' }}>{Math.round(a.confidence)}</span>
               </span>
             ) : null}
           </div>
@@ -272,12 +286,12 @@ function Cycle({ record }: CycleProps) {
 
       {/* execution-log result sub-lines */}
       {logs.map((line, i) => (
-        <SubLine key={`log-${i}`} tone={logTone(line)} text={cleanLog(line)} />
+        <SubLine key={`log-${i}`} tone={logTone(line)} text={cleanLog(line, language)} />
       ))}
 
       {/* fault message */}
       {record.error_message ? (
-        <SubLine tone="risk" text={cleanLog(record.error_message)} />
+        <SubLine tone="risk" text={cleanLog(record.error_message, language)} />
       ) : null}
     </div>
   )

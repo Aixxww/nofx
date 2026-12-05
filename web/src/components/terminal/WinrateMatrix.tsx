@@ -10,6 +10,8 @@ import type {
 import { winrateQualityWarnings } from '../../lib/vergexWinrateQuality'
 import { demoSeedPrice } from '../../lib/demo/demoUniverse'
 import { formatRequestError, isPaymentOutcomeUnknown } from '../../lib/requestErrors'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 /**
  * WinrateMatrix renders the vergex (claw402) holder win-rate matrix — live
@@ -156,6 +158,9 @@ function WinrateMatrixSession({
   marketType = 'hip3_perp',
   demo = false,
 }: WinrateMatrixProps) {
+  const { language } = useLanguage()
+  const tw = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.win.${key}`, language, params)
   const fetcher = () =>
     api.getVergexHolderWinrateMap({
       marketType,
@@ -301,15 +306,11 @@ function WinrateMatrixSession({
       )
       if (serial !== requestSerial.current) return
       if (res.data?.snapshotId !== selection.request.snapshotId) {
-        throw new Error(
-          'Data version mismatch. Select a cell again to start a new query.'
-        )
+        throw new Error(tw('versionMismatch'))
       }
       const next = res.data.nextOffset ?? null
       if (next !== null && (!Number.isInteger(next) || next <= offset)) {
-        throw new Error(
-          'Invalid pagination response. No automatic retry was made.'
-        )
+        throw new Error(tw('invalidPagination'))
       }
       setDrill({
         items: res.data.items ?? [],
@@ -342,7 +343,7 @@ function WinrateMatrixSession({
   const dispSymbol = (symbol || '').toUpperCase().replace(/^XYZ:/, '')
   const hasView = !!view
   const included = d?.included
-  const qualityWarnings = demo ? [] : winrateQualityWarnings(d)
+  const qualityWarnings = demo ? [] : winrateQualityWarnings(d, Date.now(), language)
   const currentData = hasView && !error && qualityWarnings.length === 0
 
   return (
@@ -356,18 +357,20 @@ function WinrateMatrixSession({
         }}
       >
         <span className="tm-px" style={{ fontSize: 11 }}>
-          Win-rate matrix
+          {tw('title')}
         </span>
         <span className="tm-sc">{dispSymbol}</span>
         {mark > 0 && (
           <span className="tm-sc" style={{ color: 'var(--tm-red)' }}>
-            mark <b>{fmtPx(mark)}</b>
+            {t('p14.cost.mark', language)} <b>{fmtPx(mark)}</b>
           </span>
         )}
         {included && (
           <span className="tm-sc">
-            {included.count?.toLocaleString()} addrs /{' '}
-            {fmtUsd(+included.notional)}
+            {tw('addrsLine', {
+              count: included.count?.toLocaleString(),
+              notional: fmtUsd(+included.notional),
+            })}
           </span>
         )}
         <span
@@ -378,62 +381,59 @@ function WinrateMatrixSession({
           }}
         >
           {demo && hasView
-            ? '● demo'
+            ? t('p14.cost.demoDot', language)
             : currentData
-              ? '● current snapshot'
+              ? tw('currentSnapshot')
               : hasView
-                ? '○ cached / unverified'
+                ? tw('cachedUnverified')
                 : isLoading
-                  ? '○ sync'
+                  ? t('p14.cost.syncDot', language)
                   : '○ —'}
         </span>
       </div>
       <div className="tm-sc" style={{ fontSize: 9, marginBottom: 4 }}>
-        Entry-cost rows × win-rate columns · dashed line = current price (cost
-        100%) ·
-        {demo
-          ? 'click a cell for demo addresses'
-          : 'matrix query $0.002 (auto-refresh every 5 min); each cell query / page $0.002; address pages never refresh automatically'}
+        {tw('subBase')}{' '}
+        {demo ? tw('subDemoTail') : tw('subLiveTail')}
       </div>
 
       {!demo && d && (
         <div className="tm-sc" style={{ fontSize: 9, marginBottom: 6 }}>
-          Coverage: {d.coverage ?? 'unknown'} · Snapshot: {d.asOf ?? 'unknown'}{' '}
-          · Positions: {d.positionsAsOf ?? 'unknown'} · Price:{' '}
-          {d.priceAsOf ?? 'unknown'}
+          {tw('coverage', { v: d.coverage ?? tw('unknown') })} ·{' '}
+          {tw('snapshot', { v: d.asOf ?? tw('unknown') })} ·{' '}
+          {tw('positions', { v: d.positionsAsOf ?? tw('unknown') })} ·{' '}
+          {tw('price', { v: d.priceAsOf ?? tw('unknown') })}
           <br />
-          History: {d.historyMode ?? 'unknown'} · stale histories:{' '}
-          {d.staleHistoryCount ?? 'unknown'} · minimum round trips:{' '}
-          {d.minRoundTrips ?? 'unknown'}
+          {tw('history', { v: d.historyMode ?? tw('unknown') })} ·{' '}
+          {tw('staleHistories', { v: d.staleHistoryCount ?? tw('unknown') })} ·{' '}
+          {tw('minRoundTrips', { v: d.minRoundTrips ?? tw('unknown') })}
           {qualityWarnings.length > 0 && (
             <div role="status">
-              Data warning: {qualityWarnings.join('; ')}. Historical win rate is
-              not a forecast.
+              {tw('dataWarning', { warnings: qualityWarnings.join('; ') })}
             </div>
           )}
         </div>
       )}
       {error && (
         <div role="alert" className="tm-error" style={{ padding: '6px 0' }}>
-          Matrix refresh failed: {formatRequestError(error)}{' '}
-          {hasView ? 'Showing the previous snapshot, not live data. ' : ''}
+          {tw('refreshFailed', { error: formatRequestError(error, language) })}{' '}
+          {hasView ? tw('showingPrevious') : ''}
           <button
             type="button"
             disabled={live.isValidating || isPaymentOutcomeUnknown(error)}
             onClick={() => void live.mutate().catch(() => {})}
           >
-            {isPaymentOutcomeUnknown(error) ? 'Check original payment before retrying' : 'Retry matrix query ($0.002)'}
+            {isPaymentOutcomeUnknown(error) ? tw('checkPayment') : tw('retryMatrix')}
           </button>
         </div>
       )}
 
       {error && !hasView ? (
         <div className="tm-sc" style={{ padding: '14px 0' }}>
-          No win-rate matrix available for {dispSymbol}.
+          {tw('noMatrix', { symbol: dispSymbol })}
         </div>
       ) : !hasView ? (
         <div className="tm-sc" style={{ padding: '14px 0' }}>
-          Loading win-rate matrix…
+          {tw('loading')}
         </div>
       ) : (
         <div
@@ -455,7 +455,7 @@ function WinrateMatrixSession({
                     color: side === 'long' ? 'var(--tm-up)' : 'var(--tm-dn)',
                   }}
                 >
-                  {side === 'long' ? 'Long' : 'Short'}
+                  {side === 'long' ? tw('long') : tw('short')}
                 </div>
                 <div
                   style={{
@@ -494,7 +494,12 @@ function WinrateMatrixSession({
                             side,
                             winIdx,
                             slots: row.slots,
-                            label: `${side === 'long' ? 'Long' : 'Short'} · win ${winIdx * 10}-${(winIdx + 1) * 10}% × cost ${row.label}`,
+                            label: tw('drillLabel', {
+                              side: side === 'long' ? tw('long') : tw('short'),
+                              lo: winIdx * 10,
+                              hi: (winIdx + 1) * 10,
+                              label: row.label,
+                            }),
                             mark,
                             request: {
                               marketType,
@@ -554,13 +559,13 @@ function WinrateMatrixSession({
             </span>
             {!demo && (
               <span className="tm-sc">
-                Pinned data version: {sel.request.snapshotId}
+                {tw('pinnedVersion', { id: sel.request.snapshotId })}
               </span>
             )}
             <span className="tm-sc" style={{ marginLeft: 'auto', fontSize: 9 }}>
               {drill.loading
-                ? 'loading…'
-                : `${drill.total.toLocaleString()} addresses`}
+                ? tw('loadingEllipsis')
+                : tw('addressesCount', { n: drill.total.toLocaleString() })}
             </span>
             <button
               className="tm-sc"
@@ -573,25 +578,23 @@ function WinrateMatrixSession({
               }}
               onClick={closeDrilldown}
             >
-              close
+              {tw('close')}
             </button>
           </div>
           {drill.error ? (
             <div role="alert" className="tm-error" style={{ padding: '8px 0' }}>
-              Drilldown failed: {formatRequestError(drill.error)} No automatic retry or snapshot
-              switch was made. If the snapshot has expired, select a cell in the
-              latest matrix to start over.
+              {tw('drillFailed', { error: formatRequestError(drill.error, language) })}
               <button
                 type="button"
                 disabled={isPaymentOutcomeUnknown(drill.error)}
                 onClick={() => void loadPage(sel, drillOffset)}
               >
-                {isPaymentOutcomeUnknown(drill.error) ? 'Check original payment before retrying' : 'Retry this page ($0.002)'}
+                {isPaymentOutcomeUnknown(drill.error) ? tw('checkPayment') : tw('retryPage')}
               </button>
             </div>
           ) : drill.items.length === 0 && !drill.loading ? (
             <div className="tm-sc" style={{ padding: '8px 0' }}>
-              No addresses in this cell.
+              {tw('noAddresses')}
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
@@ -605,14 +608,14 @@ function WinrateMatrixSession({
                 <thead>
                   <tr>
                     {[
-                      'address',
-                      'side',
-                      'size',
-                      'entry',
-                      'notional',
-                      'cost/mark',
-                      'win rate',
-                      'rounds',
+                      tw('address'),
+                      t('p14.term.colSide', language),
+                      t('p14.term.colSize', language),
+                      t('p14.term.colEntry', language),
+                      tw('notional'),
+                      tw('costMark'),
+                      tw('winRate'),
+                      tw('rounds'),
                     ].map((h) => (
                       <th
                         key={h}
@@ -644,7 +647,7 @@ function WinrateMatrixSession({
                               : 'var(--tm-dn)',
                         }}
                       >
-                        {it.side === 'long' ? 'long' : 'short'}
+                        {it.side === 'long' ? t('p14.term.long', language) : t('p14.term.short', language)}
                       </td>
                       <td style={{ textAlign: 'right', padding: '2px 6px' }}>
                         {(+it.size).toLocaleString()}
@@ -696,7 +699,7 @@ function WinrateMatrixSession({
                     void loadPage(sel, Math.max(0, drillOffset - DRILL_LIMIT))
                   }
                 >
-                  ← prev
+                  {tw('prev')}
                 </button>
                 <span>
                   {drillOffset + 1}–{drillOffset + drill.items.length} /{' '}
@@ -716,7 +719,7 @@ function WinrateMatrixSession({
                       void loadPage(sel, drill.nextOffset)
                   }}
                 >
-                  next →
+                  {tw('next')}
                 </button>
               </div>
             </div>
@@ -740,6 +743,7 @@ function MatrixRow({
   sel: DrillSel | null
   onPick: (winIdx: number, cell: MatrixCell) => void
 }) {
+  const { language } = useLanguage()
   const active = (winIdx: number) =>
     !!sel &&
     sel.side === side &&
@@ -759,7 +763,7 @@ function MatrixRow({
           borderTop: row.boundary ? '1.5px dashed var(--tm-red)' : undefined,
           color: row.boundary ? 'var(--tm-red)' : undefined,
         }}
-        title={row.boundary ? 'current price (cost = 100%)' : undefined}
+        title={row.boundary ? t('p14.win.currentPriceTitle', language) : undefined}
       >
         {row.label}
       </div>

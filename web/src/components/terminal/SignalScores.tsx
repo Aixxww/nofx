@@ -1,4 +1,6 @@
 import type { SignalScoreGroup } from '../../types'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 // Post-hoc candidate scoreboard rows (P9b). Two aggregate families per
 // group: plan rows (candidates the LLM acted on — first-hit TP/SL grading
@@ -23,8 +25,11 @@ export function SignalScoreRows({
   groups: SignalScoreGroup[]
   renderKey?: (key: string) => string
 }) {
+  const { language } = useLanguage()
+  const ts = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.scores.${key}`, language, params)
   if (groups.length === 0) {
-    return <div className="tm-sc">No finalized scores yet.</div>
+    return <div className="tm-sc">{ts('none')}</div>
   }
   return (
     <div>
@@ -36,22 +41,30 @@ export function SignalScoreRows({
               <span style={{ fontWeight: 500 }}>{renderKey ? renderKey(g.key) : g.key || '—'}</span>
               {g.plan_n > 0 && (
                 <span className={rUp ? 'tm-up' : 'tm-dn'} style={{ marginLeft: 'auto' }}>
-                  avg {fmtR(g.avg_fee_net_r)}
+                  {ts('avg', { r: fmtR(g.avg_fee_net_r) })}
                 </span>
               )}
             </div>
             <div className="tm-sc" style={{ fontSize: 9, color: 'var(--tm-muted)' }}>
               {g.plan_n > 0 && (
                 <span>
-                  plans {g.plan_n} · {g.plan_win_rate.toFixed(0)}% win ({g.plan_wins}W/
-                  {g.plan_n - g.plan_wins}L)
+                  {ts('plans', {
+                    n: g.plan_n,
+                    rate: g.plan_win_rate.toFixed(0),
+                    w: g.plan_wins,
+                    l: g.plan_n - g.plan_wins,
+                  })}
                 </span>
               )}
               {g.plan_n > 0 && g.horizon_n > 0 && <span> · </span>}
               {g.horizon_n > 0 && (
                 <span>
-                  24h n={g.horizon_n} · fwd {fmtSignedPct(g.avg_fwd_pct)} · MFE{' '}
-                  {fmtSignedPct(g.avg_mfe_pct)} / MAE {fmtSignedPct(g.avg_mae_pct)}
+                  {ts('horizon', {
+                    n: g.horizon_n,
+                    fwd: fmtSignedPct(g.avg_fwd_pct),
+                    mfe: fmtSignedPct(g.avg_mfe_pct),
+                    mae: fmtSignedPct(g.avg_mae_pct),
+                  })}
                 </span>
               )}
             </div>

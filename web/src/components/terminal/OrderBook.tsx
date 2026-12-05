@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { demoSeedPrice, demoTick } from '../../lib/demo/demoUniverse'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a)
 
@@ -63,6 +65,9 @@ interface OrderBookProps {
 }
 
 export function OrderBook({ symbol, markPrice, demo = false }: OrderBookProps) {
+  const { language } = useLanguage()
+  const tb = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.book.${key}`, language, params)
   const base = useMemo(() => baseSymbol(symbol || ''), [symbol])
   const [xyzSet, setXyzSet] = useState<Set<string>>(new Set())
   const [book, setBook] = useState<BookState | null>(null)
@@ -232,25 +237,25 @@ export function OrderBook({ symbol, markPrice, demo = false }: OrderBookProps) {
   return (
     <div style={{ fontFamily: 'var(--tm-mono)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
-        <span className="tm-px" style={{ fontSize: 11 }}>Order book</span>
+        <span className="tm-px" style={{ fontSize: 11 }}>{tb('title')}</span>
         <span className="tm-sc">L2 · {coin || base || '—'}</span>
         <span
           className="tm-sc"
           style={{ marginLeft: 'auto', color: status === 'live' ? 'var(--tm-up)' : 'var(--tm-muted)' }}
         >
-          {status === 'live' ? '● live' : status === 'connecting' ? '○ sync' : '○ down'}
+          {status === 'live' ? t('p14.cost.liveDot', language) : status === 'connecting' ? t('p14.cost.syncDot', language) : tb('downDot')}
         </span>
       </div>
 
       {!view ? (
-        <div className="tm-sc" style={{ padding: '16px 0' }}>Connecting to Hyperliquid…</div>
+        <div className="tm-sc" style={{ padding: '16px 0' }}>{tb('connecting')}</div>
       ) : (
         <div style={{ fontSize: 11 }}>
           {/* column header */}
           <div className="tm-sc" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4, marginBottom: 2 }}>
-            <span>price</span>
-            <span style={{ textAlign: 'right' }}>size</span>
-            <span style={{ textAlign: 'right' }}>cum $</span>
+            <span>{tb('price')}</span>
+            <span style={{ textAlign: 'right' }}>{tb('size')}</span>
+            <span style={{ textAlign: 'right' }}>{tb('cum')}</span>
           </div>
 
           {/* asks (red), best ask nearest the mid — keyed by PRICE so each level
@@ -273,7 +278,7 @@ export function OrderBook({ symbol, markPrice, demo = false }: OrderBookProps) {
             }}
           >
             <span className="tm-px" style={{ fontSize: 12, color: 'var(--tm-red)' }}>{fmtPx(view.mid)}</span>
-            <span className="tm-sc" style={{ marginLeft: 'auto' }}>spread {fmtPx(view.spread)} · {view.spreadBps.toFixed(1)}bps</span>
+            <span className="tm-sc" style={{ marginLeft: 'auto' }}>{tb('spread', { s: fmtPx(view.spread), bps: view.spreadBps.toFixed(1) })}</span>
           </div>
 
           {/* bids (green) — keyed by price, same independent-flash behavior */}

@@ -221,6 +221,9 @@ export interface CostMapPayload {
   symbol: string
   markPrice: number
   estimate: true
+  /** true when the symbol has no Binance USDT perpetual market (P14):
+   * a typed not-supported result, rendered as a neutral note. */
+  notSupported?: boolean
   meta: {
     model: string
     assumptionsVersion: string

@@ -5,6 +5,8 @@ import { formatRequestError } from '../../lib/requestErrors'
 import { CostMapSignals, EstimateBadge } from './CostMapSignals'
 import { LiquidationMap } from './LiquidationMap'
 import { synthesizeDemoCostMap } from './demoCostMap'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 /**
  * CostMapPanel owns the data for the terminal cost/liquidation map
@@ -27,6 +29,9 @@ interface CostMapPanelProps {
 }
 
 export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPanelProps) {
+  const { language } = useLanguage()
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.cost.${key}`, language, params)
   const { data, error, isLoading } = useSWR(
     symbol && !demo ? ['costmap', symbol] : null,
     () => api.getCostMap(symbol),
@@ -52,16 +57,17 @@ export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPane
   )
 
   const payload = demo ? demoData : data
+  const notSupported = !demo && !!data?.notSupported
   const hasBins = !!payload && payload.bins.length > 0
   const dispSymbol = payload?.symbol || symbol
 
   return (
     <div style={{ fontFamily: 'var(--tm-mono)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 3 }}>
-        <span className="tm-px" style={{ fontSize: 11 }}>Cost / Liq map</span>
+        <span className="tm-px" style={{ fontSize: 11 }}>{tc('title')}</span>
         <span className="tm-sc">{dispSymbol}</span>
         {demo ? (
-          <span className="tm-sc" style={{ fontWeight: 700 }}>DEMO</span>
+          <span className="tm-sc" style={{ fontWeight: 700 }}>{tc('demo')}</span>
         ) : hasBins ? (
           <EstimateBadge />
         ) : null}
@@ -69,16 +75,23 @@ export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPane
           className="tm-sc"
           style={{ marginLeft: 'auto', color: hasBins ? 'var(--tm-up)' : 'var(--tm-muted)' }}
         >
-          {demo ? '● demo' : error ? '○ unavailable' : hasBins ? '● live' : isLoading ? '○ sync' : '○ —'}
+          {demo ? tc('demoDot') : error ? tc('unavailableDot') : hasBins ? tc('liveDot') : isLoading ? tc('syncDot') : '○ —'}
         </span>
       </div>
 
       {error && !demo ? (
         <div role="alert" className="tm-error" style={{ padding: '16px 0' }}>
-          Cost map unavailable for {symbol}. {formatRequestError(error)} No automatic retry.
+          {tc('unavailableFor', {
+            symbol,
+            error: formatRequestError(error, language),
+          })}
+        </div>
+      ) : notSupported ? (
+        <div className="tm-sc" style={{ padding: '16px 0', lineHeight: 1.6 }}>
+          {tc('noDerivatives', { symbol: dispSymbol })}
         </div>
       ) : !payload ? (
-        <div className="tm-sc" style={{ padding: '16px 0' }}>Loading cost/liquidation map…</div>
+        <div className="tm-sc" style={{ padding: '16px 0' }}>{tc('loading')}</div>
       ) : (
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ flex: '1 1 210px', minWidth: 0 }}>

@@ -15,6 +15,7 @@ import type {
   VergexWinrateMapResponse,
 } from '../../lib/api/data'
 import { WinrateMatrix } from './WinrateMatrix'
+import { LanguageProvider } from '../../contexts/LanguageContext'
 
 const mocks = vi.hoisted(() => ({ map: vi.fn(), holders: vi.fn() }))
 vi.mock('../../lib/api', () => ({
@@ -89,10 +90,12 @@ function Access() {
 function view(symbol: string, cache: Cache = new Map(), demo = false) {
   return (
     <StrictMode>
-      <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
-        <Access />
-        <WinrateMatrix symbol={symbol} demo={demo} />
-      </SWRConfig>
+      <LanguageProvider>
+        <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
+          <Access />
+          <WinrateMatrix symbol={symbol} demo={demo} />
+        </SWRConfig>
+      </LanguageProvider>
     </StrictMode>
   )
 }

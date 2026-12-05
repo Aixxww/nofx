@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import type { CostMapLean, CostMapPayload } from '../../lib/api/data'
 import { fmtPx, fmtSignedUsd, fmtUsd } from './LiquidationMap'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 /**
  * CostMapSignals is the right-hand structure column of the cost/liq map
@@ -19,9 +21,10 @@ const LEAN_COLOR: Record<CostMapLean, string> = {
 }
 
 function LeanChip({ lean }: { lean: CostMapLean }) {
+  const { language } = useLanguage()
   return (
     <span style={{ color: LEAN_COLOR[lean], fontSize: 9, fontWeight: 700, whiteSpace: 'nowrap' }}>
-      ● {lean}
+      ● {t(`p14.cost.${lean}`, language)}
     </span>
   )
 }
@@ -43,9 +46,10 @@ function dist(d: number): string {
 }
 
 export function EstimateBadge() {
+  const { language } = useLanguage()
   return (
     <span
-      title="Model estimate: derived from a 30d volume-at-price profile and an assumed leverage mix, calibrated to open interest. Not measured positions."
+      title={t('p14.cost.estimateBadgeTitle', language)}
       style={{
         fontSize: 9,
         fontWeight: 700,
@@ -56,12 +60,15 @@ export function EstimateBadge() {
         whiteSpace: 'nowrap',
       }}
     >
-      估算模型
+      {t('p14.cost.estimateBadge', language)}
     </span>
   )
 }
 
 export function CostMapSignals({ data }: { data: CostMapPayload }) {
+  const { language } = useLanguage()
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.cost.${key}`, language, params)
   const s = data.signals
   const kl = data.keyLevels
   const tp = s.trappedPressure
@@ -72,56 +79,61 @@ export function CostMapSignals({ data }: { data: CostMapPayload }) {
   return (
     <div style={{ fontFamily: 'var(--tm-mono)', minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-        <span className="tm-px" style={{ fontSize: 11 }}>Structure signals</span>
+        <span className="tm-px" style={{ fontSize: 11 }}>{tc('structureSignals')}</span>
         <EstimateBadge />
       </div>
 
-      <SignalBlock title="TRAPPED PRESSURE" lean={tp.lean}>
-        net overhang PnL <b>{fmtSignedUsd(tp.netPnl)}</b>
+      <SignalBlock title={tc('trappedPressure')} lean={tp.lean}>
+        {tc('netOverhangPnl')} <b>{fmtSignedUsd(tp.netPnl)}</b>
         <br />
-        trapped longs above <span style={{ color: 'var(--tm-dn)' }}>{fmtUsd(tp.trappedLong)}</span>
+        {tc('trappedLongsAbove')} <span style={{ color: 'var(--tm-dn)' }}>{fmtUsd(tp.trappedLong)}</span>
         <br />
-        trapped shorts below <span style={{ color: 'var(--tm-up)' }}>{fmtUsd(tp.trappedShort)}</span>
+        {tc('trappedShortsBelow')} <span style={{ color: 'var(--tm-up)' }}>{fmtUsd(tp.trappedShort)}</span>
       </SignalBlock>
 
-      <SignalBlock title="DENSEST COST · FAIR VALUE" lean={s.densestCost.lean}>
+      <SignalBlock title={tc('densestCost')} lean={s.densestCost.lean}>
         <b>{fmtPx(s.densestCost.price)}</b> ({dist(s.densestCost.distancePct)})
         <br />
-        zone {fmtPx(s.densestCost.zoneLow)} – {fmtPx(s.densestCost.zoneHigh)}
+        {tc('zone')} {fmtPx(s.densestCost.zoneLow)} – {fmtPx(s.densestCost.zoneHigh)}
       </SignalBlock>
 
-      <SignalBlock title="NEAREST TRAPPED CLUSTER" lean={nt.lean}>
-        {nt.above ? <>above <b>{fmtPx(nt.above.price)}</b> ({dist(nt.above.distancePct)}, {fmtUsd(nt.above.notional)})</> : 'above —'}
+      <SignalBlock title={tc('nearestTrapped')} lean={nt.lean}>
+        {nt.above ? <>{tc('above')} <b>{fmtPx(nt.above.price)}</b> ({dist(nt.above.distancePct)}, {fmtUsd(nt.above.notional)})</> : `${tc('above')} —`}
         <br />
-        {nt.below ? <>below <b>{fmtPx(nt.below.price)}</b> ({dist(nt.below.distancePct)}, {fmtUsd(nt.below.notional)})</> : 'below —'}
+        {nt.below ? <>{tc('below')} <b>{fmtPx(nt.below.price)}</b> ({dist(nt.below.distancePct)}, {fmtUsd(nt.below.notional)})</> : `${tc('below')} —`}
       </SignalBlock>
 
-      <SignalBlock title="LIQUIDATION FUEL" lean={lf.lean}>
-        short-liq above <b>{fmtUsd(lf.fuelUp)}</b> (fuels rallies)
+      <SignalBlock title={tc('liquidationFuel')} lean={lf.lean}>
+        {tc('shortLiqAbove')} <b>{fmtUsd(lf.fuelUp)}</b>
         <br />
-        long-liq below <b>{fmtUsd(lf.fuelDown)}</b> (fuels drops)
+        {tc('longLiqBelow')} <b>{fmtUsd(lf.fuelDown)}</b>
         <br />
-        ratio {lf.ratio >= 999 ? '∞' : lf.ratio.toFixed(2)}
+        {tc('ratio')} {lf.ratio >= 999 ? '∞' : lf.ratio.toFixed(2)}
       </SignalBlock>
 
-      <SignalBlock title="SUPPORT / RESISTANCE" lean={sr.lean}>
-        {sr.support ? <>support <b>{fmtPx(sr.support.price)}</b> ({dist(sr.support.distancePct)}) trapped-short buyback</> : 'support —'}
+      <SignalBlock title={tc('supportResistance')} lean={sr.lean}>
+        {sr.support ? <>{tc('support')} <b>{fmtPx(sr.support.price)}</b> ({dist(sr.support.distancePct)}) {tc('trappedShortBuyback')}</> : `${tc('support')} —`}
         <br />
-        {sr.resistance ? <>resistance <b>{fmtPx(sr.resistance.price)}</b> ({dist(sr.resistance.distancePct)}) trapped-long exit</> : 'resistance —'}
+        {sr.resistance ? <>{tc('resistance')} <b>{fmtPx(sr.resistance.price)}</b> ({dist(sr.resistance.distancePct)}) {tc('trappedLongExit')}</> : `${tc('resistance')} —`}
       </SignalBlock>
 
       <div style={{ paddingTop: 4 }}>
-        <span className="tm-sc" style={{ fontSize: 9, letterSpacing: 0.4 }}>KEY LEVELS</span>
+        <span className="tm-sc" style={{ fontSize: 9, letterSpacing: 0.4 }}>{tc('keyLevels')}</span>
         <div style={{ fontSize: 10, color: 'var(--tm-ink-2)', lineHeight: 1.45, marginTop: 1 }}>
-          densest cost <b>{kl.densestCostPrice ? fmtPx(kl.densestCostPrice) : '—'}</b>
+          {tc('densestCostLabel')} <b>{kl.densestCostPrice ? fmtPx(kl.densestCostPrice) : '—'}</b>
           <br />
-          heaviest liq cluster{' '}
+          {tc('heaviestLiqCluster')}{' '}
           <b>{kl.maxLiquidationPrice ? fmtPx(kl.maxLiquidationPrice) : '—'}</b>
           {kl.maxLiquidationPrice ? ` (${dist(kl.maxLiquidationDistancePct)})` : ''}
         </div>
         <div className="tm-sc" style={{ fontSize: 8.5, marginTop: 5, lineHeight: 1.5 }}>
-          estimate · {data.meta.model} · {data.meta.assumptionsVersion} ·{' '}
-          {data.meta.oiCalibrated ? 'calibrated to current OI' : 'scaled to avg daily volume (no OI coverage)'}
+          {tc('estimateFooter', {
+            model: data.meta.model,
+            version: data.meta.assumptionsVersion,
+            days: data.meta.lookbackDays,
+            tf: data.meta.timeframe,
+          })}{' '}
+          · {data.meta.oiCalibrated ? tc('calibratedOi') : tc('scaledVolume')}
         </div>
       </div>
     </div>

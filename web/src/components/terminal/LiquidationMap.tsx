@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CostMapPayload } from '../../lib/api/data'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 /**
  * LiquidationMap renders the local cost/liquidation map (P10) as a
@@ -42,6 +44,9 @@ interface LiquidationMapProps {
 }
 
 export function LiquidationMap({ data, height = 460 }: LiquidationMapProps) {
+  const { language } = useLanguage()
+  const tc = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.cost.${key}`, language, params)
   const [hover, setHover] = useState<number | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const markRef = useRef<HTMLDivElement>(null)
@@ -104,29 +109,39 @@ export function LiquidationMap({ data, height = 460 }: LiquidationMapProps) {
     <div style={{ fontFamily: 'var(--tm-mono)' }}>
       {/* legend */}
       <div className="tm-sc" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 4, fontSize: 9 }}>
-        <Swatch c={C_LONG_COST} label="Long cost" />
-        <Swatch c={C_SHORT_COST} label="Short cost" />
-        <Swatch c={C_LONG_LIQ} label="Long liq" />
-        <Swatch c={C_SHORT_LIQ} label="Short liq" />
+        <Swatch c={C_LONG_COST} label={tc('longCost')} />
+        <Swatch c={C_SHORT_COST} label={tc('shortCost')} />
+        <Swatch c={C_LONG_LIQ} label={tc('longLiq')} />
+        <Swatch c={C_SHORT_LIQ} label={tc('shortLiq')} />
       </div>
 
       {/* hover readout / mark line */}
       <div className="tm-mono" style={{ fontSize: 10, color: 'var(--tm-ink-2)', minHeight: 14, marginBottom: 2 }}>
         {hv ? (
           <span>
-            <b>{fmtPx(hv.px)}</b> · Cost <span style={{ color: C_LONG_COST }}>{fmtUsd(hv.longCost)}</span>/<span style={{ color: C_SHORT_COST }}>{fmtUsd(hv.shortCost)}</span>
-            {' · '}liq <span style={{ color: C_LONG_LIQ }}>{fmtUsd(hv.longLiq)}</span>/<span style={{ color: C_SHORT_LIQ }}>{fmtUsd(hv.shortLiq)}</span>
+            <b>{fmtPx(hv.px)}</b> · {tc('costWord')} <span style={{ color: C_LONG_COST }}>{fmtUsd(hv.longCost)}</span>/<span style={{ color: C_SHORT_COST }}>{fmtUsd(hv.shortCost)}</span>
+            {' · '}{tc('liqWord')} <span style={{ color: C_LONG_LIQ }}>{fmtUsd(hv.longLiq)}</span>/<span style={{ color: C_SHORT_LIQ }}>{fmtUsd(hv.shortLiq)}</span>
           </span>
         ) : (
           <span className="tm-sc">
-            mark <b style={{ color: 'var(--tm-red)' }}>{view.mark ? fmtPx(view.mark) : '—'}</b>
-            {meta ? ` · ${meta.lookbackDays}d ${meta.timeframe} profile · ${meta.binCount} bins · ${meta.oiCalibrated ? 'OI-calibrated' : 'volume-scaled (no OI)'}` : ''}
+            {tc('mark')} <b style={{ color: 'var(--tm-red)' }}>{view.mark ? fmtPx(view.mark) : '—'}</b>
+            {meta
+              ? ' · ' +
+                tc('metaLine', {
+                  days: meta.lookbackDays,
+                  tf: meta.timeframe,
+                  bins: meta.binCount,
+                  calibration: meta.oiCalibrated
+                    ? tc('oiCalibrated')
+                    : tc('volumeScaled'),
+                })
+              : ''}
           </span>
         )}
       </div>
 
       {!view.rows.length ? (
-        <div className="tm-sc" style={{ padding: '16px 0' }}>No cost map data in the selected range.</div>
+        <div className="tm-sc" style={{ padding: '16px 0' }}>{tc('noDataInRange')}</div>
       ) : (
         <div>
           <div ref={scrollRef} style={{ maxHeight: height, overflowY: 'auto' }}>
@@ -171,8 +186,8 @@ export function LiquidationMap({ data, height = 460 }: LiquidationMapProps) {
           </div>
           {/* totals footer */}
           <div className="tm-sc" style={{ display: 'flex', gap: 10, marginTop: 4, fontSize: 9, flexWrap: 'wrap' }}>
-            <span>Cost <span style={{ color: C_LONG_COST }}>{fmtUsd(view.totals.lc)}</span>/<span style={{ color: C_SHORT_COST }}>{fmtUsd(view.totals.sc)}</span></span>
-            <span>liq <span style={{ color: C_LONG_LIQ }}>{fmtUsd(view.totals.ll)}</span>/<span style={{ color: C_SHORT_LIQ }}>{fmtUsd(view.totals.sl)}</span></span>
+            <span>{tc('costWord')} <span style={{ color: C_LONG_COST }}>{fmtUsd(view.totals.lc)}</span>/<span style={{ color: C_SHORT_COST }}>{fmtUsd(view.totals.sc)}</span></span>
+            <span>{tc('liqWord')} <span style={{ color: C_LONG_LIQ }}>{fmtUsd(view.totals.ll)}</span>/<span style={{ color: C_SHORT_LIQ }}>{fmtUsd(view.totals.sl)}</span></span>
           </div>
         </div>
       )}

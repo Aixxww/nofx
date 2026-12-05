@@ -22,6 +22,8 @@ import { SignalMatrix } from './SignalMatrix'
 import { RiskRadar } from './RiskRadar'
 import { EdgeProfile } from './EdgeProfile'
 import { useDemoEngine } from '../../lib/demo/useDemoEngine'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 // crypto majors trade on the Hyperliquid main dex (no hip3 cost/liq heatmap);
 // everything else in the universe is an xyz-dex synthetic market that does.
@@ -125,28 +127,35 @@ export function TerminalDashboard({
   decisions: propDecisions,
 }: TerminalDashboardProps) {
   const traderId = selectedTrader?.trader_id || selectedTraderId
+  const { language } = useLanguage()
+  const tt = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.term.${key}`, language, params)
   useTick(1000)
   const clock = new Date().toLocaleTimeString('en-GB', { hour12: false })
   const [closing, setClosing] = useState<string | null>(null)
 
   async function closePositionRow(symbol: string, side: 'LONG' | 'SHORT') {
     if (!traderId || closing) return
-    const ok = await confirmToast(`Market-close ${symbol} ${side}?`, {
-      title: 'Close position',
-      okText: 'Close',
-      cancelText: 'Cancel',
+    const ok = await confirmToast(tt('marketCloseConfirm', { symbol, side }), {
+      title: tt('closePositionTitle'),
+      okText: tt('close'),
+      cancelText: t('cancel', language),
     })
     if (!ok) return
     setClosing(symbol)
     try {
       await api.closePosition(traderId, symbol, side)
-      notify.success(`${symbol} ${side} closed`)
+      notify.success(tt('closedNotice', { symbol, side }))
       await Promise.all([
         mutate(`positions-${traderId}`),
         mutate(`account-${traderId}`),
       ])
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : 'Close failed')
+      notify.error(
+        err instanceof Error
+          ? formatRequestError(err, language)
+          : tt('closeFailed')
+      )
     } finally {
       setClosing(null)
     }
@@ -155,8 +164,12 @@ export function TerminalDashboard({
   async function closeAllPositions(open: Position[]) {
     if (!traderId || closing || open.length === 0) return
     const ok = await confirmToast(
-      `Market-close ALL ${open.length} open positions?`,
-      { title: 'Flatten book', okText: 'Close all', cancelText: 'Cancel' }
+      tt('closeAllConfirm', { count: open.length }),
+      {
+        title: tt('flattenBook'),
+        okText: tt('closeAll'),
+        cancelText: t('cancel', language),
+      }
     )
     if (!ok) return
     setClosing('__all__')
@@ -174,8 +187,9 @@ export function TerminalDashboard({
       mutate(`positions-${traderId}`),
       mutate(`account-${traderId}`),
     ])
-    if (failed === 0) notify.success('All positions closed')
-    else notify.error(`${failed}/${open.length} closes failed`)
+    if (failed === 0) notify.success(tt('allClosed'))
+    else
+      notify.error(tt('closesFailed', { failed, total: open.length }))
     setClosing(null)
   }
 
@@ -338,7 +352,7 @@ export function TerminalDashboard({
   let countdown = '—'
   if (nextCycleMs) {
     const ms = nextCycleMs - Date.now()
-    if (ms <= 0) countdown = 'due now'
+    if (ms <= 0) countdown = tt('dueNow')
     else {
       const s = Math.floor(ms / 1000)
       countdown = `${Math.floor(s / 60)}m ${s % 60}s`
@@ -368,7 +382,7 @@ export function TerminalDashboard({
       <button
         type="button"
         onClick={() => setDemo((v) => !v)}
-        aria-label="toggle presentation mode"
+        aria-label={tt('toggleDemo')}
         style={{
           position: 'fixed',
           right: 10,
@@ -389,29 +403,29 @@ export function TerminalDashboard({
       {navSlot &&
         createPortal(
           <span className="nofx-terminal" style={{ background: 'transparent', display: 'flex', alignItems: 'center', gap: 12, marginLeft: 16, paddingLeft: 16, borderLeft: '1px solid rgba(25,36,52,0.15)', fontSize: 11 }}>
-            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>orchestration</span>
+            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('orchestration')}</span>
             {traders && traders.length > 0 && (
               <select value={traderId || ''} onChange={(e) => onTraderSelect(e.target.value)} className="tm-mono"
                 style={{ background: 'var(--tm-panel)', color: 'var(--tm-ink)', border: '1px solid var(--tm-hair)', borderRadius: 0, fontSize: 11, padding: '3px 6px' }}>
                 {traders.map((t) => (<option key={t.trader_id} value={t.trader_id} style={{ color: '#111' }}>{t.trader_name}</option>))}
               </select>
             )}
-            <span style={{ color: status?.trading_blocked ? 'var(--tm-dn)' : running ? 'var(--tm-up)' : 'var(--tm-muted)' }}>{status?.trading_blocked ? '● trading blocked' : running ? '● running' : '○ stopped'}</span>
-            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>cycle</span><span className="tm-mono" style={{ color: 'var(--tm-ink)' }}>{status?.call_count ?? '—'}</span>
+            <span style={{ color: status?.trading_blocked ? 'var(--tm-dn)' : running ? 'var(--tm-up)' : 'var(--tm-muted)' }}>{status?.trading_blocked ? tt('tradingBlockedDot') : running ? tt('runningDot') : tt('stoppedDot')}</span>
+            <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('cycle')}</span><span className="tm-mono" style={{ color: 'var(--tm-ink)' }}>{status?.call_count ?? '—'}</span>
             <span className="tm-px" style={{ fontSize: 12, color: 'var(--tm-ink)' }}>{clock}</span>
           </span>,
           navSlot,
         )}
       <div className="nofx-dashboard-heading">
-        <div><h1>Dashboard</h1><p>Performance, positions and your AI’s latest decisions.</p></div>
-        <span>Live account overview</span>
+        <div><h1>{tt('dashboard')}</h1><p>{tt('dashboardSub')}</p></div>
+        <span>{tt('liveOverview')}</span>
       </div>
       <div className="tm-box nofx-dashboard-body" style={{ maxWidth: 1280, margin: '0 auto', border: 'none' }}>
         {!on && status?.trading_blocked && (
           <div role="alert" className="tm-mono" style={{ margin: '8px 14px 0', padding: '12px', fontSize: 12, border: '1px solid var(--tm-dn)', color: 'var(--tm-dn)', background: 'rgba(200,60,40,0.06)' }}>
-            <strong>Trading blocked / 交易已阻断</strong>
-            <div className="tm-error">{formatRequestError(status.trading_error)}</div>
-            <div>自动开仓、平仓不可用；请用主钱包重新签名授权。修复前不会为此决策轮次调用付费 AI 或数据。</div>
+            <strong>{tt('tradingBlockedTitle')}</strong>
+            <div className="tm-error">{formatRequestError(status.trading_error, language)}</div>
+            <div>{tt('tradingBlockedBody')}</div>
           </div>
         )}
         {/* runtime health banner — AI fee wallet dry / safe mode would otherwise
@@ -420,14 +434,16 @@ export function TerminalDashboard({
           <div className="tm-mono" style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '8px 14px 0', padding: '8px 12px', fontSize: 11, border: '1px solid var(--tm-down)', color: 'var(--tm-down)', background: 'rgba(200,60,40,0.06)', flexWrap: 'wrap' }}>
             <span style={{ fontWeight: 600 }}>
               {status.ai_wallet_status === 'empty'
-                ? 'AI fee wallet is out of USDC — decisions are failing.'
+                ? tt('walletEmpty')
                 : status.ai_wallet_status === 'low'
-                  ? `AI fee wallet is low (${(status.ai_wallet_balance_usdc ?? 0).toFixed(2)} USDC) — top up soon.`
-                  : 'Safe mode: AI failed repeatedly, no new positions are being opened.'}
+                  ? tt('walletLow', {
+                      balance: (status.ai_wallet_balance_usdc ?? 0).toFixed(2),
+                    })
+                  : tt('safeMode')}
             </span>
             <span style={{ color: 'var(--tm-ink-2)' }}>
               {status.ai_wallet_status === 'empty' || status.ai_wallet_status === 'low'
-                ? 'Deposit Base USDC to the Claw402 wallet, the trader recovers automatically.'
+                ? tt('walletHint')
                 : status.safe_mode_reason || ''}
             </span>
           </div>
@@ -436,27 +452,27 @@ export function TerminalDashboard({
             minute (the AI is reading the market); tell newcomers what to expect */}
         {!on && status?.is_running && (status.call_count ?? 0) <= 1 && !status.safe_mode && !status.trading_blocked && status.trading_checked_at && (
           <div className="tm-mono" style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '8px 14px 0', padding: '8px 12px', fontSize: 11, border: '1px solid var(--tm-up)', color: 'var(--tm-ink)', background: 'rgba(40,140,80,0.06)', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 600, color: 'var(--tm-up)' }}>Your AI is live.</span>
+            <span style={{ fontWeight: 600, color: 'var(--tm-up)' }}>{tt('firstRunTitle')}</span>
             <span style={{ color: 'var(--tm-ink-2)' }}>
-              It reads the whole market before acting — the first decision usually lands within a minute or two and will appear in the Execution Log below. You can stop it anytime from the Config page.
+              {tt('firstRunBody')}
             </span>
           </div>
         )}
         {/* config / identity strip — first row, flows directly under the global nav */}
         <div className="tm-mono" style={{ display: 'flex', gap: 16, padding: '6px 14px', fontSize: 11, color: 'var(--tm-ink-2)', flexWrap: 'wrap' }}>
           <span style={{ fontWeight: 500 }}>{selectedTrader?.trader_name ?? 'NOFX'}</span>
-          <span><span className="tm-sc">model </span>{(() => {
+          <span><span className="tm-sc">{tt('model')} </span>{(() => {
             const raw = config?.ai_model || status?.ai_model || ''
             if (!raw) return '—'
             if (/claw402/i.test(raw)) return 'CLAW402'
             return raw.length > 16 ? raw.slice(0, 16).toUpperCase() : raw.toUpperCase()
           })()}</span>
-          <span><span className="tm-sc">strategy </span>{config?.strategy_name || selectedTrader?.strategy_name || '—'}</span>
-          <span><span className="tm-sc">lev </span>{config?.btc_eth_leverage ?? '—'}× / {config?.altcoin_leverage ?? '—'}×</span>
-          <span><span className="tm-sc">scan </span>{scanMin}m</span>
-          <span><span className="tm-sc">universe </span>{candidateCoins.length}</span>
-          <span><span className="tm-sc">positions </span>{positions?.length ?? 0}</span>
-          <span style={{ marginLeft: 'auto' }}><span className="tm-sc">next cycle </span>{countdown}</span>
+          <span><span className="tm-sc">{tt('strategy')} </span>{config?.strategy_name || selectedTrader?.strategy_name || '—'}</span>
+          <span><span className="tm-sc">{tt('lev')} </span>{config?.btc_eth_leverage ?? '—'}× / {config?.altcoin_leverage ?? '—'}×</span>
+          <span><span className="tm-sc">{tt('scan')} </span>{scanMin}m</span>
+          <span><span className="tm-sc">{tt('universe')} </span>{candidateCoins.length}</span>
+          <span><span className="tm-sc">{tt('positionsLabel')} </span>{positions?.length ?? 0}</span>
+          <span style={{ marginLeft: 'auto' }}><span className="tm-sc">{tt('nextCycle')} </span>{countdown}</span>
         </div>
         <div className="tm-rule" />
 
@@ -465,16 +481,16 @@ export function TerminalDashboard({
             so the two never read as contradicting each other */}
         <div className="nofx-dashboard-metrics" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)' }}>
           {[
-            { l: 'Equity', v: fmtUsd(account?.total_equity), c: 'var(--tm-ink)' },
-            { l: 'Total P/L · incl. unrealized', v: `${fmtUsd(pnl, true)} (${fmtPct(pnlPct)})`, c: up ? 'var(--tm-up)' : 'var(--tm-dn)' },
+            { l: t('equity', language), v: fmtUsd(account?.total_equity), c: 'var(--tm-ink)' },
+            { l: tt('totalPnl'), v: `${fmtUsd(pnl, true)} (${fmtPct(pnlPct)})`, c: up ? 'var(--tm-up)' : 'var(--tm-dn)' },
             {
-              l: 'Realized P/L · closed trades',
+              l: tt('realizedPnl'),
               v: fullStats != null ? fmtUsd(fullStats.total_pnl, true) : '—',
               c: fullStats != null && fullStats.total_pnl >= 0 ? 'var(--tm-up)' : 'var(--tm-dn)',
             },
-            { l: 'Profit factor', v: fullStats != null ? fullStats.profit_factor.toFixed(2) : '—', c: 'var(--tm-ink)' },
+            { l: tt('profitFactor'), v: fullStats != null ? fullStats.profit_factor.toFixed(2) : '—', c: 'var(--tm-ink)' },
             // max_drawdown_pct is already a percent (18.5 = -18.5%)
-            { l: 'Max drawdown', v: fullStats != null ? `-${fullStats.max_drawdown_pct.toFixed(1)}%` : '—', c: 'var(--tm-dn)' },
+            { l: tt('maxDrawdown'), v: fullStats != null ? `-${fullStats.max_drawdown_pct.toFixed(1)}%` : '—', c: 'var(--tm-dn)' },
           ].map((m, i) => (
             <div key={m.l} style={{ padding: '12px 14px', borderRight: i < 4 ? cellBorder : 'none' }}>
               <div className="tm-sc">{m.l}</div>
@@ -488,15 +504,15 @@ export function TerminalDashboard({
         {fullStats != null && (
           <>
             <div className="tm-mono" style={{ display: 'flex', gap: 18, padding: '6px 14px', fontSize: 11, color: 'var(--tm-ink-2)', flexWrap: 'wrap' }}>
-              <span className="tm-sc">trades <b style={{ color: 'var(--tm-ink)' }}>{fullStats.total_trades}</b></span>
-              <span className="tm-sc tm-up">win {fullStats.win_trades} ({fullStats.win_rate.toFixed(1)}%)</span>
-              <span className="tm-sc tm-dn">loss {fullStats.loss_trades}</span>
+              <span className="tm-sc">{tt('trades')} <b style={{ color: 'var(--tm-ink)' }}>{fullStats.total_trades}</b></span>
+              <span className="tm-sc tm-up">{tt('win')} {fullStats.win_trades} ({fullStats.win_rate.toFixed(1)}%)</span>
+              <span className="tm-sc tm-dn">{tt('loss')} {fullStats.loss_trades}</span>
               {/* fee-drag chain: gross realized − fees = net realized */}
-              <span className="tm-sc">gross <b style={{ color: 'var(--tm-ink)' }}>{fmtUsd(fullStats.total_pnl + fullStats.total_fee, true)}</b></span>
-              <span className="tm-sc">fees <b style={{ color: 'var(--tm-ink)' }}>-{fmtUsd(fullStats.total_fee)}</b></span>
-              <span className="tm-sc">net <b style={{ color: fullStats.total_pnl >= 0 ? 'var(--tm-up)' : 'var(--tm-dn)' }}>{fmtUsd(fullStats.total_pnl, true)}</b></span>
-              <span className="tm-sc">sharpe/trade <b style={{ color: 'var(--tm-ink)' }}>{fullStats.sharpe_ratio.toFixed(2)}</b></span>
-              <span className="tm-sc">avg win/loss <b style={{ color: 'var(--tm-ink)' }}>{fullStats.avg_win.toFixed(2)}/{fullStats.avg_loss.toFixed(2)}</b></span>
+              <span className="tm-sc">{tt('gross')} <b style={{ color: 'var(--tm-ink)' }}>{fmtUsd(fullStats.total_pnl + fullStats.total_fee, true)}</b></span>
+              <span className="tm-sc">{tt('fees')} <b style={{ color: 'var(--tm-ink)' }}>-{fmtUsd(fullStats.total_fee)}</b></span>
+              <span className="tm-sc">{tt('net')} <b style={{ color: fullStats.total_pnl >= 0 ? 'var(--tm-up)' : 'var(--tm-dn)' }}>{fmtUsd(fullStats.total_pnl, true)}</b></span>
+              <span className="tm-sc">{tt('sharpePerTrade')} <b style={{ color: 'var(--tm-ink)' }}>{fullStats.sharpe_ratio.toFixed(2)}</b></span>
+              <span className="tm-sc">{tt('avgWinLoss')} <b style={{ color: 'var(--tm-ink)' }}>{fullStats.avg_win.toFixed(2)}/{fullStats.avg_loss.toFixed(2)}</b></span>
             </div>
             <div className="tm-rule" />
           </>
@@ -507,12 +523,12 @@ export function TerminalDashboard({
         {cost != null && cost.last_7_days.decisions > 0 && (
           <>
             <div className="tm-mono" style={{ display: 'flex', gap: 18, padding: '6px 14px', fontSize: 11, color: 'var(--tm-ink-2)', flexWrap: 'wrap' }}>
-              <span className="tm-sc">ai tokens today <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.total_tokens)}</b></span>
-              <span className="tm-sc">in/out <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.input_tokens)}/{fmtTok(cost.today.output_tokens)}</b></span>
-              <span className="tm-sc">7d burn <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.tokens_per_day)}/day</b></span>
-              <span className="tm-sc">avg/decision <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.measured_decisions > 0 ? fmtTok(cost.last_7_days.avg_tokens_per_decision) : '—'}</b></span>
-              <span className="tm-sc">avg latency <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.avg_latency_ms > 0 ? `${(cost.last_7_days.avg_latency_ms / 1000).toFixed(1)}s` : '—'}</b></span>
-              <span className="tm-sc">decisions <b style={{ color: 'var(--tm-ink)' }}>{cost.decisions_per_day.toFixed(1)}/day</b></span>
+              <span className="tm-sc">{tt('aiTokensToday')} <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.total_tokens)}</b></span>
+              <span className="tm-sc">{tt('inOut')} <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.today.input_tokens)}/{fmtTok(cost.today.output_tokens)}</b></span>
+              <span className="tm-sc">{tt('burn7d')} <b style={{ color: 'var(--tm-ink)' }}>{fmtTok(cost.tokens_per_day)}{tt('perDay')}</b></span>
+              <span className="tm-sc">{tt('avgPerDecision')} <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.measured_decisions > 0 ? fmtTok(cost.last_7_days.avg_tokens_per_decision) : '—'}</b></span>
+              <span className="tm-sc">{tt('avgLatency')} <b style={{ color: 'var(--tm-ink)' }}>{cost.last_7_days.avg_latency_ms > 0 ? `${(cost.last_7_days.avg_latency_ms / 1000).toFixed(1)}s` : '—'}</b></span>
+              <span className="tm-sc">{tt('decisions')} <b style={{ color: 'var(--tm-ink)' }}>{cost.decisions_per_day.toFixed(1)}{tt('perDay')}</b></span>
             </div>
             <div className="tm-rule" />
           </>
@@ -556,14 +572,14 @@ export function TerminalDashboard({
         {/* orchestration topology — second row, full width (the agent workflow) */}
         <div style={sc}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 4 }}>
-            <span className="tm-px" style={{ fontSize: 12 }}>Orchestration topology</span>
-            <span className="tm-sc">Orchestration topology · net inflow → signal → execute → hold</span>
+            <span className="tm-px" style={{ fontSize: 12 }}>{tt('orchestrationTopology')}</span>
+            <span className="tm-sc">{tt('orchestrationSub')}</span>
           </div>
           <OrchestrationTopology
             layers={[
               {
                 key: 'flow',
-                title: 'FLOW',
+                title: t('p14.kline.layerFlow', language),
                 zh: 'flow',
                 items: [
                   ...(flow?.data?.inflow ?? []).map((i) => ({ symbol: i.symbol, dir: 'long' as const })),
@@ -572,7 +588,7 @@ export function TerminalDashboard({
               },
               {
                 key: 'signal',
-                title: 'SIGNAL',
+                title: t('p14.kline.layerSignal', language),
                 zh: 'signal',
                 items: (signalRank?.items ?? []).map((s) => ({
                   symbol: s.symbol,
@@ -582,7 +598,7 @@ export function TerminalDashboard({
               {
                 // every candidate the AI actually judged this cycle (its full decision set)
                 key: 'decision',
-                title: 'DECISION',
+                title: t('p14.kline.layerDecision', language),
                 zh: 'decision',
                 items: candidateCoins.map((c) => ({ symbol: c, dir: dirFor(c) })),
               },
@@ -591,7 +607,7 @@ export function TerminalDashboard({
                 // EXECUTE mirrors the live book (this cycle's fills plus anything
                 // still open from prior cycles) and flows straight into HOLD
                 key: 'exec',
-                title: 'EXECUTE',
+                title: t('p14.kline.layerExecute', language),
                 zh: 'execute',
                 items: (positions ?? []).map((p) => ({
                   symbol: p.symbol,
@@ -600,7 +616,7 @@ export function TerminalDashboard({
               },
               {
                 key: 'hold',
-                title: 'HOLD',
+                title: t('p14.kline.layerHold', language),
                 zh: 'hold',
                 items: (positions ?? []).map((p) => ({
                   symbol: p.symbol,
@@ -623,9 +639,9 @@ export function TerminalDashboard({
           <div style={sc}>
             {/* live open positions (the book right now) */}
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
-              <span className="tm-px" style={{ fontSize: 11 }}>Positions</span>
-              <span className="tm-sc">Current positions · live</span>
-              <span className="tm-sc" style={{ marginLeft: 'auto' }}>{positions?.length ?? 0} open</span>
+              <span className="tm-px" style={{ fontSize: 11 }}>{tt('positionsTitle')}</span>
+              <span className="tm-sc">{tt('positionsSub')}</span>
+              <span className="tm-sc" style={{ marginLeft: 'auto' }}>{tt('openCount', { count: positions?.length ?? 0 })}</span>
               {traderId && !on && positions && positions.length > 0 && (
                 <button
                   type="button"
@@ -643,7 +659,7 @@ export function TerminalDashboard({
                     opacity: closing ? 0.5 : 1,
                   }}
                 >
-                  {closing === '__all__' ? 'closing…' : 'close all'}
+                  {closing === '__all__' ? tt('closing') : tt('closeAllBtn')}
                 </button>
               )}
             </div>
@@ -652,13 +668,13 @@ export function TerminalDashboard({
               <table className="tm-mono" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                 <thead>
                   <tr className="tm-sc" style={{ fontSize: 9 }}>
-                    <td style={{ padding: '0 0 3px' }}>symbol</td>
-                    <td style={{ padding: '0 0 3px' }}>side·lev</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>entry</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>size</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>保证金</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>PnL</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>return%</td>
+                    <td style={{ padding: '0 0 3px' }}>{tt('colSymbol')}</td>
+                    <td style={{ padding: '0 0 3px' }}>{tt('colSideLev')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colEntry')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colSize')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colMargin')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colPnl')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colReturn')}</td>
                     {traderId && !on && <td style={{ padding: '0 0 3px' }} />}
                   </tr>
                 </thead>
@@ -670,7 +686,7 @@ export function TerminalDashboard({
                     return (
                       <tr key={`${p.symbol}-${i}`} style={{ borderTop: '1px solid var(--tm-hair)' }}>
                         <td style={{ padding: '5px 0', fontWeight: 500 }}>{baseLabel(p.symbol)}</td>
-                        <td style={{ padding: '5px 0' }} className={long ? 'tm-up' : 'tm-dn'}>{long ? 'long' : 'short'} <span style={{ color: 'var(--tm-muted)' }}>{p.leverage}×</span></td>
+                        <td style={{ padding: '5px 0' }} className={long ? 'tm-up' : 'tm-dn'}>{long ? tt('long') : tt('short')} <span style={{ color: 'var(--tm-muted)' }}>{p.leverage}×</span></td>
                         <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtPx(p.entry_price)}</td>
                         <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtUsd(notional)}</td>
                         <td style={{ padding: '5px 0', textAlign: 'right', color: 'var(--tm-ink-2)' }}>{fmtUsd(p.margin_used)}</td>
@@ -682,7 +698,7 @@ export function TerminalDashboard({
                               type="button"
                               onClick={() => void closePositionRow(p.symbol, long ? 'LONG' : 'SHORT')}
                               disabled={closing !== null}
-                              title={`Close ${p.symbol}`}
+                              title={tt('closeTitle', { symbol: p.symbol })}
                               className="tm-mono"
                               style={{
                                 background: 'transparent',
@@ -695,7 +711,7 @@ export function TerminalDashboard({
                                 opacity: closing ? 0.5 : 1,
                               }}
                             >
-                              {closing === p.symbol ? '…' : 'close'}
+                              {closing === p.symbol ? '…' : tt('closeBtn')}
                             </button>
                           </td>
                         )}
@@ -705,23 +721,23 @@ export function TerminalDashboard({
                 </tbody>
               </table>
               </div>
-            ) : <div className="tm-sc" style={{ padding: '8px 0' }}>No open positions.</div>}
+            ) : <div className="tm-sc" style={{ padding: '8px 0' }}>{tt('noOpenPositions')}</div>}
 
             <div className="tm-rule" style={{ margin: '12px 0 10px' }} />
 
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 6 }}>
-              <span className="tm-px" style={{ fontSize: 11 }}>Recent trades</span>
-              <span className="tm-sc">Recent closes · symbol/side/hold/pnl</span>
+              <span className="tm-px" style={{ fontSize: 11 }}>{tt('recentTrades')}</span>
+              <span className="tm-sc">{tt('recentTradesSub')}</span>
             </div>
             {recentTrades.length > 0 ? (
               <table className="tm-mono" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
                 <thead>
                   <tr className="tm-sc" style={{ fontSize: 9 }}>
-                    <td style={{ padding: '0 0 3px' }}>symbol</td>
-                    <td style={{ padding: '0 0 3px' }}>side</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>hold</td>
-                    <td style={{ padding: '0 0 3px' }}> closed</td>
-                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>PnL</td>
+                    <td style={{ padding: '0 0 3px' }}>{tt('colSymbol')}</td>
+                    <td style={{ padding: '0 0 3px' }}>{tt('colSide')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colHold')}</td>
+                    <td style={{ padding: '0 0 3px' }}> {tt('colClosed')}</td>
+                    <td style={{ padding: '0 0 3px', textAlign: 'right' }}>{tt('colPnl')}</td>
                   </tr>
                 </thead>
                 <tbody>
@@ -739,7 +755,7 @@ export function TerminalDashboard({
                   })}
                 </tbody>
               </table>
-            ) : <div className="tm-sc" style={{ padding: '8px 0' }}>No closed trades yet.</div>}
+            ) : <div className="tm-sc" style={{ padding: '8px 0' }}>{tt('noClosedTrades')}</div>}
           </div>
         </div>
         <div className="tm-rule" />
@@ -748,16 +764,16 @@ export function TerminalDashboard({
         <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,0.9fr) minmax(0,0.9fr)' }}>
           <div style={{ ...sc, borderRight: cellBorder }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 8 }}>
-              <span className="tm-px" style={{ fontSize: 12 }}>Market net inflow</span>
-              <span className="tm-sc">Market net inflow · {flow?.data?.window || '1h'} · Vergex</span>
-              <span className="tm-sc" style={{ marginLeft: 'auto' }}>{flowItems.length} markets</span>
+              <span className="tm-px" style={{ fontSize: 12 }}>{tt('marketNetInflow')}</span>
+              <span className="tm-sc">{tt('marketNetInflowSub', { window: flow?.data?.window || '1h' })}</span>
+              <span className="tm-sc" style={{ marginLeft: 'auto' }}>{tt('marketsCount', { count: flowItems.length })}</span>
             </div>
             <FlowMarkets items={flowItems} window={flow?.data?.window} />
           </div>
           <div style={{ ...sc, borderRight: cellBorder }}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-              <span className="tm-px" style={{ fontSize: 11 }}>By symbol</span>
-              <span className="tm-sc">By-symbol history · trades/win/gross/fees/net</span>
+              <span className="tm-px" style={{ fontSize: 11 }}>{tt('bySymbol')}</span>
+              <span className="tm-sc">{tt('bySymbolSub')}</span>
             </div>
             {symbolStats.length > 0 ? symbolStats.map((s) => {
               // Headline number is the after-fee bottom line; the gross →
@@ -769,23 +785,23 @@ export function TerminalDashboard({
               <div key={s.symbol} style={{ marginBottom: 7 }}>
                 <div className="tm-mono" style={{ display: 'flex', fontSize: 11, marginBottom: 2 }}>
                   <span style={{ fontWeight: 500 }}>{baseLabel(s.symbol)}</span>
-                  <span className="tm-sc" style={{ marginLeft: 8 }}>{s.total_trades} trades · {s.win_rate.toFixed(0)}% win</span>
+                  <span className="tm-sc" style={{ marginLeft: 8 }}>{tt('tradesWin', { count: s.total_trades, rate: s.win_rate.toFixed(0) })}</span>
                   <span className={netUp ? 'tm-up' : 'tm-dn'} style={{ marginLeft: 'auto' }}>{fmtUsd(net, true)}</span>
                 </div>
                 <div className="tm-sc" style={{ fontSize: 9, color: 'var(--tm-muted)', marginBottom: 3 }}>
-                  gross {fmtUsd(s.total_pnl, true)} · fees -{fmtUsd(s.total_fee)} · net {fmtUsd(net, true)}
+                  {tt('gross')} {fmtUsd(s.total_pnl, true)} · {tt('fees')} -{fmtUsd(s.total_fee)} · {tt('net')} {fmtUsd(net, true)}
                 </div>
                 <div style={{ height: 4, background: 'var(--tm-hair)' }}>
                   <div style={{ height: 4, width: `${(s.total_trades / maxSymTrades) * 100}%`, background: netUp ? 'var(--tm-up)' : 'var(--tm-dn)' }} />
                 </div>
               </div>
               )
-            }) : <div className="tm-sc">No symbol history.</div>}
+            }) : <div className="tm-sc">{tt('noSymbolHistory')}</div>}
           </div>
           <div style={sc}>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-              <span className="tm-px" style={{ fontSize: 11 }}>Edge profile</span>
-              <span className="tm-sc">Net by hold time &amp; side · after fees</span>
+              <span className="tm-px" style={{ fontSize: 11 }}>{tt('edgeProfile')}</span>
+              <span className="tm-sc">{tt('edgeProfileSub')}</span>
             </div>
             <EdgeProfile positions={history?.positions} />
           </div>
@@ -798,16 +814,16 @@ export function TerminalDashboard({
             <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)' }}>
               <div style={{ ...sc, borderRight: cellBorder }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-                  <span className="tm-px" style={{ fontSize: 11 }}>Signal scores</span>
-                  <span className="tm-sc">Candidate grading · by source · {scores.days}d</span>
-                  <span className="tm-sc" style={{ marginLeft: 'auto' }}>{scores.tracking} tracking</span>
+                  <span className="tm-px" style={{ fontSize: 11 }}>{tt('signalScores')}</span>
+                  <span className="tm-sc">{tt('signalScoresSub', { days: scores.days })}</span>
+                  <span className="tm-sc" style={{ marginLeft: 'auto' }}>{tt('trackingCount', { count: scores.tracking })}</span>
                 </div>
                 <SignalScoreRows groups={scores.by_source} />
               </div>
               <div style={sc}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-                  <span className="tm-px" style={{ fontSize: 11 }}>By symbol</span>
-                  <span className="tm-sc">Plans: first-hit TP/SL · fee-net R · watch: 24h fwd/MFE/MAE</span>
+                  <span className="tm-px" style={{ fontSize: 11 }}>{tt('bySymbol')}</span>
+                  <span className="tm-sc">{tt('bySymbolPlansSub')}</span>
                 </div>
                 <SignalScoreRows groups={scores.by_symbol.slice(0, 8)} renderKey={baseLabel} />
               </div>

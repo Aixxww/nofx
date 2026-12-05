@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
 import type { FlowMarketItem } from '../../lib/api/data'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 interface FlowMarketsProps {
   items?: FlowMarketItem[]
@@ -33,6 +35,9 @@ const GRID = '64px 96px minmax(120px, 1fr) 80px 96px'
  * latest price. Sorted by net inflow descending (the upstream ordering).
  */
 export function FlowMarkets({ items, window = '1h' }: FlowMarketsProps) {
+  const { language } = useLanguage()
+  const tf = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.flow.${key}`, language, params)
   const win = window.toUpperCase()
   const rows = useMemo(() => {
     if (!items || items.length === 0) return []
@@ -56,7 +61,7 @@ export function FlowMarkets({ items, window = '1h' }: FlowMarketsProps) {
   }, [items])
 
   if (rows.length === 0) {
-    return <div className="tm-sc" style={{ padding: '12px 0' }}>No net-flow data (claw402 payment required).</div>
+    return <div className="tm-sc" style={{ padding: '12px 0' }}>{tf('noData')}</div>
   }
 
   return (
@@ -74,11 +79,11 @@ export function FlowMarkets({ items, window = '1h' }: FlowMarketsProps) {
           fontSize: 9,
         }}
       >
-        <span>SYMBOL</span>
-        <span style={{ textAlign: 'right' }}>{win} NET</span>
-        <span>BUY/SELL</span>
-        <span style={{ textAlign: 'right' }}>TRADES</span>
-        <span style={{ textAlign: 'right' }}>PRICE</span>
+        <span>{tf('symbol')}</span>
+        <span style={{ textAlign: 'right' }}>{tf('net', { win })}</span>
+        <span>{tf('buySell')}</span>
+        <span style={{ textAlign: 'right' }}>{tf('trades')}</span>
+        <span style={{ textAlign: 'right' }}>{tf('price')}</span>
       </div>
 
       {/* rows */}
@@ -107,7 +112,10 @@ export function FlowMarkets({ items, window = '1h' }: FlowMarketsProps) {
               Green grows from the LEFT (buy), red fills the REST (sell). */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <div
-              title={`buy ${r.buyPct.toFixed(0)}% / sell ${(100 - r.buyPct).toFixed(0)}%`}
+              title={tf('buySellTitle', {
+                buy: r.buyPct.toFixed(0),
+                sell: (100 - r.buyPct).toFixed(0),
+              })}
               style={{
                 position: 'relative',
                 height: 8,
@@ -140,8 +148,7 @@ export function FlowMarkets({ items, window = '1h' }: FlowMarketsProps) {
 
       {/* legend — explains every column */}
       <div className="tm-sc" style={{ marginTop: 8, fontSize: 9, lineHeight: 1.6 }}>
-        net inflow = {win} net buying · <span className="tm-up">green</span>/<span className="tm-dn">red</span> = buy/sell split
-        {' · '}trades = count · last price = last traded price
+        {tf('netInflowEq', { win })} · <span className="tm-up">{tf('greenWord')}</span>/<span className="tm-dn">{tf('redWord')}</span> {tf('legendTail')}
       </div>
     </div>
   )

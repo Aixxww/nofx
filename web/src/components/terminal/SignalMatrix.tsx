@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
 import type { SignalRankItem } from '../../lib/api/data'
+import { useLanguage } from '../../contexts/LanguageContext'
+import { t } from '../../i18n/translations'
 
 /**
  * SignalMatrix renders the Vergex (Claw402) direction board as a high-density
@@ -64,6 +66,9 @@ export function SignalMatrix({
   active,
   onSelect,
 }: SignalMatrixProps) {
+  const { language } = useLanguage()
+  const tm = (key: string, params?: Record<string, string | number>) =>
+    t(`p14.matrix.${key}`, language, params)
   const view = useMemo(() => {
     const raw = items ?? []
     const sorted = [...raw].sort((a, b) => a.rank - b.rank).slice(0, max)
@@ -96,7 +101,7 @@ export function SignalMatrix({
     return (
       <div style={{ fontFamily: 'var(--tm-mono)' }}>
         <Head />
-        <div className="tm-sc">No signal data (claw402).</div>
+        <div className="tm-sc">{tm('noData')}</div>
       </div>
     )
   }
@@ -116,13 +121,13 @@ export function SignalMatrix({
           fontSize: 9,
         }}
       >
-        <Swatch c="var(--tm-up)" label="Bullish" />
-        <Swatch c="var(--tm-dn)" label="Bearish" />
-        <Swatch c="var(--tm-muted)" label="Neutral" />
+        <Swatch c="var(--tm-up)" label={tm('bullish')} />
+        <Swatch c="var(--tm-dn)" label={tm('bearish')} />
+        <Swatch c="var(--tm-muted)" label={tm('neutral')} />
         {onSelect && (
-          <span style={{ color: 'var(--tm-red)' }}>click to switch ▸</span>
+          <span style={{ color: 'var(--tm-red)' }}>{tm('clickToSwitch')}</span>
         )}
-        <span style={{ marginLeft: 'auto' }}>{view.cells.length} signals</span>
+        <span style={{ marginLeft: 'auto' }}>{tm('signalsCount', { n: view.cells.length })}</span>
       </div>
 
       <div
@@ -138,7 +143,12 @@ export function SignalMatrix({
           return (
             <div
               key={`${c.rank}-${c.symbol}`}
-              title={`${base} · #${c.rank} · ${c.bias} · ${c.score} — click to switch`}
+              title={tm('cellTitle', {
+                base,
+                rank: c.rank,
+                bias: tm(c.bias),
+                score: c.score,
+              })}
               onClick={onSelect ? () => onSelect(base) : undefined}
               style={{
                 padding: '4px 5px',
@@ -189,6 +199,7 @@ function fmtScore(n: number): string {
 }
 
 function Head() {
+  const { language } = useLanguage()
   return (
     <div
       style={{
@@ -199,9 +210,9 @@ function Head() {
       }}
     >
       <span className="tm-px" style={{ fontSize: 11 }}>
-        Signal matrix
+        {t('p14.matrix.title', language)}
       </span>
-      <span className="tm-sc">Signal matrix · vergex</span>
+      <span className="tm-sc">{t('p14.matrix.sub', language)}</span>
     </div>
   )
 }
