@@ -66,7 +66,7 @@ func cloneBaseClient(base mcp.AIClient) *mcp.Client {
 		// Fall back to a new default client
 		return mcp.NewClient().(*mcp.Client)
 	}
-	return &mcp.Client{
+	clone := &mcp.Client{
 		Provider:   inner.Provider,
 		APIKey:     inner.APIKey,
 		BaseURL:    inner.BaseURL,
@@ -78,4 +78,15 @@ func cloneBaseClient(base mcp.AIClient) *mcp.Client {
 		Cfg:        inner.Cfg,
 		Hooks:      inner.Hooks,
 	}
+	// CallWithMessages dispatches through Hooks, and the default client's
+	// Hooks point at itself (NewClient sets Hooks = client). A clone that
+	// keeps the original Hooks would dispatch every call through the
+	// ORIGINAL client's fields — silently ignoring the clone's provider,
+	// URL and key (caught in P21 E2E: custom-provider runs were sent to
+	// the default DeepSeek endpoint with an empty key). Rebind self-hooks
+	// to the clone; provider-embedded hooks keep their own dispatch.
+	if self, ok := inner.Hooks.(*mcp.Client); ok && self == inner {
+		clone.Hooks = clone
+	}
+	return clone
 }
