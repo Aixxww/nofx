@@ -140,6 +140,9 @@ export interface IndicatorConfig {
   enable_volume: boolean;
   enable_oi: boolean;
   enable_funding_rate: boolean;
+  /** P10: append the local model-estimated cost/liquidation structure
+   * digest to the decision prompt (default false). */
+  enable_cost_map?: boolean;
   ema_periods?: number[];
   rsi_periods?: number[];
   atr_periods?: number[];

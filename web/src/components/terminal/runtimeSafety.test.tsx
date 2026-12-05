@@ -2,12 +2,12 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SWRConfig } from 'swr'
 import { KlineChart } from './KlineChart'
-import { LiquidationMap } from './LiquidationMap'
+import { CostMapPanel } from './CostMapPanel'
 import { ExecutionLog } from './ExecutionLog'
 import type { DecisionRecord } from '../../types'
 
-const mocks = vi.hoisted(() => ({ klines: vi.fn(), heatmap: vi.fn() }))
-vi.mock('../../lib/api', () => ({ api: { getKlines: mocks.klines, getVergexCostLiquidationHeatmap: mocks.heatmap } }))
+const mocks = vi.hoisted(() => ({ klines: vi.fn(), costmap: vi.fn() }))
+vi.mock('../../lib/api', () => ({ api: { getKlines: mocks.klines, getCostMap: mocks.costmap } }))
 vi.mock('./Candles', () => ({ Candles: ({ data }: { data: {close:number}[] }) => <div data-testid="candles">{data.map((d) => d.close).join(',')}</div> }))
 class Socket {
   static all: Socket[] = []
@@ -39,20 +39,20 @@ it('keeps the HIP-3 namespace and never merges previous-market candles on failur
   expect(previousSocket.close).toHaveBeenCalled()
 })
 
-it('does not try a second paid market when a valid heatmap response is empty', async () => {
-  mocks.heatmap.mockResolvedValue({data:{bins:[]}})
-  render(<SWRConfig value={{provider: () => new Map()}}><LiquidationMap symbol="SOL" marketType="core_perp" /></SWRConfig>)
-  await screen.findByText('No heatmap data in the selected range.')
-  expect(mocks.heatmap).toHaveBeenCalledOnce()
-  expect(mocks.heatmap).toHaveBeenCalledWith({marketType:'core_perp',symbol:'SOL',chain:'mainnet',liqBand:'15'})
+it('renders an empty local cost map honestly and fetches exactly once', async () => {
+  mocks.costmap.mockResolvedValue({ symbol: 'SOLUSDT', markPrice: 0, estimate: true, meta: { model: 'vap-costmap', assumptionsVersion: 'levmix-v1', lookbackDays: 30, timeframe: '1h', binCount: 64, binStep: 0, rangePct: 40, oiCalibrated: false, cached: false, computedAt: '' }, bins: [], signals: {}, keyLevels: {} })
+  render(<SWRConfig value={{provider: () => new Map()}}><CostMapPanel symbol="SOL" /></SWRConfig>)
+  await screen.findByText('No cost map data in the selected range.')
+  expect(mocks.costmap).toHaveBeenCalledOnce()
+  expect(mocks.costmap).toHaveBeenCalledWith('SOL')
 })
 
-it('shows a real request failure without claiming all crypto heatmaps are unsupported', async () => {
-  mocks.heatmap.mockRejectedValue(new Error('Snapshot being generated (503)'))
-  render(<SWRConfig value={{provider: () => new Map()}}><LiquidationMap symbol="SOL" marketType="core_perp" /></SWRConfig>)
-  await screen.findByText(/No automatic paid retry/)
-  expect(screen.queryByText(/crypto.*have none/)).not.toBeInTheDocument()
+it('shows a real cost map failure without claiming live data', async () => {
+  mocks.costmap.mockRejectedValue(new Error('cost map service unavailable (503)'))
+  render(<SWRConfig value={{provider: () => new Map()}}><CostMapPanel symbol="SOL" /></SWRConfig>)
+  await screen.findByText(/No automatic retry/)
   expect(screen.queryByText('● live')).not.toBeInTheDocument()
+  expect(mocks.costmap).toHaveBeenCalledOnce()
 })
 
 it('marks legacy success=true cycles as faults when their orders failed and shows the date', () => {
@@ -64,13 +64,13 @@ it('marks legacy success=true cycles as faults when their orders failed and show
 
 const protocolError = 'paid request outcome unknown; refusing automatic replay: malformed HTTP response "\\x00\\x00\\x12\\x04"'
 
-it('shows a readable heatmap payment error without a binary dump or another charge', async () => {
-  mocks.heatmap.mockRejectedValue(new Error(protocolError))
-  render(<SWRConfig value={{provider: () => new Map()}}><LiquidationMap symbol="SOL" marketType="core_perp" /></SWRConfig>)
+it('shows a readable cost map protocol error without a binary dump or a retry', async () => {
+  mocks.costmap.mockRejectedValue(new Error(protocolError))
+  render(<SWRConfig value={{provider: () => new Map()}}><CostMapPanel symbol="SOL" /></SWRConfig>)
   const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Payment result is unconfirmed')
+  expect(alert).toHaveTextContent('network protocol error')
   expect(alert).not.toHaveTextContent('\\x00')
-  expect(mocks.heatmap).toHaveBeenCalledTimes(1)
+  expect(mocks.costmap).toHaveBeenCalledTimes(1)
   expect(screen.queryByText('● live')).not.toBeInTheDocument()
 })
 

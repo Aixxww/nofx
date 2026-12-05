@@ -208,6 +208,7 @@ function defaultIndicators(
     enable_volume: false,
     enable_oi: false,
     enable_funding_rate: false,
+    enable_cost_map: false,
     enable_quant_data: false,
     enable_quant_oi: false,
     enable_quant_netflow: false,
@@ -1180,6 +1181,37 @@ export function StrategyStudioPage() {
                         </div>
                       </div>
                     </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
+                    <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-nofx-text">
+                      <Sparkles className="h-4 w-4 text-nofx-gold" />
+                      {text(language, 'Decision context', 'Decision context')}
+                    </div>
+                    <label className="flex cursor-pointer items-start gap-2 text-sm text-nofx-text">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={!!indicators.enable_cost_map}
+                        onChange={(e) =>
+                          patchIndicators({ enable_cost_map: e.target.checked })
+                        }
+                      />
+                      <span>
+                        {text(
+                          language,
+                          'Cost/liquidation structure digest (model estimate)',
+                          'Cost/liquidation structure digest (model estimate)'
+                        )}
+                        <span className="mt-1 block text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            'Appends the local cost-map summary (densest cost, trapped pressure, liquidation fuel) to the AI decision prompt for each candidate and position coin. Estimates only — never gates execution. Default off.',
+                            'Appends the local cost-map summary (densest cost, trapped pressure, liquidation fuel) to the AI decision prompt for each candidate and position coin. Estimates only — never gates execution. Default off.'
+                          )}
+                        </span>
+                      </span>
+                    </label>
                   </div>
 
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">

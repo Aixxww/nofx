@@ -13,7 +13,7 @@ import type {
 } from '../../types'
 import { OrchestrationTopology } from './OrchestrationTopology'
 import { OrderBook } from './OrderBook'
-import { LiquidationMap } from './LiquidationMap'
+import { CostMapPanel } from './CostMapPanel'
 import { WinrateMatrix } from './WinrateMatrix'
 import { KlineChart } from './KlineChart'
 import { ExecutionLog } from './ExecutionLog'
@@ -521,17 +521,11 @@ export function TerminalDashboard({
         {/* ── row 1: cost/liq map · live L2 order book · signal matrix (instrument selector)
               all three columns are locked to one fixed height so the row is always
               balanced; the K-line flexes to fill any remaining space ── */}
-        <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.1fr) minmax(0,0.95fr) minmax(0,1.05fr)' }}>
+        <div className="tm-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.5fr) minmax(0,0.8fr) minmax(0,0.95fr)' }}>
           <div style={{ ...sc, borderRight: cellBorder, height: ROW1_H, overflow: 'hidden' }}>
-            {/* cost/liq heatmap works for both synthetic (hip3_perp) and crypto
-                (perp) markets — pass the likely marketType; the component falls
-                back to the other one if the guess is wrong */}
-            <LiquidationMap
-              symbol={activeSym}
-              demo={on}
-              marketType={activeMarketType}
-              height={ROW1_H - 130}
-            />
+            {/* cost/liq map: local model estimate (P10) for Binance perps;
+                non-Binance instruments honestly show unavailable */}
+            <CostMapPanel symbol={activeSym} demo={on} height={ROW1_H - 130} />
           </div>
           <div style={{ ...sc, borderRight: cellBorder, height: ROW1_H, overflow: 'hidden' }}>
             <OrderBook symbol={activeRequestSymbol} demo={on} markPrice={positions?.find((p) => baseLabel(p.symbol) === activeSym)?.entry_price} />

@@ -159,54 +159,88 @@ export interface VergexDirectionHistoryResponse {
   }
 }
 
-export interface VergexDetailRequest {
-  marketType: string
+// ── Local cost/liquidation map (GET /api/market/costmap, P10) ──────
+// Model-estimated structure computed in-process from Binance klines and
+// the local snapshot tables: per-bucket long/short cost basis and
+// liquidation fuel, five derived structure signals with leans, and key
+// levels. Every payload is an estimate (estimate=true) — there is no
+// measured-position feed behind it.
+export type CostMapLean = 'bullish' | 'bearish' | 'neutral'
+
+export interface CostMapBin {
+  px: number
+  bucketStartPrice: number
+  bucketEndPrice: number
+  longCost: number
+  shortCost: number
+  longLiq: number
+  shortLiq: number
+}
+
+export interface CostMapCluster {
+  price: number
+  distancePct: number
+  notional: number
+}
+
+export interface CostMapSignals {
+  trappedPressure: {
+    longPnl: number
+    shortPnl: number
+    netPnl: number
+    trappedLong: number
+    trappedShort: number
+    lean: CostMapLean
+  }
+  densestCost: {
+    price: number
+    distancePct: number
+    zoneLow: number
+    zoneHigh: number
+    lean: CostMapLean
+  }
+  nearestTrapped: {
+    above?: CostMapCluster | null
+    below?: CostMapCluster | null
+    lean: CostMapLean
+  }
+  liquidationFuel: {
+    fuelUp: number
+    fuelDown: number
+    ratio: number
+    lean: CostMapLean
+  }
+  supportResistance: {
+    support?: CostMapCluster | null
+    resistance?: CostMapCluster | null
+    lean: CostMapLean
+  }
+}
+
+export interface CostMapPayload {
   symbol: string
-  chain?: string
-  liqBand?: string
-}
-
-export interface VergexHeatmapBin {
-  px?: number
-  bucketStartPrice?: number
-  bucketEndPrice?: number
-  longCost?: number
-  shortCost?: number
-  longLiq?: number
-  shortLiq?: number
-}
-
-export interface VergexHeatmapData {
-  market?: {
-    chain?: string
-    marketType?: string
-    marketId?: string
-    symbol?: string
-    displayName?: string
-    isActive?: boolean
+  markPrice: number
+  estimate: true
+  meta: {
+    model: string
+    assumptionsVersion: string
+    lookbackDays: number
+    timeframe: string
+    binCount: number
+    binStep: number
+    rangePct: number
+    oiCalibrated: boolean
+    oiUsed?: number
+    cached: boolean
+    computedAt: string
   }
-  markPrice?: number
-  binStep?: number
-  costAddrs?: number
-  liqAddrs?: number
-  bins?: VergexHeatmapBin[]
-  cost?: {
-    state?: string
-    reason?: string
-    totalPositions?: number
-    includedPositions?: number
-    excludedPositions?: number
-    weightSource?: string
+  bins: CostMapBin[]
+  signals: CostMapSignals
+  keyLevels: {
+    densestCostPrice: number
+    maxLiquidationPrice: number
+    maxLiquidationDistancePct: number
   }
-  liquidation?: {
-    state?: string
-    reason?: string
-  }
-}
-
-export interface VergexHeatmapResponse {
-  data?: VergexHeatmapData
-  meta?: unknown
 }
 
 // ── Vergex holder win-rate matrix (GET /api/vergex/holder-winrate-map) ──
@@ -325,15 +359,6 @@ function vergexWinrateQuery(params: VergexWinrateRequest) {
   return query
 }
 
-function vergexDetailQuery(params: VergexDetailRequest) {
-  const query = new URLSearchParams()
-  query.set('marketType', params.marketType)
-  query.set('symbol', params.symbol)
-  query.set('chain', params.chain || 'mainnet')
-  query.set('liqBand', params.liqBand || '15')
-  return query.toString()
-}
-
 export const dataApi = {
   async getSymbols(exchange = 'hyperliquid-xyz'): Promise<SymbolListResponse> {
     const result = await httpClient.get<SymbolListResponse>(
@@ -396,18 +421,15 @@ export const dataApi = {
     return result.data || { items: [] }
   },
 
-  async getVergexCostLiquidationHeatmap(
-    params: VergexDetailRequest
-  ): Promise<VergexHeatmapResponse> {
-    const result = await httpClient.request<VergexHeatmapResponse>(
-      `${API_BASE}/vergex/cost-liquidation-heatmap?${vergexDetailQuery(params)}`,
-      { timeout: 90000 }
+  // Local model-estimated cost/liquidation map (P10). Computed
+  // server-side from klines + snapshot OI; see CostMapPayload.
+  async getCostMap(symbol: string): Promise<CostMapPayload> {
+    const result = await httpClient.get<CostMapPayload>(
+      `${API_BASE}/market/costmap?symbol=${encodeURIComponent(symbol)}`
     )
     if (!result.success)
-      throw new Error(
-        result.message || 'Failed to fetch cost/liquidation heatmap'
-      )
-    return result.data || {}
+      throw new Error(result.message || 'Failed to fetch cost map')
+    return result.data!
   },
 
   async getVergexHolderWinrateMap(
