@@ -115,10 +115,14 @@ html {
   color: #202631;
   line-height: 1;
 }
-.nofx-brand img {
+.nofx-brand svg {
   width: 38px;
   height: 33px;
   display: block;
+}
+.nofx-brand-mark {
+  color: var(--brand);
+  flex-shrink: 0;
 }
 .nofx-wordmark {
   font-family: var(--font-sans);

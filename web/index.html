@@ -2,7 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/icons/nofx-flow.svg" />
+    <!-- Inline data-URI favicon (same geometric N mark as BrandLogo): immune
+         to static-asset serving failures; the file copy below is the fallback
+         for clients that do not accept data URIs. -->
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 36'%3E%3Cpath d='M8 29V7L32 29V7' fill='none' stroke='%23295BE8' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <link rel="alternate icon" type="image/svg+xml" href="/icons/nofx-flow.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>nofx — Intelligence that trades.</title>
     <script>
