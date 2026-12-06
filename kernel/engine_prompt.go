@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"fmt"
+	"nofx/logger"
 	"nofx/market"
 	"nofx/provider/costmap"
 	"nofx/provider/localdata"
@@ -21,8 +22,17 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	// semantics the original custom-prompt flow shipped with; it is an
 	// explicit opt-in on the trader record and never set on engines built
 	// for the strategy preview / test-run tools.
+	//
+	// P32/#56: the override goes through the SAME English-only shaping
+	// as every other user text (previously it bypassed the filter
+	// entirely, so the two prompt paths applied different contracts).
+	// A non-English override is dropped — loudly, via the helper's log —
+	// and the standard build below runs instead of an empty prompt.
 	if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
-		return e.traderPrompt
+		if filtered := englishOnlyPromptSection(e.traderPrompt, "trader_prompt_override"); filtered != "" {
+			return filtered
+		}
+		logger.Warnf("Trader prompt override was dropped by the English-only filter; falling back to the generated system prompt")
 	}
 
 	var sb strings.Builder
@@ -50,7 +60,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 
 	// 1. Role definition (editable; falls back to a generic intro in the
 	//    correct language so we don't mix EN headings with ZH custom text).
-	roleDefinition := englishOnlyPromptSection(promptSections.RoleDefinition)
+	roleDefinition := englishOnlyPromptSection(promptSections.RoleDefinition, "role_definition")
 	if roleDefinition != "" {
 		sb.WriteString(roleDefinition)
 		sb.WriteString("\n\n")
@@ -83,7 +93,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	writeHardConstraints(&sb, accountEquity, riskControl, btcEthPosValueRatio, altcoinPosValueRatio, singleSymbol, primarySymbol, zh)
 
 	// 4. Trading frequency (editable)
-	tradingFrequency := englishOnlyPromptSection(promptSections.TradingFrequency)
+	tradingFrequency := englishOnlyPromptSection(promptSections.TradingFrequency, "trading_frequency")
 	if tradingFrequency != "" {
 		sb.WriteString(tradingFrequency)
 		sb.WriteString("\n\n")
@@ -102,7 +112,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	}
 
 	// 5. Entry standards (editable)
-	entryStandards := englishOnlyPromptSection(promptSections.EntryStandards)
+	entryStandards := englishOnlyPromptSection(promptSections.EntryStandards, "entry_standards")
 	if entryStandards != "" {
 		sb.WriteString(entryStandards)
 		if zh {
@@ -129,7 +139,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	}
 
 	// 6. Decision process (editable)
-	decisionProcess := englishOnlyPromptSection(promptSections.DecisionProcess)
+	decisionProcess := englishOnlyPromptSection(promptSections.DecisionProcess, "decision_process")
 	if decisionProcess != "" {
 		sb.WriteString(decisionProcess)
 		sb.WriteString("\n\n")
@@ -159,7 +169,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	//      incoherent mixed-language final prompt that confused the LLM.
 	//   2. It guarantees a stock-specific, US-equity-tuned briefing
 	//      regardless of when the strategy was first created.
-	customPrompt := englishOnlyPromptSection(e.config.CustomPrompt)
+	customPrompt := englishOnlyPromptSection(e.config.CustomPrompt, "custom_prompt")
 	if legacyZhConfig {
 		customPrompt = ""
 	}
@@ -189,7 +199,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	// English-only filter as the other editable sections: the model
 	// contract stays language-stable. (The override-base case returned
 	// earlier and never reaches this point.)
-	if traderDirective := englishOnlyPromptSection(e.traderPrompt); traderDirective != "" {
+	if traderDirective := englishOnlyPromptSection(e.traderPrompt, "trader_directive"); traderDirective != "" {
 		sb.WriteString("\n# 📌 Trader Directive\n\n")
 		sb.WriteString(traderDirective)
 		sb.WriteString("\n\n")
@@ -199,12 +209,20 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	return sb.String()
 }
 
-func englishOnlyPromptSection(section string) string {
+// englishOnlyPromptSection applies the English-only shaping to one
+// user-authored prompt section. A section containing CJK characters is
+// dropped — but NEVER silently (P32/#56): the drop is logged with the
+// section's name so a user whose hand-written risk rules ("never
+// short", "max 2x") were written with any Chinese can discover why
+// they vanished from the system prompt. Callers pass a stable section
+// name for that log line.
+func englishOnlyPromptSection(section string, name string) string {
 	trimmed := strings.TrimSpace(section)
 	if trimmed == "" {
 		return ""
 	}
 	if detectLanguage(trimmed) == LangChinese {
+		logger.Warnf("Prompt section %q dropped by the English-only filter (contains CJK characters); rewrite it in English for it to reach the model", name)
 		return ""
 	}
 	return trimmed
@@ -257,14 +275,22 @@ func buildXYZStockCustomPrompt(symbol string) string {
 	return sb.String()
 }
 
-// singleSymbolInfo returns (true, "ARM-USDC") for static-coin strategies that
-// trade exactly one instrument. Multi-symbol strategies return (false, "").
-// The flag is used to drop crypto-specific "BTC/ETH vs Altcoin" labeling and
-// to put the actual trading symbol into the JSON example.
+// singleSymbolInfo returns (true, <normalized symbol>) for static-coin
+// strategies that trade exactly one instrument. Multi-symbol strategies
+// return (false, ""). The flag is used to drop crypto-specific
+// "BTC/ETH vs Altcoin" labeling and to put the actual trading symbol
+// into the JSON example.
+//
+// P32/#8: the symbol is returned in the SAME normalized form the
+// candidate list, market data and validators use (market.Normalize:
+// "BTC" → "BTCUSDT", "ARM-USDC" → "xyz:ARM"). The raw stored spelling
+// used to be mandated verbatim in the output-format section ("match
+// exactly, no suffix variants") while everything downstream was
+// normalized — a systematic symbol mismatch in single-symbol mode.
 func (e *StrategyEngine) singleSymbolInfo() (bool, string) {
 	coinSource := e.config.CoinSource
 	if coinSource.SourceType == "static" && len(coinSource.StaticCoins) == 1 {
-		return true, strings.ToUpper(strings.TrimSpace(coinSource.StaticCoins[0]))
+		return true, market.Normalize(strings.TrimSpace(coinSource.StaticCoins[0]))
 	}
 	return false, ""
 }
@@ -376,17 +402,17 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	if zh {
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("Calculate `position_size_usd` from your confidence and the Position Value Limits above:\n")
-		sb.WriteString("- High confidence (≥85): use 80-100%% of the position value limit\n")
-		sb.WriteString("- Medium confidence (70-84): use 50-80%% of the position value limit\n")
-		sb.WriteString("- Low confidence (60-69): use 30-50%% of the position value limit\n")
+		sb.WriteString("- High confidence (≥85): use 80-100% of the position value limit\n")
+		sb.WriteString("- Medium confidence (70-84): use 50-80% of the position value limit\n")
+		sb.WriteString("- Low confidence (60-69): use 30-50% of the position value limit\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd. Use the Position Value Limit!\n\n")
 	} else {
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("Calculate `position_size_usd` from your confidence and the Position Value Limits above:\n")
-		sb.WriteString("- High confidence (≥85): use 80-100%% of the position value limit\n")
-		sb.WriteString("- Medium confidence (70-84): use 50-80%% of the position value limit\n")
-		sb.WriteString("- Low confidence (60-69): use 30-50%% of the position value limit\n")
+		sb.WriteString("- High confidence (≥85): use 80-100% of the position value limit\n")
+		sb.WriteString("- Medium confidence (70-84): use 50-80% of the position value limit\n")
+		sb.WriteString("- Low confidence (60-69): use 30-50% of the position value limit\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd. Use the Position Value Limit!\n\n")
 	}
@@ -426,7 +452,17 @@ func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio f
 		}
 		ratio := btcEthPosValueRatio // already chosen as the larger above when single-symbol
 		size := accountEquity * ratio
-		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"open_long\", \"leverage\": %d, \"position_size_usd\": %.0f, \"stop_loss\": 0, \"take_profit\": 0, \"confidence\": 85, \"risk_usd\": 0},\n", primarySymbol, lev, size))
+		// P32/#9: the example must carry plausible NON-ZERO SL/TP/risk —
+		// the validator rejects any open with stop_loss/take_profit ≤ 0,
+		// so the old 0/0/0 example taught the model a shape whose whole
+		// batch gets rejected. Prices are illustrative (no live price is
+		// in scope here): a 100-unit reference with a −5% stop, +15%
+		// target and ~2% of the position size at risk.
+		exampleRisk := size * 0.02
+		if exampleRisk < 1 {
+			exampleRisk = 1
+		}
+		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"open_long\", \"leverage\": %d, \"position_size_usd\": %.0f, \"stop_loss\": 95, \"take_profit\": 115, \"confidence\": 85, \"risk_usd\": %.0f},\n", primarySymbol, lev, size, exampleRisk))
 		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"wait\"}\n", primarySymbol))
 	} else {
 		examplePositionSize := accountEquity * btcEthPosValueRatio
@@ -557,11 +593,16 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 			btcData.CurrentMACD, btcData.CurrentRSI7))
 	}
 
-	// Account information
+	// Account information. The balance share is guarded (P32/#100):
+	// at zero equity the raw division produced NaN/+Inf in the prompt.
+	balanceSharePct := 0.0
+	if ctx.Account.TotalEquity > 0 {
+		balanceSharePct = (ctx.Account.AvailableBalance / ctx.Account.TotalEquity) * 100
+	}
 	sb.WriteString(fmt.Sprintf("Account: Equity %.2f | Balance %.2f (%.1f%%) | PnL %+.2f%% | Margin %.1f%% | Positions %d\n\n",
 		ctx.Account.TotalEquity,
 		ctx.Account.AvailableBalance,
-		(ctx.Account.AvailableBalance/ctx.Account.TotalEquity)*100,
+		balanceSharePct,
 		ctx.Account.TotalPnLPct,
 		ctx.Account.MarginUsedPct,
 		ctx.Account.PositionCount))

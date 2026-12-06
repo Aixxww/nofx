@@ -774,13 +774,17 @@ func (e *StrategyEngine) fetchSingleExternalSource(source store.ExternalDataSour
 		return nil, fmt.Errorf("external source URL validation failed: %w", err)
 	}
 
-	timeout := time.Duration(source.RefreshSecs) * time.Second
-	if timeout == 0 {
-		timeout = 30 * time.Second
-	}
+	// P32/#106: RefreshSecs is a cache-refresh interval, not a sane
+	// request timeout (3600 used to allow a one-hour hang). The fetch
+	// timeout is fixed; RefreshSecs no longer influences it.
+	const externalFetchTimeout = 15 * time.Second
+	// Response bodies are capped: these feeds are small JSON payloads,
+	// and an unbounded read lets a hostile/broken endpoint exhaust
+	// memory.
+	const externalFetchMaxBody = 1 << 20 // 1 MiB
 
 	// Use SSRF-safe HTTP client
-	client := security.SafeHTTPClient(timeout)
+	client := security.SafeHTTPClient(externalFetchTimeout)
 
 	req, err := http.NewRequest(source.Method, source.URL, nil)
 	if err != nil {
@@ -797,7 +801,11 @@ func (e *StrategyEngine) fetchSingleExternalSource(source store.ExternalDataSour
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("external source %s returned HTTP %d", source.Name, resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, externalFetchMaxBody))
 	if err != nil {
 		return nil, err
 	}
