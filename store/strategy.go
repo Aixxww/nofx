@@ -856,11 +856,15 @@ type CoinSourceConfig struct {
 	// Direction mode: "" | "both" | "long_only" | "long_short_split"
 	AI500Direction string `json:"ai500_direction,omitempty"`
 	// Include-pattern screens: a candidate must match at least one.
-	// Only the four include tags are valid here (overheated is an
-	// exclusion, below); unknown tags are dropped at normalization.
+	// Only the include tags are valid here (overheated is an exclusion,
+	// below); unknown tags are dropped at normalization.
 	AI500Patterns []string `json:"ai500_patterns,omitempty"`
 	// Exclude candidates matching the overheated pattern.
 	AI500ExcludeOverheated bool `json:"ai500_exclude_overheated,omitempty"`
+	// Exclude candidates carrying the top_gainer tag (P31: the round's
+	// top-3 by raw 24h gain). top_gainer is also a valid include screen
+	// (AI500Patterns); when both are set the exclusion wins.
+	AI500ExcludeTopGainer bool `json:"ai500_exclude_top_gainer,omitempty"`
 	// Tiered percentiles (majors = top 30 by liquidity) for scoring and
 	// pattern checks. Default false = pooled percentiles.
 	AI500Tiered bool `json:"ai500_tiered,omitempty"`
@@ -913,6 +917,7 @@ var ai500IncludePatterns = map[string]bool{
 	"trend_continuation": true,
 	"oversold_bounce":    true,
 	"squeeze_setup":      true,
+	"top_gainer":         true,
 }
 
 // normalizeAI500Advanced validates the P30 ai500 advanced fields in

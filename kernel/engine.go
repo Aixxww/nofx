@@ -511,6 +511,7 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 		Direction:         cs.AI500Direction,
 		IncludePatterns:   cs.AI500Patterns,
 		ExcludeOverheated: cs.AI500ExcludeOverheated,
+		ExcludeTopGainer:  cs.AI500ExcludeTopGainer,
 		Tiered:            cs.AI500Tiered,
 	}
 	if w := cs.AI500Weights; w != nil {

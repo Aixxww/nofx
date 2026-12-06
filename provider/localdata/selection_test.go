@@ -142,8 +142,8 @@ func TestSelectPatternScreensNarrowWithoutRelaxing(t *testing.T) {
 	if !eqStrings(symbolsOf(got), []string{"AAAUSDT"}) {
 		t.Fatalf("breakout screen = %v, want [AAA]", symbolsOf(got))
 	}
-	if !eqStrings(got[0].Tags, []string{PatternStrongBreakout, PatternTrendContinuation}) {
-		t.Fatalf("AAA tags = %v, want [strong_breakout trend_continuation]", got[0].Tags)
+	if !eqStrings(got[0].Tags, []string{PatternStrongBreakout, PatternTrendContinuation, PatternTopGainer}) {
+		t.Fatalf("AAA tags = %v, want [strong_breakout trend_continuation top_gainer]", got[0].Tags)
 	}
 
 	got = SelectFromSnapshots(universe, pd, oi, SelectionParams{IncludePatterns: []string{PatternTrendContinuation}}, 5)
@@ -202,6 +202,68 @@ func TestSelectOverheatedTagAndExclusion(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Fatalf("exclusion left %d coins, want 4", len(got))
+	}
+}
+
+// Top gainer (P31): in fixture A the raw 24h gains rank AAA +20, DDD
+// +12, BBB +5, CCC −8, EEE −20 — exactly AAA/DDD/BBB are tagged. The
+// tag works as an include screen and as an exclusion; with both set
+// the exclusion wins (exclusions run first).
+func TestSelectTopGainerTagIncludeExclude(t *testing.T) {
+	universe, pd, oi := fixtureA()
+
+	got := SelectFromSnapshots(universe, pd, oi, SelectionParams{}, 5)
+	tagged := map[string]bool{}
+	for _, c := range got {
+		for _, tag := range c.Tags {
+			if tag == PatternTopGainer {
+				tagged[c.Symbol] = true
+			}
+		}
+	}
+	for _, sym := range []string{"AAAUSDT", "DDDUSDT", "BBBUSDT"} {
+		if !tagged[sym] {
+			t.Fatalf("%s missing top_gainer tag in %v", sym, got)
+		}
+	}
+	for _, sym := range []string{"CCCUSDT", "EEEUSDT"} {
+		if tagged[sym] {
+			t.Fatalf("%s unexpectedly carries top_gainer in %v", sym, got)
+		}
+	}
+
+	// Include screen: only the tagged coins, in score order.
+	got = SelectFromSnapshots(universe, pd, oi, SelectionParams{IncludePatterns: []string{PatternTopGainer}}, 5)
+	if !eqStrings(symbolsOf(got), []string{"AAAUSDT", "DDDUSDT", "BBBUSDT"}) {
+		t.Fatalf("top_gainer include = %v, want [AAA DDD BBB]", symbolsOf(got))
+	}
+
+	// Exclusion: the three gainers are gone, the rest stays in order.
+	got = SelectFromSnapshots(universe, pd, oi, SelectionParams{ExcludeTopGainer: true}, 5)
+	if !eqStrings(symbolsOf(got), []string{"EEEUSDT", "CCCUSDT"}) {
+		t.Fatalf("top_gainer exclude = %v, want [EEE CCC]", symbolsOf(got))
+	}
+
+	// Both set: exclusion wins — nothing can be selected via the tag.
+	got = SelectFromSnapshots(universe, pd, oi, SelectionParams{
+		IncludePatterns:  []string{PatternTopGainer},
+		ExcludeTopGainer: true,
+	}, 5)
+	if len(got) != 0 {
+		t.Fatalf("top_gainer include+exclude = %v, want empty (exclude wins)", symbolsOf(got))
+	}
+
+	// The gain must be strictly positive: with only two gainers in the
+	// round, the third-ranked coin (a loser) is NOT tagged.
+	down := []SymbolSnapshot{
+		snap("UP1USDT", 100, 30, 100_000_000, 102, 98),
+		snap("UP2USDT", 100, 2, 100_000_000, 102, 98),
+		snap("DN1USDT", 100, -1, 100_000_000, 102, 98),
+		snap("DN2USDT", 100, -5, 100_000_000, 102, 98),
+	}
+	got = SelectFromSnapshots(down, nil, nil, SelectionParams{IncludePatterns: []string{PatternTopGainer}}, 4)
+	if !eqStrings(symbolsOf(got), []string{"UP1USDT", "UP2USDT"}) {
+		t.Fatalf("top_gainer with 2 gainers = %v, want [UP1 UP2]", symbolsOf(got))
 	}
 }
 

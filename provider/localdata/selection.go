@@ -40,7 +40,15 @@ const (
 	PatternOversoldBounce    = "oversold_bounce"
 	PatternSqueezeSetup      = "squeeze_setup"
 	PatternOverheated        = "overheated"
+	// PatternTopGainer (P31): the round's top-3 coins by raw 24h price
+	// change, gain strictly positive. Unlike the percentile patterns it
+	// is a pool-wide rank, unaffected by the tiered-percentile toggle.
+	PatternTopGainer = "top_gainer"
 )
+
+// topGainerCount is how many of the round's biggest 24h gainers carry
+// the top_gainer tag (P31).
+const topGainerCount = 3
 
 // Pattern thresholds (percentile space, 0-1). strong_breakout requires
 // the OI percentile as a resonance check on purpose: alt 24h momentum is
@@ -60,19 +68,22 @@ const (
 // IncludePatterns lists the tags acting as include screens (a candidate
 // must match at least one checked). Overheated is NOT an include screen:
 // it is an exclusion, controlled by SelectionParams.ExcludeOverheated,
-// and is only ever recorded as a data tag.
+// and is only ever recorded as a data tag. TopGainer is both: it can be
+// an include screen AND an exclusion (SelectionParams.ExcludeTopGainer);
+// when both are set the exclusion wins, because exclusions run first.
 var IncludePatterns = []string{
 	PatternStrongBreakout,
 	PatternTrendContinuation,
 	PatternOversoldBounce,
 	PatternSqueezeSetup,
+	PatternTopGainer,
 }
 
-// IsKnownPattern reports whether tag is one of the five preset patterns.
+// IsKnownPattern reports whether tag is one of the preset patterns.
 func IsKnownPattern(tag string) bool {
 	switch tag {
 	case PatternStrongBreakout, PatternTrendContinuation, PatternOversoldBounce,
-		PatternSqueezeSetup, PatternOverheated:
+		PatternSqueezeSetup, PatternOverheated, PatternTopGainer:
 		return true
 	}
 	return false
@@ -93,6 +104,11 @@ type SelectionParams struct {
 	IncludePatterns []string
 	// ExcludeOverheated drops candidates matching the overheated tag.
 	ExcludeOverheated bool
+	// ExcludeTopGainer drops candidates carrying the top_gainer tag
+	// (P31). Exclusions run before the include screen, so when
+	// top_gainer is ALSO checked as an include pattern the exclusion
+	// wins and no top-gainer can be selected.
+	ExcludeTopGainer bool
 	// Tiered computes percentiles within liquidity tiers (majors = top
 	// MajorsTierSize by liquidity, alts = the rest) for BOTH scoring
 	// and pattern checks. Default false = pooled percentiles.
@@ -105,7 +121,7 @@ type SelectionParams struct {
 func (p SelectionParams) IsDefault() bool {
 	return p.Weights == nil &&
 		(p.Direction == "" || p.Direction == DirectionBoth) &&
-		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.Tiered
+		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.ExcludeTopGainer && !p.Tiered
 }
 
 func (p SelectionParams) weights() ScoreWeights {
@@ -129,9 +145,40 @@ type SelectedCoin struct {
 type rankedCoin struct {
 	symbol     string
 	score      float64
-	tags       []string // all matched tags (include patterns + overheated)
+	tags       []string // all matched tags (include patterns + top_gainer + overheated)
 	overheated bool
+	topGainer  bool
 	mom24Raw   float64
+}
+
+// topGainerSymbols returns the symbols carrying the top_gainer tag for
+// one round: the top topGainerCount coins by raw 24h price change
+// (descending, symbol order breaks ties), restricted to strictly
+// positive gains — in a round where everything fell there are no top
+// gainers. The rank is pool-wide; the tiered toggle does not affect it.
+func topGainerSymbols(features []symbolFeatures) map[string]bool {
+	idx := make([]int, len(features))
+	for i := range features {
+		idx[i] = i
+	}
+	sort.Slice(idx, func(a, b int) bool {
+		fa, fb := features[idx[a]], features[idx[b]]
+		if fa.momentum24h != fb.momentum24h {
+			return fa.momentum24h > fb.momentum24h
+		}
+		return fa.symbol < fb.symbol
+	})
+	out := make(map[string]bool, topGainerCount)
+	for _, i := range idx {
+		if len(out) >= topGainerCount {
+			break
+		}
+		if features[i].momentum24h <= 0 {
+			break
+		}
+		out[features[i].symbol] = true
+	}
+	return out
 }
 
 // matchPatterns evaluates the five preset patterns for one feature
@@ -171,6 +218,7 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 	}
 	pcts := computeFactorPcts(features, params.Tiered)
 	w := params.weights()
+	gainers := topGainerSymbols(features)
 
 	ranked := make([]rankedCoin, 0, len(features))
 	for i, f := range features {
@@ -179,9 +227,19 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 			continue
 		}
 		tags, overheated := matchPatterns(f, pcts, i)
+		topGainer := gainers[f.symbol]
+		if topGainer {
+			// Tag order: include patterns first, top_gainer next,
+			// overheated stays last.
+			if overheated {
+				tags = append(tags[:len(tags)-1], PatternTopGainer, PatternOverheated)
+			} else {
+				tags = append(tags, PatternTopGainer)
+			}
+		}
 		ranked = append(ranked, rankedCoin{
 			symbol: f.symbol, score: score, tags: tags,
-			overheated: overheated, mom24Raw: f.momentum24h,
+			overheated: overheated, topGainer: topGainer, mom24Raw: f.momentum24h,
 		})
 	}
 	sort.Slice(ranked, func(a, b int) bool {
@@ -191,14 +249,21 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 		return ranked[a].symbol < ranked[b].symbol
 	})
 
-	// Screens: overheated exclusion, then the include-pattern screen.
-	// Both only remove candidates; a shortfall is returned as-is.
-	if params.ExcludeOverheated {
+	// Screens: exclusions (overheated, top_gainer), then the
+	// include-pattern screen. Exclusions run first, so a tag checked as
+	// both include and exclude (only possible for top_gainer) is won by
+	// the exclusion. Both only remove candidates; a shortfall is
+	// returned as-is.
+	if params.ExcludeOverheated || params.ExcludeTopGainer {
 		kept := ranked[:0]
 		for _, c := range ranked {
-			if !c.overheated {
-				kept = append(kept, c)
+			if params.ExcludeOverheated && c.overheated {
+				continue
 			}
+			if params.ExcludeTopGainer && c.topGainer {
+				continue
+			}
+			kept = append(kept, c)
 		}
 		ranked = kept
 	}
@@ -345,7 +410,7 @@ func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]Select
 	if selected == nil {
 		selected = []SelectedCoin{}
 	}
-	if (len(params.IncludePatterns) > 0 || params.ExcludeOverheated) && len(selected) < limit {
+	if (len(params.IncludePatterns) > 0 || params.ExcludeOverheated || params.ExcludeTopGainer) && len(selected) < limit {
 		log.Printf("ai500 selection: pattern screens left %d of %d requested candidates (no auto-relax)", len(selected), limit)
 	}
 	return selected, nil
