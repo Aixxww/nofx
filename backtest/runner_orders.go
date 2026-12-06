@@ -45,6 +45,11 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 		if err != nil {
 			return actionRecord, nil, "", err
 		}
+		// Register the decision's SL/TP as resting orders on the position
+		// (P27). Also covers adds: a later open carrying fresh prices
+		// replaces the resting orders, exactly like the live path
+		// re-issues SetStopLoss / SetTakeProfit on every open.
+		r.account.SetProtection(symbol, "long", dec.StopLoss, dec.TakeProfit)
 		actionRecord.Quantity = qty
 		actionRecord.Price = execPrice
 		actionRecord.Leverage = pos.Leverage
@@ -74,6 +79,8 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 		if err != nil {
 			return actionRecord, nil, "", err
 		}
+		// See open_long: register/update resting SL/TP orders (P27).
+		r.account.SetProtection(symbol, "short", dec.StopLoss, dec.TakeProfit)
 		actionRecord.Quantity = qty
 		actionRecord.Price = execPrice
 		actionRecord.Leverage = pos.Leverage
@@ -121,6 +128,7 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 			Leverage:      posLev,
 			Cycle:         cycle,
 			PositionAfter: r.remainingPosition(symbol, "long"),
+			CloseReason:   CloseReasonDecision,
 		}
 		return actionRecord, []TradeEvent{trade}, "", nil
 
@@ -151,6 +159,7 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 			Leverage:      posLev,
 			Cycle:         cycle,
 			PositionAfter: r.remainingPosition(symbol, "short"),
+			CloseReason:   CloseReasonDecision,
 		}
 		return actionRecord, []TradeEvent{trade}, "", nil
 
@@ -384,6 +393,7 @@ func (r *Runner) checkLiquidation(ts int64, priceMap map[string]float64, cycle i
 			Cycle:           cycle,
 			PositionAfter:   0,
 			LiquidationFlag: true,
+			CloseReason:     CloseReasonLiquidation,
 			Note:            fmt.Sprintf("forced liquidation at %.4f", finalPrice),
 		}
 		events = append(events, evt)

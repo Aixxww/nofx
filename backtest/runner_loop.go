@@ -79,6 +79,23 @@ func (r *Runner) stepOnce() error {
 
 	decisionAttempted := shouldDecide
 
+	// Resting SL/TP orders (P27): evaluate against the bar that closes at
+	// ts BEFORE building the decision context, so the LLM sees the
+	// post-trigger account state (a position stopped out intrabar is
+	// already gone at bar close, as in live trading).
+	triggerCycle := state.DecisionCycle
+	if shouldDecide {
+		triggerCycle = callCount
+	}
+	protectionEvents, protectionLogs, err := r.checkProtectionTriggers(ts, triggerCycle)
+	if err != nil {
+		return err
+	}
+	if len(protectionEvents) > 0 {
+		tradeEvents = append(tradeEvents, protectionEvents...)
+		execLog = append(execLog, protectionLogs...)
+	}
+
 	if shouldDecide {
 		ctx, rec, err := r.buildDecisionContext(ts, marketData, multiTF, priceMap, callCount)
 		if err != nil {
@@ -443,6 +460,8 @@ func (r *Runner) updateState(ts int64, equity, unrealized, marginUsed float64, p
 			MarginUsed:       pos.Margin,
 			OpenTime:         pos.OpenTime,
 			AccumulatedFee:   pos.AccumulatedFee,
+			StopLoss:         pos.StopLoss,
+			TakeProfit:       pos.TakeProfit,
 		}
 	}
 

@@ -19,6 +19,13 @@ type position struct {
 	LiquidationPrice float64
 	OpenTime         int64
 	AccumulatedFee   float64 // Total fees paid (opening + any additions)
+
+	// Resting protection orders (P27): stop-loss / take-profit prices
+	// registered by the open decision that (last) sized this position.
+	// Zero means "no resting order on that side". Evaluated bar-by-bar
+	// in runner_protection.go; they live and die with the position.
+	StopLoss   float64
+	TakeProfit float64
 }
 
 type BacktestAccount struct {
@@ -223,6 +230,38 @@ func (acc *BacktestAccount) Positions() []*position {
 	return list
 }
 
+// SetProtection registers or updates the resting stop-loss / take-profit
+// orders on an existing position. Only positive values overwrite: a later
+// open decision that carries a fresh stop_loss / take_profit replaces the
+// resting order on that side, while a zero value leaves it untouched.
+// This mirrors the live path, where every open (initial or adding) calls
+// SetStopLoss / SetTakeProfit with the decision's prices. It is the only
+// update channel the live decision schema has — there are no dedicated
+// update_stop_loss / partial_close actions in kernel.Decision.
+func (acc *BacktestAccount) SetProtection(symbol, side string, stopLoss, takeProfit float64) {
+	key := positionKey(symbol, side)
+	pos, ok := acc.positions[key]
+	if !ok || pos.Quantity <= epsilon {
+		return
+	}
+	if stopLoss > 0 {
+		pos.StopLoss = stopLoss
+	}
+	if takeProfit > 0 {
+		pos.TakeProfit = takeProfit
+	}
+}
+
+// Protection returns the resting stop-loss / take-profit prices for a
+// position (0 when unset or no such position).
+func (acc *BacktestAccount) Protection(symbol, side string) (float64, float64) {
+	key := positionKey(symbol, side)
+	if pos, ok := acc.positions[key]; ok {
+		return pos.StopLoss, pos.TakeProfit
+	}
+	return 0, 0
+}
+
 func (acc *BacktestAccount) positionLeverage(symbol, side string) int {
 	key := positionKey(symbol, side)
 	if pos, ok := acc.positions[key]; ok && pos.Quantity > epsilon {
@@ -260,6 +299,8 @@ func (acc *BacktestAccount) RestoreFromSnapshots(cash float64, realized float64,
 			LiquidationPrice: snap.LiquidationPrice,
 			OpenTime:         snap.OpenTime,
 			AccumulatedFee:   snap.AccumulatedFee,
+			StopLoss:         snap.StopLoss,
+			TakeProfit:       snap.TakeProfit,
 		}
 		key := positionKey(pos.Symbol, pos.Side)
 		acc.positions[key] = pos

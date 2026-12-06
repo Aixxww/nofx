@@ -26,6 +26,10 @@ type PositionSnapshot struct {
 	MarginUsed       float64 `json:"margin_used"`
 	OpenTime         int64   `json:"open_time"`
 	AccumulatedFee   float64 `json:"accumulated_fee,omitempty"` // Opening fees accumulated
+	// Resting protection orders (P27), carried through checkpoints so a
+	// paused/resumed run keeps its stop-loss / take-profit simulation.
+	StopLoss   float64 `json:"stop_loss,omitempty"`
+	TakeProfit float64 `json:"take_profit,omitempty"`
 }
 
 // BacktestState represents the real-time state during execution (in-memory state).
@@ -74,7 +78,13 @@ type TradeEvent struct {
 	Cycle           int     `json:"cycle"`
 	PositionAfter   float64 `json:"position_after"`
 	LiquidationFlag bool    `json:"liquidation"`
-	Note            string  `json:"note,omitempty"`
+	// CloseReason records WHY a position-closing event happened (P27):
+	// "decision_close" (explicit close_* decision), "stop_loss" /
+	// "take_profit" (resting protection order triggered), "liquidation",
+	// or the grid reasons "grid_level_fill" / "grid_stop_loss" /
+	// "grid_emergency_exit". Empty for non-closing events.
+	CloseReason string `json:"close_reason,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 // Metrics summarizes backtest performance metrics.

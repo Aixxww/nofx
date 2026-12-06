@@ -86,6 +86,7 @@ type TradeEvent struct {
 	Cycle           int     `json:"cycle"`
 	PositionAfter   float64 `json:"position_after"`
 	LiquidationFlag bool    `json:"liquidation_flag"`
+	CloseReason     string  `json:"close_reason"`
 	Note            string  `json:"note"`
 }
 
@@ -178,6 +179,7 @@ type BacktestTrade struct {
 	Cycle         int     `gorm:"column:cycle;default:0"`
 	PositionAfter float64 `gorm:"column:position_after;default:0"`
 	Liquidation   bool    `gorm:"column:liquidation;default:false"`
+	CloseReason   string  `gorm:"column:close_reason;default:''"`
 	Note          string  `gorm:"column:note;default:''"`
 }
 
@@ -221,6 +223,9 @@ func (s *BacktestStore) initTables() error {
 			// Fix ts column type from INTEGER to BIGINT (timestamps in milliseconds exceed int4 max)
 			s.db.Exec(`ALTER TABLE backtest_equity ALTER COLUMN ts TYPE BIGINT`)
 			s.db.Exec(`ALTER TABLE backtest_trades ALTER COLUMN ts TYPE BIGINT`)
+			// P27: close_reason column for pre-existing tables (SQLite
+			// gets it via AutoMigrate below; errors ignored as above).
+			s.db.Exec(`ALTER TABLE backtest_trades ADD COLUMN IF NOT EXISTS close_reason TEXT DEFAULT ''`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_backtest_equity_run_ts ON backtest_equity(run_id, ts)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_backtest_trades_run_ts ON backtest_trades(run_id, ts)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_backtest_decisions_run_cycle ON backtest_decisions(run_id, cycle)`)
@@ -385,6 +390,7 @@ func (s *BacktestStore) AppendTradeEvent(runID string, event TradeEvent) error {
 		Cycle:         event.Cycle,
 		PositionAfter: event.PositionAfter,
 		Liquidation:   event.LiquidationFlag,
+		CloseReason:   event.CloseReason,
 		Note:          event.Note,
 	}
 	return s.db.Create(&trade).Error
@@ -415,6 +421,7 @@ func (s *BacktestStore) LoadTradeEvents(runID string) ([]TradeEvent, error) {
 			Cycle:           trade.Cycle,
 			PositionAfter:   trade.PositionAfter,
 			LiquidationFlag: trade.Liquidation,
+			CloseReason:     trade.CloseReason,
 			Note:            trade.Note,
 		}
 	}
