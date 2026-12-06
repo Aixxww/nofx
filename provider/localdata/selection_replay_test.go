@@ -21,10 +21,24 @@ import (
 // from the stored snapshot components and requires the Top-10 to
 // reproduce the stored official board exactly (same symbols, same
 // order; scores within float tolerance, max diff reported).
+//
+// P30_REPLAY_SINCE (RFC3339) restricts sampling to rounds at or after
+// the given instant. It must be set to the moment the CURRENT global
+// weights took effect: rounds computed under an older DefaultScoreWeights
+// (e.g. before the P28 rebalance at 2026-12-06T06:02:51Z) are boards of
+// a different default by design and cannot reproduce.
 func TestAI500ReplayGateLive(t *testing.T) {
 	path := os.Getenv("P30_REPLAY_DB")
 	if path == "" {
 		t.Skip("P30_REPLAY_DB not set; live replay gate skipped")
+	}
+	var since time.Time
+	if raw := os.Getenv("P30_REPLAY_SINCE"); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			t.Fatalf("P30_REPLAY_SINCE: %v", err)
+		}
+		since = parsed
 	}
 	db, err := gorm.Open(sqlite.Open("file:"+path+"?mode=ro"), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
@@ -33,8 +47,11 @@ func TestAI500ReplayGateLive(t *testing.T) {
 
 	// Distinct pool rounds, newest first.
 	var roundTimes []time.Time
-	if err := db.Model(&store.AI500PoolEntry{}).
-		Distinct("computed_at").Order("computed_at DESC").Pluck("computed_at", &roundTimes).Error; err != nil {
+	q := db.Model(&store.AI500PoolEntry{})
+	if !since.IsZero() {
+		q = q.Where("computed_at >= ?", since)
+	}
+	if err := q.Distinct("computed_at").Order("computed_at DESC").Pluck("computed_at", &roundTimes).Error; err != nil {
 		t.Fatalf("list pool rounds: %v", err)
 	}
 	if len(roundTimes) == 0 {
