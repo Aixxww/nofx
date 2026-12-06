@@ -12,12 +12,10 @@ services:
       # pprof profiling is bound to host loopback only; uncomment for local debug.
       # - "127.0.0.1:6060:6060"
     volumes:
-      # NOTE: .env is bind-mounted so the beginner-onboarding flow
-      # (persistBeginnerWalletEnv) can write CLAW402_WALLET_* back to the host
-      # file. Without this mount the wallet is regenerated on every container
-      # restart. For threat models where the .env file should not be reachable
-      # via container RCE, deploy via env vars only and remove this mount.
-      - ./.env:/app/.env
+      # .env is injected via env_file only (never bind-mounted into the
+      # container): the claw402 beginner-onboarding flow that used to write
+      # wallet vars back to the host file is gone, so the mount was pure
+      # attack surface (P33).
       - ./data:/app/data
       - /etc/localtime:/etc/localtime:ro
     env_file:

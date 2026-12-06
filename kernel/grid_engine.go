@@ -65,6 +65,7 @@ type GridContext struct {
 	MACDSignal      float64 `json:"macd_signal"`
 	MACDHistogram   float64 `json:"macd_histogram"`
 	FundingRate     float64 `json:"funding_rate"`
+	FundingRateKnown bool   `json:"funding_rate_known,omitempty"`
 	Volume24h       float64 `json:"volume_24h"`
 	PriceChange1h   float64 `json:"price_change_1h"`
 	PriceChange4h   float64 `json:"price_change_4h"`
@@ -229,7 +230,11 @@ func buildGridUserPromptZh(ctx *GridContext) string {
 	sb.WriteString(fmt.Sprintf("- EMA20: $%.2f, EMA50: $%.2f, Distance: %.2f%%\n", ctx.EMA20, ctx.EMA50, ctx.EMADistance))
 	sb.WriteString(fmt.Sprintf("- RSI14: %.1f\n", ctx.RSI14))
 	sb.WriteString(fmt.Sprintf("- MACD: %.4f, Signal: %.4f, Histogram: %.4f\n", ctx.MACD, ctx.MACDSignal, ctx.MACDHistogram))
-	sb.WriteString(fmt.Sprintf("- Funding Rate: %.4f%%\n", ctx.FundingRate*100))
+	if ctx.FundingRateKnown {
+		sb.WriteString(fmt.Sprintf("- Funding Rate: %.4f%%\n", ctx.FundingRate*100))
+	} else {
+		sb.WriteString("- Funding Rate: unavailable (not a measured zero)\n")
+	}
 	sb.WriteString("\n")
 
 	// Box Indicator Section
@@ -340,7 +345,11 @@ func buildGridUserPromptEn(ctx *GridContext) string {
 	sb.WriteString(fmt.Sprintf("- EMA20: $%.2f, EMA50: $%.2f, Distance: %.2f%%\n", ctx.EMA20, ctx.EMA50, ctx.EMADistance))
 	sb.WriteString(fmt.Sprintf("- RSI14: %.1f\n", ctx.RSI14))
 	sb.WriteString(fmt.Sprintf("- MACD: %.4f, Signal: %.4f, Histogram: %.4f\n", ctx.MACD, ctx.MACDSignal, ctx.MACDHistogram))
-	sb.WriteString(fmt.Sprintf("- Funding Rate: %.4f%%\n", ctx.FundingRate*100))
+	if ctx.FundingRateKnown {
+		sb.WriteString(fmt.Sprintf("- Funding Rate: %.4f%%\n", ctx.FundingRate*100))
+	} else {
+		sb.WriteString("- Funding Rate: unavailable (not a measured zero)\n")
+	}
 	sb.WriteString("\n")
 
 	// Box Indicator Section
@@ -569,9 +578,10 @@ func BuildGridContextFromMarketData(mktData *market.Data, config *store.GridStra
 		Distribution:    config.Distribution,
 
 		// Market data
-		PriceChange1h: mktData.PriceChange1h,
-		PriceChange4h: mktData.PriceChange4h,
-		FundingRate:   mktData.FundingRate,
+		PriceChange1h:    mktData.PriceChange1h,
+		PriceChange4h:    mktData.PriceChange4h,
+		FundingRate:      mktData.FundingRate,
+		FundingRateKnown: mktData.FundingRateKnown,
 	}
 
 	// Extract indicators from timeframe data

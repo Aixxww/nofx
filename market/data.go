@@ -1,6 +1,7 @@
 package market
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -44,9 +45,13 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 	// For hyperliquid exchange, also use Hyperliquid API
 	useHyperliquidAPI := isXyzAsset || strings.ToLower(exchange) == "hyperliquid"
 
-	// Get 3-minute K-line data (or 5-minute for xyz assets as 3m may not be available)
+	// Get 3-minute K-line data (or 5-minute for Hyperliquid/xyz assets as
+	// 3m may not be available). Track the actual interval: downstream
+	// labels and the 1h change must use it, not assume 3m (P33).
+	intradayInterval := "3m"
 	if useHyperliquidAPI {
 		// Use Hyperliquid API for xyz dex assets (use 5m since 3m may not be available)
+		intradayInterval = "5m"
 		klines3m, err = getKlinesFromHyperliquid(symbol, "5m", 100)
 		if err != nil {
 			return nil, fmt.Errorf("Failed to get 5-minute K-line from Hyperliquid: %v", err)
@@ -92,15 +97,11 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 	currentMACD := calculateMACD(klines3m)
 	currentRSI7 := calculateRSI(klines3m, 7)
 
-	// Calculate price change percentage
-	// 1-hour price change = price from 20 3-minute K-lines ago
-	priceChange1h := 0.0
-	if len(klines3m) >= 21 { // Need at least 21 K-lines (current + 20 previous)
-		price1hAgo := klines3m[len(klines3m)-21].Close
-		if price1hAgo > 0 {
-			priceChange1h = ((currentPrice - price1hAgo) / price1hAgo) * 100
-		}
-	}
+	// Calculate price change percentage. The 1-hour change must be folded
+	// by the ACTUAL intraday interval (5m = 12 bars); the old code always
+	// stepped back 20 bars, which on the 5m Hyperliquid path measured 100
+	// minutes while labeling it 1h (P33).
+	priceChange1h := calculatePriceChangeByBars(klines3m, intradayInterval, 60)
 
 	// 4-hour price change = price from 1 4-hour K-line ago
 	priceChange4h := 0.0
@@ -118,8 +119,18 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 		oiData = nil
 	}
 
-	// Get Funding Rate
-	fundingRate, _ := getFundingRate(symbol)
+	// Get Funding Rate from the matching exchange (fail-explicit, never a
+	// silent zero): xyz/Hyperliquid assets read Hyperliquid, OKX traders
+	// read OKX, everything else Binance (P33).
+	fundingExchange := exchange
+	if useHyperliquidAPI {
+		fundingExchange = "hyperliquid"
+	}
+	fundingRate, fundingErr := getFundingRateForExchange(symbol, fundingExchange)
+	fundingRateKnown := fundingErr == nil
+	if fundingErr != nil {
+		fundingRate = 0
+	}
 
 	// Calculate intraday series data
 	intradayData := calculateIntradaySeries(klines3m)
@@ -128,17 +139,20 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 	longerTermData := calculateLongerTermData(klines4h)
 
 	return &Data{
-		Symbol:            symbol,
-		CurrentPrice:      currentPrice,
-		PriceChange1h:     priceChange1h,
-		PriceChange4h:     priceChange4h,
-		CurrentEMA20:      currentEMA20,
-		CurrentMACD:       currentMACD,
-		CurrentRSI7:       currentRSI7,
-		OpenInterest:      oiData,
-		FundingRate:       fundingRate,
-		IntradaySeries:    intradayData,
-		LongerTermContext: longerTermData,
+		Symbol:              symbol,
+		CurrentPrice:        currentPrice,
+		PriceChange1h:       priceChange1h,
+		PriceChange4h:       priceChange4h,
+		CurrentEMA20:        currentEMA20,
+		CurrentMACD:         currentMACD,
+		CurrentRSI7:         currentRSI7,
+		OpenInterest:        oiData,
+		FundingRate:         fundingRate,
+		FundingRateKnown:    fundingRateKnown,
+		IntradayInterval:    intradayInterval,
+		LastCandleCloseTime: klines3m[len(klines3m)-1].CloseTime,
+		IntradaySeries:      intradayData,
+		LongerTermContext:   longerTermData,
 	}, nil
 }
 
@@ -147,6 +161,17 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 // primaryTimeframe: primary timeframe (used for calculating current indicators), defaults to timeframes[0]
 // count: number of K-lines for each timeframe
 func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe string, count int) (*Data, error) {
+	return GetWithTimeframesForExchange(symbol, timeframes, primaryTimeframe, count, "")
+}
+
+// GetWithTimeframesForExchange is GetWithTimeframes with exchange-aware
+// funding-rate sourcing (P33/P34): the funding rate is read from the
+// trader's own exchange (Binance / OKX / Hyperliquid incl. HIP-3 xyz
+// assets) instead of always Binance, and a failed fetch is reported via
+// FundingRateKnown=false rather than as a silent zero. K-line sourcing is
+// unchanged (CoinAnk/Binance, Hyperliquid for xyz assets). An empty
+// exchange keeps the legacy routing (xyz → Hyperliquid, else Binance).
+func GetWithTimeframesForExchange(symbol string, timeframes []string, primaryTimeframe string, count int, exchange string) (*Data, error) {
 	symbol = Normalize(symbol)
 
 	if len(timeframes) == 0 {
@@ -240,20 +265,32 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 		oiData = nil
 	}
 
-	// Get Funding Rate
-	fundingRate, _ := getFundingRate(symbol)
+	// Get Funding Rate from the matching venue (xyz assets via
+	// Hyperliquid, otherwise the trader's exchange; fail-explicit).
+	fundingExchange := exchange
+	if isXyzAsset {
+		fundingExchange = "hyperliquid"
+	}
+	fundingRate, fundingErr := getFundingRateForExchange(symbol, fundingExchange)
+	fundingRateKnown := fundingErr == nil
+	if fundingErr != nil {
+		fundingRate = 0
+	}
 
 	return &Data{
-		Symbol:        symbol,
-		CurrentPrice:  currentPrice,
-		PriceChange1h: priceChange1h,
-		PriceChange4h: priceChange4h,
-		CurrentEMA20:  currentEMA20,
-		CurrentMACD:   currentMACD,
-		CurrentRSI7:   currentRSI7,
-		OpenInterest:  oiData,
-		FundingRate:   fundingRate,
-		TimeframeData: timeframeData,
+		Symbol:              symbol,
+		CurrentPrice:        currentPrice,
+		PriceChange1h:       priceChange1h,
+		PriceChange4h:       priceChange4h,
+		CurrentEMA20:        currentEMA20,
+		CurrentMACD:         currentMACD,
+		CurrentRSI7:         currentRSI7,
+		OpenInterest:        oiData,
+		FundingRate:         fundingRate,
+		FundingRateKnown:    fundingRateKnown,
+		IntradayInterval:    primaryTimeframe,
+		LastCandleCloseTime: primaryKlines[len(primaryKlines)-1].CloseTime,
+		TimeframeData:       timeframeData,
 	}, nil
 }
 
@@ -300,29 +337,91 @@ func fetchOpenInterestData(client *http.Client, symbol string) (*OIData, error) 
 	}, nil
 }
 
-// getFundingRate retrieves funding rate (optimized: uses 1-hour cache)
+// getFundingRate retrieves the Binance funding rate (kept for backward
+// compatibility; new callers should use getFundingRateForExchange).
 func getFundingRate(symbol string) (float64, error) {
-	// Check cache (1-hour validity)
-	// Funding Rate only updates every 8 hours, 1-hour cache is very reasonable
-	if cached, ok := fundingRateMap.Load(symbol); ok {
+	return getFundingRateForExchange(symbol, "binance")
+}
+
+// getFundingRateForExchange retrieves the funding rate from the exchange
+// that actually lists the position (fail-explicit, P33): a failed fetch
+// returns an error so callers can mark the value unknown instead of
+// presenting a fabricated zero. Results are cached per exchange+symbol
+// for frCacheTTL (funding updates every 8h on Binance, hourly on
+// Hyperliquid; 1h is a safe middle ground). xyz (HIP-3) assets always
+// route to Hyperliquid regardless of the requested exchange.
+func getFundingRateForExchange(symbol, exchange string) (float64, error) {
+	ex := strings.ToLower(strings.TrimSpace(exchange))
+	if ex == "" {
+		ex = "binance"
+	}
+	if IsXyzDexAsset(symbol) {
+		ex = "hyperliquid"
+	}
+
+	cacheKey := ex + ":" + symbol
+	if cached, ok := fundingRateMap.Load(cacheKey); ok {
 		cache := cached.(*FundingRateCache)
 		if time.Since(cache.UpdatedAt) < frCacheTTL {
-			// Cache hit, return directly
 			return cache.Rate, nil
 		}
 	}
 
-	// Cache expired or doesn't exist, call API
-	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=%s", symbol)
+	rate, err := fetchFundingRate(NewAPIClient().client, symbol, ex)
+	if err != nil {
+		return 0, err
+	}
 
-	apiClient := NewAPIClient()
-	resp, err := apiClient.client.Get(url)
+	fundingRateMap.Store(cacheKey, &FundingRateCache{
+		Rate:      rate,
+		UpdatedAt: time.Now(),
+	})
+	return rate, nil
+}
+
+// fetchFundingRate dispatches to the per-exchange funding-rate reader.
+// The http.Client is a parameter so tests can inject a stub transport.
+func fetchFundingRate(client *http.Client, symbol, exchange string) (float64, error) {
+	if client == nil {
+		return 0, fmt.Errorf("nil http client")
+	}
+	switch strings.ToLower(strings.TrimSpace(exchange)) {
+	case "hyperliquid":
+		return fetchHyperliquidFundingRate(client, symbol)
+	case "okx":
+		return fetchOKXFundingRate(client, symbol)
+	default:
+		return fetchBinanceFundingRate(client, symbol)
+	}
+}
+
+// parseStrictFundingRate parses a funding-rate string, rejecting empty,
+// non-numeric, NaN and Inf values: a malformed payload must surface as
+// "unknown", never as a silent zero.
+func parseStrictFundingRate(raw string) (float64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("empty funding rate")
+	}
+	rate, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return 0, fmt.Errorf("invalid funding rate %q", raw)
+	}
+	return rate, nil
+}
+
+func fetchBinanceFundingRate(client *http.Client, symbol string) (float64, error) {
+	url := fmt.Sprintf("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=%s", symbol)
+	resp, err := client.Get(url)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("binance funding rate HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return 0, err
 	}
@@ -335,21 +434,116 @@ func getFundingRate(symbol string) (float64, error) {
 		NextFundingTime int64  `json:"nextFundingTime"`
 		InterestRate    string `json:"interestRate"`
 		Time            int64  `json:"time"`
+		Code            int    `json:"code"`
+		Msg             string `json:"msg"`
 	}
-
 	if err := json.Unmarshal(body, &result); err != nil {
 		return 0, err
 	}
+	if result.Code != 0 {
+		return 0, fmt.Errorf("binance funding rate error %d: %s", result.Code, result.Msg)
+	}
+	return parseStrictFundingRate(result.LastFundingRate)
+}
 
-	rate, _ := strconv.ParseFloat(result.LastFundingRate, 64)
+func fetchOKXFundingRate(client *http.Client, symbol string) (float64, error) {
+	// OKX names swap instruments BTC-USDT-SWAP; convert from the compact
+	// BTCUSDT form when needed.
+	instID := strings.ToUpper(strings.TrimSpace(symbol))
+	if !strings.Contains(instID, "-") {
+		quote := "USDT"
+		base := strings.TrimSuffix(instID, "USDT")
+		if base == instID {
+			base = strings.TrimSuffix(instID, "USDC")
+			if base != instID {
+				quote = "USDC"
+			}
+		}
+		instID = fmt.Sprintf("%s-%s-SWAP", base, quote)
+	}
+	url := fmt.Sprintf("https://www.okx.com/api/v5/public/funding-rate?instId=%s", instID)
+	resp, err := client.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
 
-	// Update cache
-	fundingRateMap.Store(symbol, &FundingRateCache{
-		Rate:      rate,
-		UpdatedAt: time.Now(),
-	})
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("okx funding rate HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, err
+	}
 
-	return rate, nil
+	var result struct {
+		Code string `json:"code"`
+		Msg  string `json:"msg"`
+		Data []struct {
+			FundingRate string `json:"fundingRate"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return 0, err
+	}
+	if result.Code != "0" || len(result.Data) == 0 {
+		return 0, fmt.Errorf("okx funding rate unavailable (code=%s msg=%s)", result.Code, result.Msg)
+	}
+	return parseStrictFundingRate(result.Data[0].FundingRate)
+}
+
+func fetchHyperliquidFundingRate(client *http.Client, symbol string) (float64, error) {
+	coin := hyperliquid.FormatCoinForAPI(symbol)
+	payload := map[string]string{"type": "metaAndAssetCtxs"}
+	// HIP-3 builder dexes (e.g. xyz:SP500) live in a named dex universe.
+	if idx := strings.Index(coin, ":"); idx > 0 {
+		payload["dex"] = coin[:idx]
+	}
+	reqBody, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Post("https://api.hyperliquid.xyz/info", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("hyperliquid funding rate HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, err
+	}
+
+	var raw []json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil || len(raw) < 2 {
+		return 0, fmt.Errorf("invalid hyperliquid metaAndAssetCtxs payload")
+	}
+	var meta struct {
+		Universe []struct {
+			Name string `json:"name"`
+		} `json:"universe"`
+	}
+	if err := json.Unmarshal(raw[0], &meta); err != nil {
+		return 0, err
+	}
+	var ctxs []struct {
+		Funding string `json:"funding"`
+	}
+	if err := json.Unmarshal(raw[1], &ctxs); err != nil {
+		return 0, err
+	}
+	for i, u := range meta.Universe {
+		if i >= len(ctxs) {
+			break
+		}
+		if strings.EqualFold(u.Name, coin) {
+			return parseStrictFundingRate(ctxs[i].Funding)
+		}
+	}
+	return 0, fmt.Errorf("hyperliquid funding rate not found for %s", coin)
 }
 
 // Format formats and outputs market data
@@ -374,10 +568,19 @@ func Format(data *Data) string {
 		sb.WriteString("Open Interest: unavailable (not a measured zero)\n\n")
 	}
 
-	sb.WriteString(fmt.Sprintf("Funding Rate: %.2e\n\n", data.FundingRate))
+	if data.FundingRateKnown {
+		sb.WriteString(fmt.Sprintf("Funding Rate: %.2e\n\n", data.FundingRate))
+	} else {
+		sb.WriteString("Funding Rate: unavailable (not a measured zero)\n\n")
+	}
+
+	intervalLabel := strings.TrimSpace(data.IntradayInterval)
+	if intervalLabel == "" {
+		intervalLabel = "3m"
+	}
 
 	if data.IntradaySeries != nil {
-		sb.WriteString("Intraday series (3‑minute intervals, oldest → latest):\n\n")
+		sb.WriteString(fmt.Sprintf("Intraday series (%s intervals, oldest → latest):\n\n", intervalLabel))
 
 		if len(data.IntradaySeries.MidPrices) > 0 {
 			sb.WriteString(fmt.Sprintf("Mid prices: %s\n\n", formatFloatSlice(data.IntradaySeries.MidPrices)))
@@ -403,7 +606,7 @@ func Format(data *Data) string {
 			sb.WriteString(fmt.Sprintf("Volume: %s\n\n", formatFloatSlice(data.IntradaySeries.Volume)))
 		}
 
-		sb.WriteString(fmt.Sprintf("3m ATR (14‑period): %.3f\n\n", data.IntradaySeries.ATR14))
+		sb.WriteString(fmt.Sprintf("%s ATR (14‑period): %.3f\n\n", intervalLabel, data.IntradaySeries.ATR14))
 	}
 
 	if data.LongerTermContext != nil {
@@ -627,10 +830,12 @@ func BuildDataFromKlines(symbol string, primary []Kline, longer []Kline) (*Data,
 		CurrentRSI7:       calculateRSI(primary, 7),
 		PriceChange1h:     priceChangeFromSeries(primary, time.Hour),
 		PriceChange4h:     priceChangeFromSeries(primary, 4*time.Hour),
-		OpenInterest:      nil, // Candles do not contain open interest.
-		FundingRate:       0,
-		IntradaySeries:    calculateIntradaySeries(primary),
-		LongerTermContext: nil,
+		OpenInterest:        nil, // Candles do not contain open interest.
+		FundingRate:         0,
+		FundingRateKnown:    false, // Candles do not contain funding data either.
+		LastCandleCloseTime: current.CloseTime,
+		IntradaySeries:      calculateIntradaySeries(primary),
+		LongerTermContext:   nil,
 	}
 
 	if len(longer) > 0 {

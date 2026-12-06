@@ -920,7 +920,11 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 		}
 
 		if indicators.EnableFundingRate {
-			sb.WriteString(fmt.Sprintf("Funding Rate: %.2e\n\n", data.FundingRate))
+			if data.FundingRateKnown {
+				sb.WriteString(fmt.Sprintf("Funding Rate: %.2e\n\n", data.FundingRate))
+			} else {
+				sb.WriteString("Funding Rate: unavailable (not a measured zero)\n\n")
+			}
 		}
 	}
 
@@ -964,7 +968,14 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 			}
 
 			if indicators.EnableATR {
-				sb.WriteString(fmt.Sprintf("3m ATR (14-period): %.3f\n\n", data.IntradaySeries.ATR14))
+				atrTF := strings.TrimSpace(klineConfig.PrimaryTimeframe)
+				if atrTF == "" {
+					atrTF = strings.TrimSpace(data.IntradayInterval)
+				}
+				if atrTF == "" {
+					atrTF = "3m"
+				}
+				sb.WriteString(fmt.Sprintf("%s ATR (14-period): %.3f\n\n", atrTF, data.IntradaySeries.ATR14))
 			}
 		}
 

@@ -114,6 +114,10 @@ type Context struct {
 	BTCETHLeverage     int                                `json:"-"`
 	AltcoinLeverage    int                                `json:"-"`
 	Timeframes         []string                           `json:"-"`
+	// Exchange is the trader's own exchange (binance/okx/hyperliquid),
+	// used to source exchange-specific market data such as the funding
+	// rate from the matching venue instead of always Binance (P34).
+	Exchange string `json:"-"`
 }
 
 // Decision AI trading decision

@@ -671,6 +671,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		},
 		Positions:      positionInfos,
 		CandidateCoins: candidateCoins,
+		Exchange:       at.exchange,
 	}
 
 	// 7. Add recent closed trades (if store is available)

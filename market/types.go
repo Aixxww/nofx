@@ -13,10 +13,31 @@ type Data struct {
 	CurrentRSI7       float64
 	OpenInterest      *OIData
 	FundingRate       float64
+	// FundingRateKnown is false when the funding rate could not be fetched
+	// from the matching exchange; FundingRate is then 0 but must be rendered
+	// as "unavailable", never as a measured zero (P33).
+	FundingRateKnown bool `json:"funding_rate_known,omitempty"`
+	// IntradayInterval is the actual intraday candle interval ("3m", or
+	// "5m" for Hyperliquid/xyz assets); labels must use it, not assume 3m.
+	IntradayInterval string `json:"intraday_interval,omitempty"`
+	// LastCandleCloseTime is the Unix ms close time of the latest
+	// primary/intraday candle, for freshness checks via IsFresh.
+	LastCandleCloseTime int64 `json:"last_candle_close_time,omitempty"`
+
 	IntradaySeries    *IntradayData
 	LongerTermContext *LongerTermData
 	// Multi-timeframe data (new)
 	TimeframeData map[string]*TimeframeSeriesData `json:"timeframe_data,omitempty"`
+}
+
+// IsFresh reports whether LastCandleCloseTime is present and within maxAge
+// of now. A missing timestamp or a non-positive maxAge is never fresh.
+func (d *Data) IsFresh(now time.Time, maxAge time.Duration) bool {
+	if d == nil || d.LastCandleCloseTime <= 0 || maxAge <= 0 {
+		return false
+	}
+	age := now.Sub(time.UnixMilli(d.LastCandleCloseTime))
+	return age <= maxAge
 }
 
 // KlineBar single kline bar with OHLCV data
