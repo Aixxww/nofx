@@ -50,6 +50,14 @@ type BacktestConfig struct {
 	AICfg    AIConfig       `json:"ai"`
 	Leverage LeverageConfig `json:"leverage"`
 
+	// GridConfig, when non-nil, makes this a GRID strategy backtest
+	// (P27): the run is driven by the mechanical grid simulator
+	// (grid_sim.go) instead of LLM decisions — no AI model is required.
+	// Set by the API layer from a grid_trading strategy, or posted
+	// directly in the start request. Persisted with the run config so
+	// pause/resume keeps the grid.
+	GridConfig *store.GridStrategyConfig `json:"grid_config,omitempty"`
+
 	SharedAICachePath         string `json:"ai_cache_path,omitempty"`
 	CheckpointIntervalBars    int    `json:"checkpoint_interval_bars,omitempty"`
 	CheckpointIntervalSeconds int    `json:"checkpoint_interval_seconds,omitempty"`
@@ -73,6 +81,17 @@ func (cfg *BacktestConfig) Validate() error {
 		cfg.UserID = "default"
 	}
 	cfg.AIModelID = strings.TrimSpace(cfg.AIModelID)
+
+	// A grid run is single-symbol by construction: default (and pin)
+	// the symbol list to the grid's symbol.
+	if cfg.GridConfig != nil {
+		sym := market.Normalize(cfg.GridConfig.Symbol)
+		if sym == "" {
+			return fmt.Errorf("grid_config.symbol is required for a grid backtest")
+		}
+		cfg.GridConfig.Symbol = sym
+		cfg.Symbols = []string{sym}
+	}
 
 	if len(cfg.Symbols) == 0 {
 		return fmt.Errorf("at least one symbol is required")
@@ -241,12 +260,12 @@ func (cfg *BacktestConfig) ToStrategyConfig() *store.StrategyConfig {
 
 	return &store.StrategyConfig{
 		CoinSource: store.CoinSourceConfig{
-			SourceType: "static",
+			SourceType:  "static",
 			StaticCoins: cfg.Symbols,
-			UseAI500:   false,
-			AI500Limit: len(cfg.Symbols),
-			UseOITop:   false,
-			OITopLimit: 0,
+			UseAI500:    false,
+			AI500Limit:  len(cfg.Symbols),
+			UseOITop:    false,
+			OITopLimit:  0,
 		},
 		Indicators: store.IndicatorConfig{
 			Klines: store.KlineConfig{

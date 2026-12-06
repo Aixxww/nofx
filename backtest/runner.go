@@ -12,6 +12,7 @@ import (
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/mcp"
+	"nofx/store"
 )
 
 var (
@@ -30,6 +31,13 @@ type Runner struct {
 	feed           *DataFeed
 	account        *BacktestAccount
 	strategyEngine *kernel.StrategyEngine
+
+	// Grid mode (P27): when gridCfg is non-nil the run is driven by
+	// the mechanical grid simulator; mcpClient / strategyEngine stay
+	// unused and account is only a placeholder.
+	gridCfg    *store.GridStrategyConfig
+	gridSim    *GridSim
+	gridSymbol string
 
 	decisionLogDir string
 	mcpClient      mcp.AIClient
@@ -70,9 +78,26 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 		return nil, err
 	}
 
-	client, err := configureMCPClient(cfg, mcpClient)
-	if err != nil {
-		return nil, err
+	// Grid mode (P27): the grid config may arrive directly on the run
+	// config (API / persisted config) or via the loaded strategy.
+	gridCfg := cfg.GridConfig
+	if gridCfg == nil && cfg.loadedStrategy != nil && cfg.loadedStrategy.StrategyType == "grid_trading" {
+		gridCfg = cfg.loadedStrategy.GridConfig
+	}
+	if gridCfg != nil {
+		gc := *gridCfg
+		gridCfg = &gc
+		cfg.GridConfig = gridCfg
+		cfg.Symbols = []string{gridCfg.Symbol}
+	}
+
+	var client mcp.AIClient
+	if gridCfg == nil {
+		c, err := configureMCPClient(cfg, mcpClient)
+		if err != nil {
+			return nil, err
+		}
+		client = c
 	}
 
 	feed, err := dataFeedLoader(cfg)
@@ -117,8 +142,11 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 	}
 
 	// Create strategy engine from backtest config for unified prompt generation
-	strategyConfig := cfg.ToStrategyConfig()
-	strategyEngine := kernel.NewStrategyEngine(strategyConfig)
+	var strategyEngine *kernel.StrategyEngine
+	if gridCfg == nil {
+		strategyConfig := cfg.ToStrategyConfig()
+		strategyEngine = kernel.NewStrategyEngine(strategyConfig)
+	}
 
 	r := &Runner{
 		cfg:            cfg,
@@ -136,6 +164,11 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 		createdAt:      createdAt,
 		aiCache:        aiCache,
 		cachePath:      cachePath,
+	}
+	if gridCfg != nil {
+		r.gridCfg = gridCfg
+		r.gridSymbol = gridCfg.Symbol
+		r.gridSim = NewGridSim(gridCfg, cfg.InitialBalance, cfg.FeeBps, cfg.SlippageBps)
 	}
 
 	if err := r.initLock(); err != nil {

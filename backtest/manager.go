@@ -44,8 +44,11 @@ func (m *Manager) Start(ctx context.Context, cfg BacktestConfig) (*Runner, error
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if err := m.resolveAIConfig(&cfg); err != nil {
-		return nil, err
+	// Grid runs (P27) are mechanical and need no AI model.
+	if cfg.GridConfig == nil {
+		if err := m.resolveAIConfig(&cfg); err != nil {
+			return nil, err
+		}
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -205,8 +208,10 @@ func (m *Manager) Resume(runID string) error {
 	if err := cfgCopy.Validate(); err != nil {
 		return err
 	}
-	if err := m.resolveAIConfig(&cfgCopy); err != nil {
-		return err
+	if cfgCopy.GridConfig == nil {
+		if err := m.resolveAIConfig(&cfgCopy); err != nil {
+			return err
+		}
 	}
 
 	restored, err := NewRunner(cfgCopy, m.client())

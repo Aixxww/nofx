@@ -159,7 +159,7 @@ func (r *Runner) snapshotForCheckpoint(state BacktestState) []PositionSnapshot {
 }
 
 func (r *Runner) buildCheckpointFromState(state BacktestState) *Checkpoint {
-	return &Checkpoint{
+	ckpt := &Checkpoint{
 		BarIndex:        state.BarIndex,
 		BarTimestamp:    state.BarTimestamp,
 		Cash:            state.Cash,
@@ -175,6 +175,10 @@ func (r *Runner) buildCheckpointFromState(state BacktestState) *Checkpoint {
 		MaxDrawdownPct:  state.MaxDrawdownPct,
 		AICacheRef:      r.cachePath,
 	}
+	if r.gridSim != nil && r.gridSim.Initialized() {
+		ckpt.Grid = r.gridSim.Snapshot()
+	}
+	return ckpt
 }
 
 func (r *Runner) saveCheckpoint(state BacktestState) error {
@@ -209,6 +213,11 @@ func (r *Runner) applyCheckpoint(ckpt *Checkpoint) error {
 		return fmt.Errorf("checkpoint is nil")
 	}
 	r.account.RestoreFromSnapshots(ckpt.Cash, ckpt.RealizedPnL, ckpt.Positions)
+	if r.gridSim != nil && ckpt.Grid != nil {
+		if err := r.gridSim.Restore(ckpt.Grid); err != nil {
+			return fmt.Errorf("restore grid state: %w", err)
+		}
+	}
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	r.state.BarIndex = ckpt.BarIndex

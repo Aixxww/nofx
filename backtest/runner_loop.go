@@ -49,6 +49,10 @@ func (r *Runner) loop(ctx context.Context) {
 }
 
 func (r *Runner) stepOnce() error {
+	if r.gridSim != nil {
+		return r.stepGridOnce()
+	}
+
 	state := r.snapshotState()
 	if state.BarIndex >= r.feed.DecisionBarCount() {
 		return errBacktestCompleted

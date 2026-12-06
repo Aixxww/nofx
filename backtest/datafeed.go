@@ -182,6 +182,22 @@ func (df *DataFeed) BuildMarketData(ts int64) (map[string]*market.Data, map[stri
 	return result, multi, nil
 }
 
+// primaryBarsUpTo returns up to n most recent primary-timeframe bars
+// whose close time is <= ts, in ascending order. Used by the grid
+// simulator to compute ATR from the warm-up bars preceding a run.
+func (df *DataFeed) primaryBarsUpTo(symbol string, ts int64, n int) []market.Kline {
+	series := df.sliceUpTo(symbol, df.primaryTF, ts)
+	if len(series) == 0 || n <= 0 {
+		return nil
+	}
+	if len(series) > n {
+		series = series[len(series)-n:]
+	}
+	out := make([]market.Kline, len(series))
+	copy(out, series)
+	return out
+}
+
 func (df *DataFeed) decisionBarSnapshot(symbol string, ts int64) (*market.Kline, *market.Kline) {
 	ss, ok := df.symbolSeries[symbol]
 	if !ok {

@@ -91,6 +91,19 @@ func (s *Server) handleBacktestStart(c *gin.Context) {
 			return
 		}
 		cfg.SetLoadedStrategy(&strategyConfig)
+
+		// Grid strategies (P27): route the run to the mechanical grid
+		// simulator. The grid is single-symbol by construction, so the
+		// symbol list is pinned to the grid's symbol and no AI model
+		// hydration is needed below.
+		isGrid := strategyConfig.StrategyType == "grid_trading" && strategyConfig.GridConfig != nil
+		if isGrid {
+			gc := *strategyConfig.GridConfig
+			cfg.GridConfig = &gc
+			cfg.Symbols = []string{gc.Symbol}
+			logger.Infof("📊 Backtest using grid strategy: %s (%s), symbol=%s", strategy.Name, strategy.ID, gc.Symbol)
+		}
+
 		logger.Infof("📊 Backtest using saved strategy: %s (%s)", strategy.Name, strategy.ID)
 		logger.Infof("📊 Strategy coin source: type=%s, use_ai500=%v, use_oi_top=%v, static_coins=%v",
 			strategyConfig.CoinSource.SourceType,
@@ -99,6 +112,7 @@ func (s *Server) handleBacktestStart(c *gin.Context) {
 			strategyConfig.CoinSource.StaticCoins)
 
 		// If no symbols provided, fetch from strategy's coin source
+		// (skipped for grid runs: symbols were pinned above).
 		if len(cfg.Symbols) == 0 {
 			symbols, err := s.resolveStrategyCoins(&strategyConfig)
 			if err != nil {
@@ -110,9 +124,11 @@ func (s *Server) handleBacktestStart(c *gin.Context) {
 		}
 	}
 
-	if err := s.hydrateBacktestAIConfig(&cfg); err != nil {
-		SafeBadRequest(c, "Failed to configure AI model")
-		return
+	if cfg.GridConfig == nil {
+		if err := s.hydrateBacktestAIConfig(&cfg); err != nil {
+			SafeBadRequest(c, "Failed to configure AI model")
+			return
+		}
 	}
 
 	logger.Infof("📊 Starting backtest with final config: runID=%s, symbols=%v (count=%d), strategyID=%s",
