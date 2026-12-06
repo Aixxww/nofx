@@ -32,6 +32,17 @@ const (
 	MaxConfidence     = 100
 )
 
+// DefaultAI500Limit is the number of ai500 board coins a strategy pushes
+// to the LLM when it does not set an explicit ai500_limit. Widened from 3
+// to 10 on 2026-12-06 per the live evaluation (AI500-LIVE-EVAL-20261206):
+// the old Top-3 default was the worst-performing slice of the pool
+// (extreme-momentum concentration, fee-net negative at nearly every
+// horizon), while Top-10 was the only band with a significantly positive
+// spread vs the pool tail. Explicit per-strategy limits are unaffected
+// and still win over this default. oi_top/oi_low keep their own default
+// of 3 — the evaluation only covered ai500.
+const DefaultAI500Limit = 10
+
 const (
 	AutopilotDefaultMaxPositions          = 8
 	AutopilotMaxPositionValueRatio        = 5.0
@@ -211,7 +222,7 @@ func (c *StrategyConfig) NormalizeProductSchema() {
 		c.CoinSource.UseHyperAll = false
 		c.CoinSource.UseHyperMain = false
 		if c.CoinSource.AI500Limit <= 0 {
-			c.CoinSource.AI500Limit = 3
+			c.CoinSource.AI500Limit = DefaultAI500Limit
 		}
 	case "oi_top":
 		c.CoinSource.UseAI500 = false
@@ -995,7 +1006,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 		CoinSource: CoinSourceConfig{
 			SourceType:        "hyper_main",
 			UseAI500:          false,
-			AI500Limit:        3,
+			AI500Limit:        DefaultAI500Limit,
 			UseOITop:          false,
 			OITopLimit:        3,
 			UseOILow:          false,

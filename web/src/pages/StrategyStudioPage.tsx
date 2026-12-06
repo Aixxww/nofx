@@ -1739,7 +1739,13 @@ export function StrategyStudioPage() {
                       {text(language, '榜单条数', 'Board size')}
                     </span>
                     <select
-                      value={boardLimitValue || 3}
+                      value={
+                        boardLimitValue ||
+                        // Display fallback mirrors the backend default
+                        // resolution (store.NormalizeProductSchema): ai500
+                        // defaults to Top 10 since P28, oi boards to Top 3.
+                        (sourceType === 'ai500' ? 10 : 3)
+                      }
                       onChange={(event) =>
                         patchCoinSource({
                           [boardLimitField]: Math.max(
