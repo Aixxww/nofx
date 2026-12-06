@@ -489,6 +489,12 @@ func (s *GridSim) executeOrder(o restingOrder, ts int64) (TradeEvent, bool) {
 // caller passes the raw close; the effective fill is adjusted here).
 func (s *GridSim) closeLot(lv *gridLevelSim, price float64, ts int64, reason string, slip bool) TradeEvent {
 	lot := lv.Lot
+	if lot == nil {
+		// P32/#73: a level can claim "holding" with no lot (zero-size
+		// fills, or a hand-built snapshot restored verbatim). Settle
+		// as a zero lot instead of dereferencing nil.
+		lot = &gridLot{}
+	}
 	fill := price
 	if slip {
 		if lv.Side == "buy" { // closing a long: sell into the market
@@ -672,6 +678,11 @@ func (s *GridSim) Restore(snap *GridSimSnapshot) error {
 		}
 		if ls.LotQty > 0 {
 			lv.Lot = &gridLot{Qty: ls.LotQty, Entry: ls.LotEntry, Margin: ls.LotMargin, OpenFee: ls.LotFee}
+		} else if lv.State == "holding" {
+			// P32/#73: "holding" without a lot is an inconsistent
+			// snapshot (zero-size fills produce zero-quantity lots);
+			// the level holds nothing, so restore it as armed.
+			lv.State = "armed"
 		}
 		s.levels[i] = lv
 	}

@@ -91,6 +91,11 @@ func (cfg *BacktestConfig) Validate() error {
 		}
 		cfg.GridConfig.Symbol = sym
 		cfg.Symbols = []string{sym}
+		// P32/#22: the simulator must run the CLAMPED grid values —
+		// the same bounds the live path enforces via ClampLimits —
+		// not the raw request values (a 500x grid previously ran
+		// as-is).
+		store.ClampGridConfig(cfg.GridConfig)
 	}
 
 	if len(cfg.Symbols) == 0 {
@@ -146,6 +151,16 @@ func (cfg *BacktestConfig) Validate() error {
 	}
 	if cfg.CheckpointIntervalSeconds <= 0 {
 		cfg.CheckpointIntervalSeconds = 2
+	}
+
+	// P32/#14: a client-supplied ai_cache_path must stay inside the
+	// backtest data directory — it used to be used verbatim, so any
+	// signed-in user could make the runner read/overwrite arbitrary
+	// files (and poison another user's shared cache).
+	if cfg.SharedAICachePath != "" {
+		if _, err := resolveAICachePath(cfg.SharedAICachePath); err != nil {
+			return err
+		}
 	}
 
 	cfg.PromptVariant = strings.TrimSpace(cfg.PromptVariant)

@@ -33,11 +33,11 @@ func TestCacheKeyIgnoresPositionUpdateTime(t *testing.T) {
 		}
 	}
 
-	k1, err := computeCacheKey(mkCtx(1796529635339, 0.0476), "", 1762849799999)
+	k1, err := computeCacheKey(mkCtx(1796529635339, 0.0476), "", 1762849799999, "id-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	k2, err := computeCacheKey(mkCtx(1796529691072, 0.0476), "", 1762849799999)
+	k2, err := computeCacheKey(mkCtx(1796529691072, 0.0476), "", 1762849799999, "id-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestCacheKeyIgnoresPositionUpdateTime(t *testing.T) {
 		t.Errorf("keys differ across UpdateTime values:\n%s\n%s", k1, k2)
 	}
 
-	k3, err := computeCacheKey(mkCtx(1796529635339, 0.0952), "", 1762849799999)
+	k3, err := computeCacheKey(mkCtx(1796529635339, 0.0952), "", 1762849799999, "id-a")
 	if err != nil {
 		t.Fatal(err)
 	}

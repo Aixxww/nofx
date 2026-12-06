@@ -75,7 +75,10 @@ func (c *Client) SendMessage(ctx context.Context, botToken, chatID, text string)
 	url := c.baseURL + "/bot" + botToken + "/sendMessage"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		// P32/#117: this error is a *url.Error embedding the full
+		// token-bearing URL — scrub it like the Do path below (the
+		// error reaches logs and the telegram-test API response).
+		return fmt.Errorf("telegram: build request failed: %s", scrubToken(err.Error(), botToken))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)

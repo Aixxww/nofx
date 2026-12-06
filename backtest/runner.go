@@ -11,6 +11,7 @@ import (
 
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/market"
 	"nofx/mcp"
 	"nofx/store"
 )
@@ -87,6 +88,11 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 	if gridCfg != nil {
 		gc := *gridCfg
 		gridCfg = &gc
+		// P32/#22: a strategy-sourced grid config reaches the runner
+		// after Validate() ran, so clamp (and normalize the symbol)
+		// here too — the simulator must never see raw values.
+		gridCfg.Symbol = market.Normalize(gridCfg.Symbol)
+		store.ClampGridConfig(gridCfg)
 		cfg.GridConfig = gridCfg
 		cfg.Symbols = []string{gridCfg.Symbol}
 	}
@@ -130,7 +136,14 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 		cachePath string
 	)
 	if cfg.CacheAI || cfg.ReplayOnly || cfg.SharedAICachePath != "" {
-		cachePath = cfg.SharedAICachePath
+		// Defense in depth (P32/#14): resolve the client-supplied
+		// path against the backtest data directory even when the
+		// caller skipped Validate().
+		resolved, err := resolveAICachePath(cfg.SharedAICachePath)
+		if err != nil {
+			return nil, err
+		}
+		cachePath = resolved
 		if cachePath == "" {
 			cachePath = filepath.Join(runDir(cfg.RunID), "ai_cache.json")
 		}

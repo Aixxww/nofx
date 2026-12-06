@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"nofx/kernel"
@@ -14,10 +15,36 @@ import (
 )
 
 type cachedDecision struct {
-	Key           string                 `json:"key"`
-	PromptVariant string                 `json:"prompt_variant"`
-	Timestamp     int64                  `json:"ts"`
+	Key           string               `json:"key"`
+	PromptVariant string               `json:"prompt_variant"`
+	Timestamp     int64                `json:"ts"`
 	Decision      *kernel.FullDecision `json:"decision"`
+}
+
+// resolveAICachePath confines a client-supplied ai_cache_path to the
+// backtest data directory (P32/#14): relative paths are resolved
+// under backtests/, absolute paths and ".." escapes are rejected.
+// Returns the absolute path to use. An empty input resolves to ""
+// (caller falls back to the per-run default).
+func resolveAICachePath(p string) (string, error) {
+	if p == "" {
+		return "", nil
+	}
+	if filepath.IsAbs(p) {
+		return "", fmt.Errorf("ai_cache_path must be a path relative to the backtest data directory, got absolute path %q", p)
+	}
+	root, err := filepath.Abs(backtestsRootDir)
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(filepath.Join(root, p))
+	if err != nil {
+		return "", err
+	}
+	if abs != root && !strings.HasPrefix(abs, root+string(filepath.Separator)) {
+		return "", fmt.Errorf("ai_cache_path %q escapes the backtest data directory", p)
+	}
+	return abs, nil
 }
 
 // AICache persists AI decisions for repeated backtesting or replay.
@@ -143,23 +170,47 @@ func keyPositions(in []kernel.PositionInfo) []kernel.PositionInfo {
 	return out
 }
 
-func computeCacheKey(ctx *kernel.Context, variant string, ts int64) (string, error) {
+// cacheIdentity fingerprints everything that determines what the
+// model would answer for a given market state but is NOT part of the
+// market-state payload: the provider/model, the prompt material
+// (template + custom prompt + override flag) and the effective
+// strategy config (P32/#2). The pre-P32 key hashed only market state,
+// so two runs differing only in model or prompt collided on a shared
+// cache and silently replayed each other's decisions — a "model
+// comparison" compared a run with itself. Credentials are never
+// included; the strategy config enters only as marshaled JSON fed
+// into the hash.
+func (r *Runner) cacheIdentity() string {
+	h := sha256.New()
+	fmt.Fprintf(h, "provider=%s\nmodel=%s\n", r.cfg.AICfg.Provider, r.cfg.AICfg.Model)
+	fmt.Fprintf(h, "template=%q\ncustom=%q\noverride=%v\n", r.cfg.PromptTemplate, r.cfg.CustomPrompt, r.cfg.OverrideBasePrompt)
+	if sc := r.cfg.ToStrategyConfig(); sc != nil {
+		if raw, err := json.Marshal(sc); err == nil {
+			h.Write(raw)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func computeCacheKey(ctx *kernel.Context, variant string, ts int64, identity string) (string, error) {
 	if ctx == nil {
 		return "", fmt.Errorf("context is nil")
 	}
 	payload := struct {
-		Variant        string                   `json:"variant"`
-		Timestamp      int64                    `json:"ts"`
-		CurrentTime    string                   `json:"current_time"`
+		Variant        string                 `json:"variant"`
+		Identity       string                 `json:"identity"`
+		Timestamp      int64                  `json:"ts"`
+		CurrentTime    string                 `json:"current_time"`
 		Account        kernel.AccountInfo     `json:"account"`
 		Positions      []kernel.PositionInfo  `json:"positions"`
 		CandidateCoins []kernel.CandidateCoin `json:"candidate_coins"`
-		MarketData     map[string]market.Data   `json:"market"`
-		MarginUsedPct  float64                  `json:"margin_used_pct"`
-		Runtime        int                      `json:"runtime_minutes"`
-		CallCount      int                      `json:"call_count"`
+		MarketData     map[string]market.Data `json:"market"`
+		MarginUsedPct  float64                `json:"margin_used_pct"`
+		Runtime        int                    `json:"runtime_minutes"`
+		CallCount      int                    `json:"call_count"`
 	}{
 		Variant:        variant,
+		Identity:       identity,
 		Timestamp:      ts,
 		CurrentTime:    ctx.CurrentTime,
 		Account:        ctx.Account,

@@ -99,7 +99,7 @@ describe('evaluateRiskWarnings — risk/reward boundaries', () => {
     expect(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 0 }))).toEqual([])
   })
 
-  it('is red in (0, 1), amber in [1, 1.5], silent in (1.5, 5], amber above 5', () => {
+  it('is red in (0, 1), amber in [1, 1.5], silent in (1.5, 4], amber above 4', () => {
     expect(keys(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 0.8 })))).toEqual([
       'risk_control.min_risk_reward_ratio:red:riskRewardBelowOneRed',
     ])
@@ -110,7 +110,11 @@ describe('evaluateRiskWarnings — risk/reward boundaries', () => {
       'risk_control.min_risk_reward_ratio:amber:riskRewardLowAmber',
     ])
     expect(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 3 }))).toEqual([])
-    expect(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 5 }))).toEqual([])
+    expect(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 4 }))).toEqual([])
+    // P32/#87: the (4, 5] band used to be silent; it now warns like >5.
+    expect(keys(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 4.5 })))).toEqual([
+      'risk_control.min_risk_reward_ratio:amber:riskRewardHighAmber',
+    ])
     expect(keys(evaluateRiskWarnings(riskCfg({ min_risk_reward_ratio: 5.1 })))).toEqual([
       'risk_control.min_risk_reward_ratio:amber:riskRewardHighAmber',
     ])
@@ -173,6 +177,15 @@ describe('evaluateRiskWarnings — ai500 weights', () => {
     expect(keys(mixed)).toEqual([
       'coin_source.ai500_weights.momentum_24h:amber:weightDominantAmber',
     ])
+  })
+
+  it('clamps negative weights to 0 like the backend before share checks (P32/#88)', () => {
+    // Raw sum: -0.5 + 0.65 + 0.3 + 0.05 + 0.1 = 0.6 → momentum share
+    // 108% would falsely warn dominant. Backend clamps liquidity to
+    // 0 first: total 1.1, share 59% — silent.
+    expect(
+      evaluateRiskWarnings(weightsCfg({ liquidity: -0.5, momentum_24h: 0.65 }))
+    ).toEqual([])
   })
 
   it('flags all-zero weights as invalid (red)', () => {

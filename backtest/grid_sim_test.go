@@ -337,8 +337,15 @@ func TestGridSnapshotRestore(t *testing.T) {
 }
 
 // TestGridBacktestEndToEnd drives a full grid run through the Manager
-// (file storage, no AI): the scenario-A bars must complete with two
+// (file storage, no AI): the scenario-A bars must complete with
 // grid_level_fill round trips and a self-consistent final equity.
+// The run config uses the documented grid contract (5–50 levels,
+// P32/#22): BacktestConfig.Validate clamps grid configs into those
+// bounds, so this fixture posts 5 levels over the scenario-A bounds
+// (90–110, 60 USD per level). Hand-computed events: L2 buy @100;
+// L2 exit @105 (+3), L3 sell @105, L4 sell @110; L4 exit @105
+// (+2.7273), L3 exit @100 (+2.8571), L2 buy @100 — 7 events, 3
+// closes, realized 8.584416, one long lot left open at entry.
 func TestGridBacktestEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
 	wd, err := os.Getwd()
@@ -369,7 +376,15 @@ func TestGridBacktestEndToEnd(t *testing.T) {
 		FeeBps:               0,
 		SlippageBps:          0,
 		Leverage:             LeverageConfig{BTCETHLeverage: 5, AltcoinLeverage: 5},
-		GridConfig:           gridTestCfg(),
+		GridConfig: &store.GridStrategyConfig{
+			Symbol:          "BTCUSDT",
+			GridCount:       5,
+			TotalInvestment: 300,
+			Leverage:        1,
+			UpperPrice:      110,
+			LowerPrice:      90,
+			Distribution:    "uniform",
+		},
 	}
 
 	origLoader := dataFeedLoader
@@ -394,8 +409,8 @@ func TestGridBacktestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load trades: %v", err)
 	}
-	if len(trades) != 5 {
-		t.Fatalf("trade events = %d, want 5: %+v", len(trades), trades)
+	if len(trades) != 7 {
+		t.Fatalf("trade events = %d, want 7: %+v", len(trades), trades)
 	}
 	fills := 0
 	var realizedSum float64
@@ -405,16 +420,16 @@ func TestGridBacktestEndToEnd(t *testing.T) {
 			realizedSum += tr.RealizedPnL
 		}
 	}
-	if fills != 2 {
-		t.Errorf("grid_level_fill closes = %d, want 2", fills)
+	if fills != 3 {
+		t.Errorf("grid_level_fill closes = %d, want 3", fills)
 	}
 
 	metrics, err := mgr.GetMetrics(cfg.RunID)
 	if err != nil {
 		t.Fatalf("metrics: %v", err)
 	}
-	if metrics.Trades != 2 {
-		t.Errorf("metrics.Trades = %d, want 2", metrics.Trades)
+	if metrics.Trades != 3 {
+		t.Errorf("metrics.Trades = %d, want 3", metrics.Trades)
 	}
 
 	equity, err := mgr.LoadEquity(cfg.RunID, fixtureTF, 1000)
@@ -430,7 +445,7 @@ func TestGridBacktestEndToEnd(t *testing.T) {
 	if !approxEq(lastEq, 10000+realizedSum) {
 		t.Errorf("final equity = %v, want %v (initial + realized)", lastEq, 10000+realizedSum)
 	}
-	if !approxEq(lastEq, 10019.090909) {
-		t.Errorf("final equity = %v, want 10019.090909", lastEq)
+	if !approxEq(lastEq, 10008.584416) {
+		t.Errorf("final equity = %v, want 10008.584416", lastEq)
 	}
 }

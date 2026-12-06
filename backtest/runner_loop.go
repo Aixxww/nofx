@@ -119,7 +119,7 @@ func (r *Runner) stepOnce() error {
 			cacheKey     string
 		)
 		if r.aiCache != nil {
-			if key, err := computeCacheKey(ctx, r.cfg.PromptVariant, ts); err == nil {
+			if key, err := computeCacheKey(ctx, r.cfg.PromptVariant, ts, r.cacheIdentity()); err == nil {
 				cacheKey = key
 				if cached, ok := r.aiCache.Get(cacheKey); ok {
 					fullDecision = cached

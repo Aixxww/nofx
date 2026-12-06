@@ -44,8 +44,11 @@ export const RISK_WARNING_THRESHOLDS = {
   riskRewardRedBelow: 1,
   /** Risk/reward in [1, 1.5] is amber (thin reward for the risk). */
   riskRewardAmberUpTo: 1.5,
-  /** Risk/reward above this is amber (gate so strict it rarely opens). */
-  riskRewardAmberAbove: 5,
+  /** Risk/reward above this is amber (gate so strict it rarely opens).
+   * P32/#87: lowered from 5 to 4 — the (4,5] band previously drew no
+   * warning at all, yet a gate that strict rejects nearly every
+   * realistic geometry. */
+  riskRewardAmberAbove: 4,
   /** Entry confidence below this is amber. */
   confidenceAmberBelow: 50,
   /** A single ai500 weight above this is red — weights are ratios
@@ -214,7 +217,10 @@ export function evaluateRiskWarnings(
     // values merged over the P28 defaults), matching the kernel.
     const effective = AI500_WEIGHT_COMPONENTS.map((component) => {
       const value = weights[component]
-      return finite(value) ? value : AI500_DEFAULT_WEIGHTS[component]
+      // P32/#88: mirror the backend normalization — negative weights
+      // are clamped to 0 there, so they must not distort the all-zero
+      // and dominance checks here.
+      return finite(value) ? Math.max(0, value) : AI500_DEFAULT_WEIGHTS[component]
     })
     const total = effective.reduce((sum, v) => sum + v, 0)
     if (total <= 0) {

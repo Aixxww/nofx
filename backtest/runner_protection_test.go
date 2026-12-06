@@ -126,6 +126,17 @@ func runProtectionScenario(t *testing.T, runID string, bars []barSpec, script []
 	cfg.AICfg.APIKey = "fixture-key"
 	cfg.AICfg.Model = "fixture-model"
 
+	// P32/#1: the RR gate now values decisions at the real market
+	// price. These scenarios exercise SL/TP protection mechanics
+	// with 2:1 geometries that the default template's 3:1 gate
+	// rejects before protection can engage (they previously passed
+	// only because the old gate fabricated a constant 4.0 ratio).
+	// Turn the gate explicitly off for this harness — the gate
+	// itself is covered by the kernel P32 tests.
+	sc := cfg.ToStrategyConfig()
+	sc.RiskControl.MinRiskRewardRatio = 0
+	cfg.SetLoadedStrategy(sc)
+
 	fake := &fixtureAIClient{script: script}
 	fixtureState.mu.Lock()
 	fixtureState.client = fake

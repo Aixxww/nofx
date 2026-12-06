@@ -134,6 +134,11 @@ func (r *Runner) updateGridState(ts int64, equity, unrealized, marginUsed float6
 		// Surface the halt reason through the run summary note (the
 		// run itself completes normally unless equity is exhausted).
 		r.state.LiquidationNote = note
+	} else if r.state.LiquidationNote != "" && !r.state.Liquidated {
+		// P32/#74: a lifted halt must clear the note — it used to
+		// stick for the rest of the run (and mask the real
+		// liquidation reason if equity later ran out).
+		r.state.LiquidationNote = ""
 	}
 	if equity <= 0 {
 		r.state.Liquidated = true
