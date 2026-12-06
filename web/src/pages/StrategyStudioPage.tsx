@@ -13,6 +13,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  TriangleAlert,
   Upload,
   X,
 } from 'lucide-react'
@@ -40,6 +41,13 @@ import type {
   StrategyConfig,
 } from '../types'
 import { launchAutopilot } from '../lib/launch/launchAutopilot'
+import {
+  evaluateRiskWarnings,
+  riskWarningText,
+  worstRiskWarningLevel,
+  type RiskWarning,
+} from '../lib/riskWarnings'
+import { t as translate, type Language } from '../i18n/translations'
 import type { MarketSymbol } from '../lib/api/data'
 import { buildDashboardPath, ROUTES } from '../router/paths'
 
@@ -375,6 +383,7 @@ function defaultCoinSource(
     ai500_direction: source?.ai500_direction,
     ai500_patterns: source?.ai500_patterns,
     ai500_exclude_overheated: source?.ai500_exclude_overheated,
+    ai500_exclude_top_gainer: source?.ai500_exclude_top_gainer,
     ai500_tiered: source?.ai500_tiered,
     use_oi_top: sourceType === 'oi_top',
     oi_top_limit: source?.oi_top_limit ?? 0,
@@ -604,6 +613,48 @@ export function StrategyStudioPage() {
         ? coinSource?.oi_top_limit
         : coinSource?.oi_low_limit
   const activeProfile = profileFromRisk(risk)
+
+  // P31 abnormal-value warnings over the working config (shared
+  // evaluator in lib/riskWarnings). Advisory only: they highlight the
+  // offending fields and fill the summary bar — saving is never
+  // disabled because of them.
+  const riskWarnings = useMemo(
+    () => evaluateRiskWarnings(editingConfig),
+    [editingConfig]
+  )
+  const warningsByField = useMemo(() => {
+    const map = new Map<string, RiskWarning[]>()
+    for (const warning of riskWarnings) {
+      const list = map.get(warning.field)
+      if (list) list.push(warning)
+      else map.set(warning.field, [warning])
+    }
+    return map
+  }, [riskWarnings])
+  // Full border-color class for an input: the neutral border normally,
+  // the warning level's color when the field has warnings.
+  const warnBorderClass = (field: string) => {
+    const list = warningsByField.get(field)
+    if (!list || list.length === 0) return 'border-[rgba(25,36,52,0.14)]'
+    return list.some((w) => w.level === 'red')
+      ? 'border-nofx-danger'
+      : 'border-amber-500'
+  }
+  const renderFieldWarnings = (field: string) => {
+    const list = warningsByField.get(field)
+    if (!list || list.length === 0) return null
+    return list.map((warning, i) => (
+      <span
+        key={`${warning.messageKey}-${i}`}
+        className={`flex items-start gap-1 text-[11px] leading-snug ${
+          warning.level === 'red' ? 'text-nofx-danger' : 'text-amber-600'
+        }`}
+      >
+        <TriangleAlert className="mt-px h-3 w-3 shrink-0" />
+        <span>{riskWarningText(warning, language as Language)}</span>
+      </span>
+    ))
+  }
 
   const visibleSymbols = useMemo(() => {
     // 'all' keeps the page's historical default view (TradeFi board, crypto
@@ -1702,6 +1753,48 @@ export function StrategyStudioPage() {
                 </div>
               </section>
 
+              {/* P31 abnormal-value warning summary. Advisory only —
+                  it never disables the save buttons above. */}
+              {!isGrid && riskWarnings.length > 0 ? (
+                <section
+                  className={`rounded-lg border p-4 ${
+                    worstRiskWarningLevel(riskWarnings) === 'red'
+                      ? 'border-nofx-danger/50 bg-nofx-danger/10'
+                      : 'border-amber-500/50 bg-amber-500/10'
+                  }`}
+                >
+                  <div
+                    className={`mb-2 flex items-center gap-2 text-sm font-semibold ${
+                      worstRiskWarningLevel(riskWarnings) === 'red'
+                        ? 'text-nofx-danger'
+                        : 'text-amber-600'
+                    }`}
+                  >
+                    <TriangleAlert className="h-4 w-4 shrink-0" />
+                    {translate('p31.riskWarnings.summaryTitle', language as Language, {
+                      count: riskWarnings.length,
+                    })}
+                  </div>
+                  <ul className="space-y-1">
+                    {riskWarnings.map((warning, i) => (
+                      <li
+                        key={`${warning.field}-${warning.messageKey}-${i}`}
+                        className={`text-xs leading-snug ${
+                          warning.level === 'red'
+                            ? 'text-nofx-danger'
+                            : 'text-amber-600'
+                        }`}
+                      >
+                        {riskWarningText(warning, language as Language)}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-[11px] leading-snug text-nofx-text-muted">
+                    {translate('p31.riskWarnings.summaryNote', language as Language)}
+                  </p>
+                </section>
+              ) : null}
+
               {/* Publish to the strategy market (P24b). The flags ride the
                   normal save flow (PUT /strategies/:id carries is_public /
                   config_visible); the public payload is whitelist-serialized
@@ -2007,11 +2100,13 @@ export function StrategyStudioPage() {
                             onChange={(event) =>
                               setAI500Weight(field.key, event.target.value)
                             }
-                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                            className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass(`coin_source.ai500_weights.${field.key}`)}`}
                           />
+                          {renderFieldWarnings(`coin_source.ai500_weights.${field.key}`)}
                         </label>
                       ))}
                     </div>
+                    {renderFieldWarnings('coin_source.ai500_weights')}
                     <div className="mb-4 flex items-center gap-3">
                       <span className="text-[11px] leading-snug text-nofx-text-muted">
                         {text(
@@ -2130,6 +2225,13 @@ export function StrategyStudioPage() {
                             zhDesc: '波动分位 ≤20% 且 OI 变化分位 ≥70%。',
                             enDesc: 'Volatility percentile ≤20% and OI change percentile ≥70%.',
                           },
+                          {
+                            tag: 'top_gainer',
+                            zh: '涨幅榜前三',
+                            en: 'Top-3 gainers',
+                            zhDesc: '本轮全池按 24h 涨幅排名的前三名（涨幅须为正）。这类币常伴随逼空、死猫跳或到顶派发等形态机会。',
+                            enDesc: 'The round’s pool-wide top 3 by 24h gain (gain must be positive). These often carry squeeze, dead-cat or distribution setups.',
+                          },
                         ] as const
                       ).map((option) => {
                         const checked = (
@@ -2182,6 +2284,32 @@ export function StrategyStudioPage() {
                             language,
                             '24h 动量分位 ≥90% 且资金费分位 ≥90% 的候选命中即剔除，不参与上面的入选筛选。',
                             'Candidates with 24h momentum percentile ≥90% and funding percentile ≥90% are removed outright; this is an exclusion, not one of the include screens above.'
+                          )}
+                        </span>
+                      </span>
+                    </label>
+                    <label className="mb-3 flex cursor-pointer items-start gap-3 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg p-3">
+                      <input
+                        type="checkbox"
+                        checked={!!coinSource.ai500_exclude_top_gainer}
+                        onChange={(event) =>
+                          patchCoinSource({
+                            ai500_exclude_top_gainer: event.target.checked
+                              ? true
+                              : undefined,
+                          })
+                        }
+                        className="mt-0.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-nofx-text">
+                          {text(language, '涨幅榜前三（排除项）', 'Top-3 gainers (exclusion)')}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '本轮 24h 涨幅前三的候选命中即剔除。若同时在上方勾选了「涨幅榜前三」入选筛选，排除优先（先剔除、后筛选）。',
+                            'Candidates in the round’s top 3 by 24h gain are removed outright. If “Top-3 gainers” is also checked as an include screen above, the exclusion wins (exclusions run first).'
                           )}
                         </span>
                       </span>
@@ -3141,8 +3269,9 @@ export function StrategyStudioPage() {
                               })
                             }
                           }}
-                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.btc_eth_max_leverage')}`}
                         />
+                        {renderFieldWarnings('risk_control.btc_eth_max_leverage')}
                       </label>
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
@@ -3175,8 +3304,9 @@ export function StrategyStudioPage() {
                               })
                             }
                           }}
-                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.altcoin_max_leverage')}`}
                         />
+                        {renderFieldWarnings('risk_control.altcoin_max_leverage')}
                       </label>
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
@@ -3208,8 +3338,9 @@ export function StrategyStudioPage() {
                               })
                             }
                           }}
-                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.max_margin_usage')}`}
                         />
+                        {renderFieldWarnings('risk_control.max_margin_usage')}
                         <span className="block text-[11px] leading-snug text-nofx-text-muted">
                           {text(
                             language,
@@ -3249,8 +3380,9 @@ export function StrategyStudioPage() {
                               })
                             }
                           }}
-                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.min_risk_reward_ratio')}`}
                         />
+                        {renderFieldWarnings('risk_control.min_risk_reward_ratio')}
                         <span className="block text-[11px] leading-snug text-nofx-text-muted">
                           {text(
                             language,
@@ -3396,8 +3528,9 @@ export function StrategyStudioPage() {
                               })
                             }
                           }}
-                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.min_confidence')}`}
                         />
+                        {renderFieldWarnings('risk_control.min_confidence')}
                       </label>
                     </div>
                   </div>

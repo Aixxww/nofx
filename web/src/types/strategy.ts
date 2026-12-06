@@ -125,8 +125,9 @@ export interface CoinSourceConfig {
   // P28 weights, pooled percentiles, both directions, no pattern screens)
   ai500_weights?: AI500ScoreWeights;
   ai500_direction?: 'both' | 'long_only' | 'long_short_split';
-  ai500_patterns?: string[];   // include screens: strong_breakout | trend_continuation | oversold_bounce | squeeze_setup
+  ai500_patterns?: string[];   // include screens: strong_breakout | trend_continuation | oversold_bounce | squeeze_setup | top_gainer
   ai500_exclude_overheated?: boolean;
+  ai500_exclude_top_gainer?: boolean;  // P31: exclusion for the top_gainer tag; wins over the include screen when both are set
   ai500_tiered?: boolean;
   use_oi_top: boolean;
   oi_top_limit?: number;
