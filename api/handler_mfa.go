@@ -243,6 +243,25 @@ func (s *Server) handleMFAEnable(c *gin.Context) {
 	}
 	data, _ := json.Marshal(hashes)
 	now := time.Now().UTC()
+	// Session refresh BEFORE the commit (P32/#112): enabling MFA
+	// invalidates every previously issued session (M3e), so bump the
+	// AuthVersion and mint the fresh token first. If Activate then
+	// fails or conflicts, the account is left with MFA still OFF and
+	// sessions invalidated — the user simply signs in again and
+	// retries. The old order committed Activate first, so a failure
+	// afterwards stranded the account with MFA enabled, the one-time
+	// recovery codes never delivered, and old sessions never
+	// invalidated.
+	newVersion, e := s.store.User().BumpAuthVersion(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
+		return
+	}
+	token, e := auth.GenerateJWT(uid, user.Email, newVersion)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
+		return
+	}
 	// Atomic promotion, guarded on the verified pending secret: if a
 	// disable or a fresher setup landed in between, this misses and the
 	// enable is refused instead of resurrecting stale state. The
@@ -257,8 +276,114 @@ func (s *Server) handleMFAEnable(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "MFA setup changed while enabling; please start over"})
 		return
 	}
-	// Enabling MFA invalidates every previously issued session (M3e);
-	// return a fresh token at the new version so THIS session survives.
+	c.JSON(http.StatusOK, gin.H{"message": "MFA enabled", "recovery_codes": raw, "token": token})
+}
+
+// mfaDisableAttempts rate-limits MFA-disable code guesses per user
+// (P32/#13). The disable endpoint is authenticated, but a stolen
+// session must not get unlimited TOTP guesses: claims are counted
+// BEFORE evaluation under the same lock discipline as login
+// challenges (M3b), capped at maxMFAAttempts per window.
+var mfaDisableAttempts = struct {
+	sync.Mutex
+	m map[string]*disableAttemptWindow
+}{m: make(map[string]*disableAttemptWindow)}
+
+type disableAttemptWindow struct {
+	Count     int
+	ExpiresAt time.Time
+}
+
+// claimMFADisableAttempt counts one disable attempt for the user.
+// ok=false means the cap for the current window is already reached and
+// the caller must refuse WITHOUT evaluating the code.
+func claimMFADisableAttempt(uid string) bool {
+	now := time.Now()
+	mfaDisableAttempts.Lock()
+	defer mfaDisableAttempts.Unlock()
+	w, exists := mfaDisableAttempts.m[uid]
+	if !exists || now.After(w.ExpiresAt) {
+		mfaDisableAttempts.m[uid] = &disableAttemptWindow{Count: 1, ExpiresAt: now.Add(5 * time.Minute)}
+		return true
+	}
+	if w.Count >= maxMFAAttempts {
+		return false
+	}
+	w.Count++
+	return true
+}
+
+func resetMFADisableAttempts(uid string) {
+	mfaDisableAttempts.Lock()
+	delete(mfaDisableAttempts.m, uid)
+	mfaDisableAttempts.Unlock()
+}
+
+func (s *Server) handleMFADisable(c *gin.Context) {
+	var r struct {
+		Code     string `json:"code"`
+		Password string `json:"password"`
+	}
+	if c.ShouldBindJSON(&r) != nil || strings.TrimSpace(r.Code) == "" || r.Password == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Authenticator code and password are required"})
+		return
+	}
+	uid := c.GetString("user_id")
+
+	// Re-authentication (P32/#13): disabling a second factor mirrors
+	// enable's rigor — a bare (possibly stolen) session token is not
+	// enough; the password must be presented too.
+	user, e := s.store.User().GetByID(uid)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load account"})
+		return
+	}
+	if !auth.CheckPassword(r.Password, user.PasswordHash) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid password"})
+		return
+	}
+
+	cfg, e := s.mfaConfig(uid)
+	if e != nil || cfg == nil || !cfg.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "MFA is not enabled"})
+		return
+	}
+
+	// Claim the attempt BEFORE evaluating the code (M3b discipline).
+	if !claimMFADisableAttempt(uid) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many invalid codes; try again later"})
+		return
+	}
+
+	secret, e := s.decryptMFASecret(cfg)
+	if e != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid authenticator code"})
+		return
+	}
+	// One-use step semantics (P32/#13): the code must win the same
+	// AdvanceTOTPStep CAS the login path uses — a code already consumed
+	// at login (or by an earlier disable attempt) inside its validity
+	// window can never disable MFA. The old handler used validTOTP
+	// only, so any code replayed within ±1 step worked.
+	step, ok := matchTOTPStep(secret, r.Code, time.Now())
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid authenticator code"})
+		return
+	}
+	advanced, aerr := s.store.MFA().AdvanceTOTPStep(uid, step)
+	if aerr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify authenticator code"})
+		return
+	}
+	if !advanced {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Authenticator code already used; wait for a new code"})
+		return
+	}
+
+	// Bump + mint BEFORE the destructive write (P32/#112 discipline):
+	// if anything below fails, the account is left with MFA still on
+	// and sessions invalidated — a forced re-login — never with MFA
+	// half-removed.
 	newVersion, e := s.store.User().BumpAuthVersion(uid)
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
@@ -267,51 +392,13 @@ func (s *Server) handleMFAEnable(c *gin.Context) {
 	token, e := auth.GenerateJWT(uid, user.Email, newVersion)
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "MFA enabled", "recovery_codes": raw, "token": token})
-}
-
-func (s *Server) handleMFADisable(c *gin.Context) {
-	var r struct {
-		Code string `json:"code"`
-	}
-	if c.ShouldBindJSON(&r) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Code is required"})
-		return
-	}
-	uid := c.GetString("user_id")
-	cfg, e := s.mfaConfig(uid)
-	if e != nil || cfg == nil || !cfg.Enabled {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "MFA is not enabled"})
-		return
-	}
-	secret, e := s.decryptMFASecret(cfg)
-	if e != nil || !validTOTP(secret, r.Code, time.Now()) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid authenticator code"})
 		return
 	}
 	if e = s.store.MFA().Disable(uid); e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to disable MFA"})
 		return
 	}
-	// Disabling MFA invalidates every previously issued session (M3e);
-	// return a fresh token at the new version so THIS session survives.
-	newVersion, e := s.store.User().BumpAuthVersion(uid)
-	if e != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
-		return
-	}
-	user, e := s.store.User().GetByID(uid)
-	if e != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
-		return
-	}
-	token, e := auth.GenerateJWT(uid, user.Email, newVersion)
-	if e != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to refresh session"})
-		return
-	}
+	resetMFADisableAttempts(uid)
 	c.JSON(http.StatusOK, gin.H{"message": "MFA disabled", "token": token})
 }
 
@@ -408,22 +495,29 @@ func (s *Server) handleMFALoginVerify(c *gin.Context) {
 		if step, isTOTP := matchTOTPStep(secret, r.Code, time.Now()); isTOTP {
 			advanced, aerr := s.store.MFA().AdvanceTOTPStep(ch.UserID, step)
 			valid = aerr == nil && advanced
-		} else {
-			// Recovery code: consume it with a compare-and-swap on the
-			// stored hash list (P26, M3c). If a concurrent request spent
-			// the code first, or a disable wiped the list, or the write
-			// fails, the login FAILS — the code is never honored twice
-			// and a save error is never swallowed.
-			var hs []string
-			_ = json.Unmarshal([]byte(cfg.RecoveryCodesJSON), &hs)
-			for i, h := range hs {
-				if bcrypt.CompareHashAndPassword([]byte(h), []byte(strings.ToUpper(strings.TrimSpace(r.Code)))) == nil {
-					rest := append(hs[:i:i], hs[i+1:]...)
-					b, _ := json.Marshal(rest)
-					consumed, cerr := s.store.MFA().ConsumeRecoveryCodes(ch.UserID, cfg.RecoveryCodesJSON, string(b))
-					valid = cerr == nil && consumed
-					break
-				}
+		}
+	}
+	if !valid {
+		// Recovery code: consume it with a compare-and-swap on the
+		// stored hash list (P26, M3c). If a concurrent request spent
+		// the code first, or a disable wiped the list, or the write
+		// fails, the login FAILS — the code is never honored twice
+		// and a save error is never swallowed.
+		// P32/#113: this path must NOT depend on the TOTP secret
+		// decrypting — recovery codes are bcrypt hashes precisely so
+		// they still work when the secret ciphertext is damaged or
+		// the key rotated, which is exactly the situation they exist
+		// for. (Pre-P32 the whole block sat inside the decrypt-
+		// success branch and the claimed attempt was simply burned.)
+		var hs []string
+		_ = json.Unmarshal([]byte(cfg.RecoveryCodesJSON), &hs)
+		for i, h := range hs {
+			if bcrypt.CompareHashAndPassword([]byte(h), []byte(strings.ToUpper(strings.TrimSpace(r.Code)))) == nil {
+				rest := append(hs[:i:i], hs[i+1:]...)
+				b, _ := json.Marshal(rest)
+				consumed, cerr := s.store.MFA().ConsumeRecoveryCodes(ch.UserID, cfg.RecoveryCodesJSON, string(b))
+				valid = cerr == nil && consumed
+				break
 			}
 		}
 	}
@@ -437,6 +531,23 @@ func (s *Server) handleMFALoginVerify(c *gin.Context) {
 		return
 	}
 	dropMFAChallenge(r.MFAToken)
+	// P32/#114: re-check the account's CURRENT AuthVersion before
+	// minting the token. The challenge carries the version from
+	// password-login time; a password change (or an MFA enable/disable)
+	// inside the 5-minute window bumps it, and a token minted at the
+	// stale version would be instantly rejected — while the TOTP step
+	// or recovery code has already been consumed. Refuse cleanly so
+	// the user signs in again instead of burning a code for a dead
+	// token.
+	current, e := s.store.User().GetByID(ch.UserID)
+	if e != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load account"})
+		return
+	}
+	if current.AuthVersion != ch.AuthVersion {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Session changed during verification; sign in again", "reason": "session_changed"})
+		return
+	}
 	token, e := auth.GenerateJWT(ch.UserID, ch.Email, ch.AuthVersion)
 	if e != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create session"})

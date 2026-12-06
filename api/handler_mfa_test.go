@@ -120,6 +120,19 @@ func nextStepTOTP(t *testing.T, secret string) string {
 	return code
 }
 
+// waitForFreshTOTPStep sleeps until the next 30s step boundary (plus a
+// small margin). One-use step semantics (P32/#13) mean that once the
+// enable step N and the login step N+1 are consumed, NO code inside
+// the current ±1 window can ever advance the CAS again — a further
+// consumer (e.g. a successful disable) must wait for a fresh step,
+// exactly like a real user waiting for their authenticator to roll.
+func waitForFreshTOTPStep(t *testing.T) {
+	t.Helper()
+	now := time.Now()
+	next := time.Unix((now.Unix()/30+1)*30, 0).Add(300 * time.Millisecond)
+	time.Sleep(time.Until(next))
+}
+
 // --- TOTP core ---------------------------------------------------------------
 
 // RFC 6238 Appendix B test vectors (SHA-1, secret "12345678901234567890").
@@ -279,12 +292,23 @@ func TestMFAFullFlow(t *testing.T) {
 		t.Fatalf("fifth wrong code on the challenge: got %d %v", code, resp)
 	}
 
-	// 10. Disable requires a valid code; afterwards login is direct again.
-	code, _ = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": wrongTOTP(t, secret)}, authCtx, nil)
+	// 10. Disable requires password re-authentication AND a fresh
+	// TOTP code (P32/#13); afterwards login is direct again.
+	code, _ = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": wrongTOTP(t, secret), "password": password}, authCtx, nil)
 	if code != http.StatusBadRequest {
 		t.Fatalf("disable with wrong code: got %d, want 400", code)
 	}
-	code, _ = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": currentTOTP(t, secret)}, authCtx, nil)
+	code, _ = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": currentTOTP(t, secret), "password": "not the password"}, authCtx, nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("disable with wrong password: got %d, want 401", code)
+	}
+	// The successful disable must wait for a FRESH step: enable
+	// consumed step N and login verify consumed N+1, and P32/#13
+	// codes are one-use across endpoints (monotone CAS) — no code in
+	// the then-current window can ever succeed again. After the
+	// roll, nextStepTOTP is unconsumed and inside the window.
+	waitForFreshTOTPStep(t)
+	code, _ = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": nextStepTOTP(t, secret), "password": password}, authCtx, nil)
 	if code != http.StatusOK {
 		t.Fatalf("disable: got %d", code)
 	}
@@ -589,7 +613,10 @@ func TestMFAAuthVersionBump(t *testing.T) {
 		t.Fatalf("enable must bump AuthVersion: %d -> %d", v0, v1)
 	}
 
-	code, resp = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": currentTOTP(t, secret)}, authCtx, nil)
+	// P32/#13: disable requires the password and a FRESH code — the
+	// enable step was consumed by enable's own CAS, so the next step
+	// is used here.
+	code, resp = callP24bHandler(t, s.handleMFADisable, map[string]string{"code": nextStepTOTP(t, secret), "password": password}, authCtx, nil)
 	if code != http.StatusOK {
 		t.Fatalf("disable: got %d %v", code, resp)
 	}
