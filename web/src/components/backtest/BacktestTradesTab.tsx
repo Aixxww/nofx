@@ -19,8 +19,8 @@ function TradeTimeline({ trades }: { trades: BacktestTradeEvent[] }) {
   return (
     <div className="space-y-2 max-h-[400px] overflow-y-auto pr-2">
       {recentTrades.map((trade, idx) => {
-        const isOpen = trade.action.includes('open')
-        const isLong = trade.action.includes('long')
+        const isOpen = trade.action.includes('open') || trade.action === 'grid_buy' || trade.action === 'grid_sell'
+        const isLong = trade.action.includes('long') || trade.action === 'grid_buy' || trade.side === 'long'
         const bgColor = isOpen ? 'rgba(14, 203, 129, 0.1)' : 'rgba(246, 70, 93, 0.1)'
         const borderColor = isOpen ? 'rgba(14, 203, 129, 0.3)' : 'rgba(246, 70, 93, 0.3)'
         const iconColor = isOpen ? '#0ECB81' : '#F6465D'
@@ -55,6 +55,14 @@ function TradeTimeline({ trades }: { trades: BacktestTradeEvent[] }) {
                 >
                   {trade.action.replace('_', ' ').toUpperCase()}
                 </span>
+                {trade.close_reason && (
+                  <span
+                    className="px-2 py-0.5 rounded text-xs font-medium"
+                    style={{ background: 'rgba(240, 185, 11, 0.15)', color: '#F0B90B' }}
+                  >
+                    {trade.close_reason.replace(/_/g, ' ').toUpperCase()}
+                  </span>
+                )}
                 {trade.leverage && (
                   <span className="text-xs" style={{ color: 'var(--color-nofx-text-muted)' }}>
                     {trade.leverage}x

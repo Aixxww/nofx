@@ -81,6 +81,7 @@ export interface BacktestTradeEvent {
   cycle: number;
   position_after: number;
   liquidation: boolean;
+  close_reason?: string;
   note?: string;
 }
 

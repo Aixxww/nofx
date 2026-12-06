@@ -213,6 +213,11 @@ export function BacktestConfigForm({
                     </option>
                   ))}
                 </select>
+                {selectedStrategy?.config?.strategy_type === 'grid_trading' && (
+                  <div className="mt-2 p-2 rounded text-xs" style={{ background: 'rgba(240,185,11,0.1)', border: '1px solid rgba(240,185,11,0.2)', color: 'var(--color-nofx-gold)' }}>
+                    {globalT('backtestConfigForm.gridStrategyHint', lang)}
+                  </div>
+                )}
                 {formState.strategyId && coinSourceDescription && (
                   <div className="mt-2 p-2 rounded" style={{ background: 'rgba(240,185,11,0.1)', border: '1px solid rgba(240,185,11,0.2)' }}>
                     <div className="flex items-center gap-2 text-xs">
