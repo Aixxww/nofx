@@ -160,9 +160,9 @@ func computeFactorPcts(features []symbolFeatures, tiered bool) factorPcts {
 		return out
 	}
 	return factorPcts{
-		liq: get(func(f symbolFeatures) (float64, bool) { return f.liquidity, true }),
+		liq:   get(func(f symbolFeatures) (float64, bool) { return f.liquidity, true }),
 		mom24: get(func(f symbolFeatures) (float64, bool) { return f.momentum24h, true }),
-		vol: get(func(f symbolFeatures) (float64, bool) { return f.volatility, true }),
+		vol:   get(func(f symbolFeatures) (float64, bool) { return f.volatility, true }),
 		mom1h: get(func(f symbolFeatures) (float64, bool) {
 			if f.momentum1h == nil {
 				return 0, false

@@ -26,8 +26,8 @@ import (
 
 // Direction modes for SelectionParams.Direction.
 const (
-	DirectionBoth          = "both"
-	DirectionLongOnly      = "long_only"
+	DirectionBoth           = "both"
+	DirectionLongOnly       = "long_only"
 	DirectionLongShortSplit = "long_short_split"
 )
 
