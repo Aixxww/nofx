@@ -639,6 +639,7 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	timeframes := req.Config.Indicators.Klines.SelectedTimeframes
 	primaryTimeframe := req.Config.Indicators.Klines.PrimaryTimeframe
 	klineCount := req.Config.Indicators.Klines.PrimaryCount
+	timeframeCounts := req.Config.Indicators.Klines.TimeframeCounts
 
 	// If no timeframes selected, use default values
 	if len(timeframes) == 0 {
@@ -664,7 +665,7 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	// Get real market data (using multiple timeframes)
 	marketDataMap := make(map[string]*market.Data)
 	for _, coin := range candidates {
-		data, err := market.GetWithTimeframes(coin.Symbol, timeframes, primaryTimeframe, klineCount)
+		data, err := market.GetWithTimeframeCounts(coin.Symbol, timeframes, primaryTimeframe, klineCount, timeframeCounts)
 		if err != nil {
 			// If getting data for a coin fails, log but continue
 			fmt.Printf("⚠️  Failed to get market data for %s: %v\n", coin.Symbol, err)

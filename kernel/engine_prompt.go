@@ -7,6 +7,7 @@ import (
 	"nofx/provider/costmap"
 	"nofx/provider/localdata"
 	"nofx/store"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -719,7 +720,17 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		displayedCount++
 
 		sourceTags := e.formatCoinSourceTag(coin.Sources)
-		sb.WriteString(fmt.Sprintf("### %d. %s%s\n\n", displayedCount, coin.Symbol, sourceTags))
+		// AI500 pattern tags / board side ride on the candidate header so
+		// the model can gate entries on them (playbook-style prompts refer
+		// to the [patterns: ...] tag explicitly).
+		patternMeta := ""
+		if len(coin.PatternTags) > 0 {
+			patternMeta += fmt.Sprintf(" [patterns: %s]", strings.Join(coin.PatternTags, ", "))
+		}
+		if coin.BoardSide != "" {
+			patternMeta += fmt.Sprintf(" [board: %s]", coin.BoardSide)
+		}
+		sb.WriteString(fmt.Sprintf("### %d. %s%s%s\n\n", displayedCount, coin.Symbol, sourceTags, patternMeta))
 		sb.WriteString(e.formatMarketData(marketData))
 
 		if ctx.QuantDataMap != nil {
@@ -990,57 +1001,150 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 	return sb.String()
 }
 
+// tailFloats returns the last n values of vals (or all of them).
+func tailFloats(vals []float64, n int) []float64 {
+	if len(vals) <= n {
+		return vals
+	}
+	return vals[len(vals)-n:]
+}
+
+// formatCompactPrice renders a price without the precision loss of %.4g
+// (which turns 97123.45 into "9.712e+04" and truncates low-priced
+// altcoins to 4 significant digits). Uses the shortest exact decimal
+// form; only absurd magnitudes fall back to scientific notation.
+func formatCompactPrice(v float64) string {
+	abs := v
+	if abs < 0 {
+		abs = -abs
+	}
+	if abs != 0 && (abs >= 1e15 || abs < 1e-12) {
+		return strconv.FormatFloat(v, 'g', 6, 64)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+
+// formatTailFloats renders the last n values with the precision-
+// preserving compact price format (formatFloatSlice's %.4f would zero
+// out micro-priced altcoin indicators).
+func formatTailFloats(vals []float64, n int) string {
+	tail := tailFloats(vals, n)
+	parts := make([]string, len(tail))
+	for i, v := range tail {
+		parts[i] = formatCompactPrice(v)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// formatCompactVol renders a volume in K/M/B units (volumes are context,
+// not decision prices, so unit compression is safe).
+func formatCompactVol(v float64) string {
+	abs := v
+	if abs < 0 {
+		abs = -abs
+	}
+	switch {
+	case abs >= 1e9:
+		return fmt.Sprintf("%.2fB", v/1e9)
+	case abs >= 1e6:
+		return fmt.Sprintf("%.2fM", v/1e6)
+	case abs >= 1e3:
+		return fmt.Sprintf("%.1fK", v/1e3)
+	default:
+		return fmt.Sprintf("%.1f", v)
+	}
+}
+
 func (e *StrategyEngine) formatTimeframeSeriesData(sb *strings.Builder, data *market.TimeframeSeriesData, indicators store.IndicatorConfig) {
+	var lastClose float64
 	if len(data.Klines) > 0 {
-		sb.WriteString("Time(UTC)      Open      High      Low       Close     Volume\n")
+		lastClose = data.Klines[len(data.Klines)-1].Close
+		// Compact CSV candles: one line per bar, no column padding.
+		sb.WriteString("OHLCV(UTC,O,H,L,C,V):\n")
 		for i, k := range data.Klines {
 			t := time.Unix(k.Time/1000, 0).UTC()
 			timeStr := t.Format("01-02 15:04")
 			marker := ""
 			if i == len(data.Klines)-1 {
-				marker = "  <- current"
+				marker = "*"
 			}
-			sb.WriteString(fmt.Sprintf("%-14s %-9.4f %-9.4f %-9.4f %-9.4f %-12.2f%s\n",
-				timeStr, k.Open, k.High, k.Low, k.Close, k.Volume, marker))
+			sb.WriteString(fmt.Sprintf("%s,%s,%s,%s,%s,%s%s\n",
+				timeStr,
+				formatCompactPrice(k.Open), formatCompactPrice(k.High),
+				formatCompactPrice(k.Low), formatCompactPrice(k.Close),
+				formatCompactVol(k.Volume), marker))
 		}
 		sb.WriteString("\n")
 	} else if len(data.MidPrices) > 0 {
-		sb.WriteString(fmt.Sprintf("Mid prices: %s\n\n", formatFloatSlice(data.MidPrices)))
+		lastClose = data.MidPrices[len(data.MidPrices)-1]
+		sb.WriteString(fmt.Sprintf("Mid(last5): %s\n", formatTailFloats(data.MidPrices, 5)))
 		if indicators.EnableVolume && len(data.Volume) > 0 {
-			sb.WriteString(fmt.Sprintf("Volume: %s\n\n", formatFloatSlice(data.Volume)))
+			sb.WriteString(fmt.Sprintf("Vol(last5): %s\n", formatTailFloats(data.Volume, 5)))
 		}
 	}
 
+	// Indicators are tail-windowed (last 3 values + derived ratios):
+	// the values themselves are computed over the full fetched history
+	// inside the market layer, so the tail carries the current state
+	// without re-printing every bar's worth of series.
 	if indicators.EnableEMA {
+		parts := []string{}
 		if len(data.EMA20Values) > 0 {
-			sb.WriteString(fmt.Sprintf("EMA20: %s\n", formatFloatSlice(data.EMA20Values)))
+			cur := data.EMA20Values[len(data.EMA20Values)-1]
+			dist := ""
+			if lastClose > 0 && cur > 0 {
+				dist = fmt.Sprintf(" (dist %+.2f%%)", (lastClose-cur)/cur*100)
+			}
+			parts = append(parts, fmt.Sprintf("EMA20(last3)=%s%s", formatTailFloats(data.EMA20Values, 3), dist))
 		}
 		if len(data.EMA50Values) > 0 {
-			sb.WriteString(fmt.Sprintf("EMA50: %s\n", formatFloatSlice(data.EMA50Values)))
+			parts = append(parts, fmt.Sprintf("EMA50(last3)=%s", formatTailFloats(data.EMA50Values, 3)))
+		}
+		if len(parts) > 0 {
+			sb.WriteString(strings.Join(parts, " | ") + "\n")
 		}
 	}
 
 	if indicators.EnableMACD && len(data.MACDValues) > 0 {
-		sb.WriteString(fmt.Sprintf("MACD: %s\n", formatFloatSlice(data.MACDValues)))
+		sb.WriteString(fmt.Sprintf("MACD(last3): %s\n", formatTailFloats(data.MACDValues, 3)))
 	}
 
 	if indicators.EnableRSI {
+		parts := []string{}
 		if len(data.RSI7Values) > 0 {
-			sb.WriteString(fmt.Sprintf("RSI7: %s\n", formatFloatSlice(data.RSI7Values)))
+			parts = append(parts, fmt.Sprintf("RSI7(last3)=%s", formatTailFloats(data.RSI7Values, 3)))
 		}
 		if len(data.RSI14Values) > 0 {
-			sb.WriteString(fmt.Sprintf("RSI14: %s\n", formatFloatSlice(data.RSI14Values)))
+			parts = append(parts, fmt.Sprintf("RSI14(last3)=%s", formatTailFloats(data.RSI14Values, 3)))
+		}
+		if len(parts) > 0 {
+			sb.WriteString(strings.Join(parts, " | ") + "\n")
 		}
 	}
 
 	if indicators.EnableATR && data.ATR14 > 0 {
-		sb.WriteString(fmt.Sprintf("ATR14: %.4f\n", data.ATR14))
+		if lastClose > 0 {
+			sb.WriteString(fmt.Sprintf("ATR14: %s (%.2f%%)\n", formatCompactPrice(data.ATR14), data.ATR14/lastClose*100))
+		} else {
+			sb.WriteString(fmt.Sprintf("ATR14: %s\n", formatCompactPrice(data.ATR14)))
+		}
 	}
 
-	if indicators.EnableBOLL && len(data.BOLLUpper) > 0 {
-		sb.WriteString(fmt.Sprintf("BOLL Upper: %s\n", formatFloatSlice(data.BOLLUpper)))
-		sb.WriteString(fmt.Sprintf("BOLL Middle: %s\n", formatFloatSlice(data.BOLLMiddle)))
-		sb.WriteString(fmt.Sprintf("BOLL Lower: %s\n", formatFloatSlice(data.BOLLLower)))
+	if indicators.EnableBOLL && len(data.BOLLUpper) > 0 && len(data.BOLLMiddle) > 0 && len(data.BOLLLower) > 0 {
+		u := data.BOLLUpper[len(data.BOLLUpper)-1]
+		m := data.BOLLMiddle[len(data.BOLLMiddle)-1]
+		l := data.BOLLLower[len(data.BOLLLower)-1]
+		widthPct := 0.0
+		if m > 0 {
+			widthPct = (u - l) / m * 100
+		}
+		pctB := 0.5
+		if u > l && lastClose > 0 {
+			pctB = (lastClose - l) / (u - l)
+		}
+		sb.WriteString(fmt.Sprintf("BOLL: U=%s M=%s L=%s (width=%.2f%%, %%B=%.2f)\n",
+			formatCompactPrice(u), formatCompactPrice(m), formatCompactPrice(l), widthPct, pctB))
 	}
 
 	sb.WriteString("\n")

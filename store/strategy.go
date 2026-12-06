@@ -129,6 +129,37 @@ func (c *StrategyConfig) ClampLimits() {
 		c.Indicators.Klines.LongerCount = MaxKlineCount
 	}
 
+	// Clean per-timeframe bar count overrides: clamp each into
+	// [1, MaxKlineCount] and drop entries for timeframes that are no
+	// longer selected (the primary timeframe always stays valid).
+	if len(c.Indicators.Klines.TimeframeCounts) > 0 {
+		keep := make(map[string]bool, len(c.Indicators.Klines.SelectedTimeframes)+1)
+		for _, tf := range c.Indicators.Klines.SelectedTimeframes {
+			keep[tf] = true
+		}
+		if c.Indicators.Klines.PrimaryTimeframe != "" {
+			keep[c.Indicators.Klines.PrimaryTimeframe] = true
+		}
+		cleaned := make(map[string]int, len(c.Indicators.Klines.TimeframeCounts))
+		for tf, cnt := range c.Indicators.Klines.TimeframeCounts {
+			if len(keep) > 0 && !keep[tf] {
+				continue
+			}
+			if cnt < 1 {
+				cnt = 1
+			}
+			if cnt > MaxKlineCount {
+				cnt = MaxKlineCount
+			}
+			cleaned[tf] = cnt
+		}
+		if len(cleaned) > 0 {
+			c.Indicators.Klines.TimeframeCounts = cleaned
+		} else {
+			c.Indicators.Klines.TimeframeCounts = nil
+		}
+	}
+
 	// Clamp timeframes
 	if len(c.Indicators.Klines.SelectedTimeframes) > MaxTimeframes {
 		c.Indicators.Klines.SelectedTimeframes = c.Indicators.Klines.SelectedTimeframes[:MaxTimeframes]
@@ -1103,6 +1134,23 @@ type KlineConfig struct {
 	EnableMultiTimeframe bool `json:"enable_multi_timeframe"`
 	// selected timeframe list (new: supports multi-timeframe selection)
 	SelectedTimeframes []string `json:"selected_timeframes,omitempty"`
+	// optional per-timeframe bar count overrides (e.g. {"15m": 12, "1h": 6, "4h": 4});
+	// a timeframe without an override uses PrimaryCount
+	TimeframeCounts map[string]int `json:"timeframe_counts,omitempty"`
+}
+
+// CountFor returns the configured bar count for timeframe tf, falling back
+// to PrimaryCount (and then to 30) when no override is set.
+func (k KlineConfig) CountFor(tf string) int {
+	if k.TimeframeCounts != nil {
+		if cnt, ok := k.TimeframeCounts[tf]; ok && cnt > 0 {
+			return cnt
+		}
+	}
+	if k.PrimaryCount > 0 {
+		return k.PrimaryCount
+	}
+	return 30
 }
 
 // ExternalDataSource external data source configuration
@@ -1648,40 +1696,54 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	// Time, BTC price, account info, section headers
 	breakdown.FixedOverhead = 800 / 4 // ~200 tokens
 
-	// --- Market Data ---
+	// --- Market Data (compact CSV candles + tail-windowed indicators,
+	// per-timeframe bar counts) ---
 	numCoins := c.getEffectiveCoinCount()
 	numTimeframes := c.getEffectiveTimeframeCount()
 	klineCount := c.Indicators.Klines.PrimaryCount
 	if klineCount <= 0 {
 		klineCount = 20
 	}
+	tfs := c.Indicators.Klines.SelectedTimeframes
+	if len(tfs) == 0 {
+		ptf := c.Indicators.Klines.PrimaryTimeframe
+		if ptf == "" {
+			ptf = "15m"
+		}
+		tfs = []string{ptf}
+	}
 
-	// Per coin per timeframe: kline OHLCV rows
-	charsPerCoinTF := klineCount * 80 // each OHLCV line ~80 chars
+	// Total printed bars per coin across all timeframes (per-timeframe
+	// overrides respected via CountFor).
+	totalBarsPerCoin := 0
+	for _, tf := range tfs {
+		totalBarsPerCoin += c.Indicators.Klines.CountFor(tf)
+	}
 
-	// Add enabled indicator overhead per timeframe
-	indicatorCharsPerLine := 0
+	// Compact indicator summary per timeframe (tail-3 windows, one-line
+	// BOLL) instead of full-length series dumps.
+	indicatorCharsPerTF := 0
 	if c.Indicators.EnableEMA {
-		indicatorCharsPerLine += 20 // EMA values appended
+		indicatorCharsPerTF += 60
 	}
 	if c.Indicators.EnableMACD {
-		indicatorCharsPerLine += 30
+		indicatorCharsPerTF += 35
 	}
 	if c.Indicators.EnableRSI {
-		indicatorCharsPerLine += 15
+		indicatorCharsPerTF += 45
 	}
 	if c.Indicators.EnableATR {
-		indicatorCharsPerLine += 15
+		indicatorCharsPerTF += 25
 	}
 	if c.Indicators.EnableBOLL {
-		indicatorCharsPerLine += 25
+		indicatorCharsPerTF += 55
 	}
 	if c.Indicators.EnableVolume {
-		indicatorCharsPerLine += 10
+		indicatorCharsPerTF += 30
 	}
-	charsPerCoinTF += klineCount * indicatorCharsPerLine
 
-	totalMarketChars := numCoins * numTimeframes * charsPerCoinTF
+	// ~46 chars per compact CSV candle row.
+	totalMarketChars := numCoins * (totalBarsPerCoin*46 + len(tfs)*indicatorCharsPerTF)
 
 	// OI + Funding per coin
 	if c.Indicators.EnableOI || c.Indicators.EnableFundingRate {
@@ -1773,11 +1835,11 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	}
 	if minLimit > 0 && total > minLimit {
 		if numTimeframes > 1 {
-			savedPerTF := (numCoins * klineCount * (80 + indicatorCharsPerLine)) / 4 * 115 / 100
+			savedPerTF := (numCoins * (klineCount*46 + indicatorCharsPerTF)) / 4 * 115 / 100
 			suggestions = append(suggestions, fmt.Sprintf("Reduce 1 timeframe to save ~%d tokens", savedPerTF))
 		}
 		if numCoins > 1 {
-			savedPerCoin := (numTimeframes * klineCount * (80 + indicatorCharsPerLine)) / 4 * 115 / 100
+			savedPerCoin := (totalBarsPerCoin*46 + len(tfs)*indicatorCharsPerTF) / 4 * 115 / 100
 			suggestions = append(suggestions, fmt.Sprintf("Reduce 1 coin to save ~%d tokens", savedPerCoin))
 		}
 		if klineCount > 15 {

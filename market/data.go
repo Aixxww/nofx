@@ -164,6 +164,15 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 	return GetWithTimeframesForExchange(symbol, timeframes, primaryTimeframe, count, "")
 }
 
+// GetWithTimeframeCounts is GetWithTimeframes with optional per-timeframe
+// bar count overrides (timeframeCounts, e.g. {"1h": 6, "4h": 4}); a
+// timeframe without an override uses count. Overrides only shrink/grow
+// the printed series window — indicators are always computed over the
+// full fetched history (200 bars) inside calculateTimeframeSeries.
+func GetWithTimeframeCounts(symbol string, timeframes []string, primaryTimeframe string, count int, timeframeCounts map[string]int) (*Data, error) {
+	return GetWithTimeframeCountsForExchange(symbol, timeframes, primaryTimeframe, count, timeframeCounts, "")
+}
+
 // GetWithTimeframesForExchange is GetWithTimeframes with exchange-aware
 // funding-rate sourcing (P33/P34): the funding rate is read from the
 // trader's own exchange (Binance / OKX / Hyperliquid incl. HIP-3 xyz
@@ -172,6 +181,12 @@ func GetWithTimeframes(symbol string, timeframes []string, primaryTimeframe stri
 // unchanged (CoinAnk/Binance, Hyperliquid for xyz assets). An empty
 // exchange keeps the legacy routing (xyz → Hyperliquid, else Binance).
 func GetWithTimeframesForExchange(symbol string, timeframes []string, primaryTimeframe string, count int, exchange string) (*Data, error) {
+	return GetWithTimeframeCountsForExchange(symbol, timeframes, primaryTimeframe, count, nil, exchange)
+}
+
+// GetWithTimeframeCountsForExchange combines per-timeframe bar count
+// overrides with exchange-aware funding-rate sourcing.
+func GetWithTimeframeCountsForExchange(symbol string, timeframes []string, primaryTimeframe string, count int, timeframeCounts map[string]int, exchange string) (*Data, error) {
 	symbol = Normalize(symbol)
 
 	if len(timeframes) == 0 {
@@ -233,8 +248,13 @@ func GetWithTimeframesForExchange(symbol string, timeframes []string, primaryTim
 			primaryKlines = klines
 		}
 
-		// Calculate series data for this timeframe (use count from config)
-		seriesData := calculateTimeframeSeries(klines, tf, count)
+		// Calculate series data for this timeframe (per-timeframe bar
+		// count override when configured, else the shared count)
+		tfCount := count
+		if override, ok := timeframeCounts[tf]; ok && override > 0 {
+			tfCount = override
+		}
+		seriesData := calculateTimeframeSeries(klines, tf, tfCount)
 		timeframeData[tf] = seriesData
 	}
 
