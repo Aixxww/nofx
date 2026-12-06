@@ -33,6 +33,14 @@ const CRYPTO_MAJORS = new Set([
   'UNI', 'ENA', 'ONDO', 'JUP', 'PENDLE', 'KPEPE', 'ZEC', 'XPL', 'LIT',
 ])
 
+// Mainstream Binance perps offered in the cost/liq map selector (P34) —
+// the backend cost model computes from Binance USDT perpetuals, so these
+// always resolve; anything without a Binance perp shows the honest
+// not-supported note instead.
+const COSTMAP_PRESET_SYMBOLS = [
+  'BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'LINK', 'AVAX', 'LTC', 'NEAR', 'SUI',
+]
+
 // fixed height for the three row-1 panels so the row stays balanced at any width
 const ROW1_H = 500
 import { SignalScoreRows } from './SignalScores'
@@ -317,6 +325,25 @@ export function TerminalDashboard({
     return heldBases[0] || heatmapSymbol || 'SP500'
   }, [positions, candidateCoins, heatmapSymbol])
   const activeSym = baseLabel(defaultSym)
+  // Cost/liq map selector options (P34): the derived symbol first, then
+  // live positions and this cycle's candidates, then the mainstream
+  // Binance perps the backend cost model can actually compute.
+  const costSymbolOptions = useMemo(() => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    const push = (raw?: string) => {
+      const b = baseLabel(raw)
+      if (b && !seen.has(b)) {
+        seen.add(b)
+        out.push(b)
+      }
+    }
+    push(activeSym)
+    ;(positions ?? []).forEach((p) => push(p.symbol))
+    candidateCoins.forEach((c) => push(c))
+    COSTMAP_PRESET_SYMBOLS.forEach((s) => push(s))
+    return out
+  }, [activeSym, positions, candidateCoins])
   const sourceSymbol = [...(positions ?? []).map((p) => p.symbol), ...candidateCoins].find((s) => baseLabel(s) === activeSym) || defaultSym
   const activeMarketType = /^xyz:/i.test(sourceSymbol) ? 'hip3_perp'
     : /USDT$/i.test(sourceSymbol) || CRYPTO_MAJORS.has(activeSym) ? 'core_perp' : 'hip3_perp'
@@ -569,7 +596,7 @@ export function TerminalDashboard({
           <div style={{ ...sc, borderRight: cellBorder, height: ROW1_H, overflow: 'hidden' }}>
             {/* cost/liq map: local model estimate (P10) for Binance perps;
                 non-Binance instruments honestly show unavailable */}
-            <CostMapPanel symbol={activeSym} demo={on} height={ROW1_H - 130} />
+            <CostMapPanel symbol={activeSym} symbolOptions={costSymbolOptions} demo={on} height={ROW1_H - 130} />
           </div>
           <div style={{ ...sc, borderRight: cellBorder, height: ROW1_H, overflow: 'hidden' }}>
             <OrderBook symbol={activeRequestSymbol} demo={on} markPrice={positions?.find((p) => baseLabel(p.symbol) === activeSym)?.entry_price} />

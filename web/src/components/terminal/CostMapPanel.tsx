@@ -22,19 +22,29 @@ import { t } from '../../i18n/translations'
 
 interface CostMapPanelProps {
   symbol: string
+  /** selectable symbols (base labels); when more than one is given the
+   * header symbol becomes a dropdown. The dashboard-derived symbol stays
+   * the default until the user picks another (P34). */
+  symbolOptions?: string[]
   /** fixed height of the scrollable ladder (px) */
   height?: number
   /** showcase mode — synthetic payload, no backend call */
   demo?: boolean
 }
 
-export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPanelProps) {
+export function CostMapPanel({ symbol, symbolOptions, height = 370, demo = false }: CostMapPanelProps) {
   const { language } = useLanguage()
   const tc = (key: string, params?: Record<string, string | number>) =>
     t(`p14.cost.${key}`, language, params)
+  // The panel used to be a prisoner of the dashboard's derived symbol
+  // (first position → first candidate → SP500 fallback) with no way to
+  // look at any other coin. An explicit user pick wins over the derived
+  // default; without a pick the derived symbol rules as before.
+  const [picked, setPicked] = useState<string | null>(null)
+  const effectiveSymbol = picked ?? symbol
   const { data, error, isLoading } = useSWR(
-    symbol && !demo ? ['costmap', symbol] : null,
-    () => api.getCostMap(symbol),
+    effectiveSymbol && !demo ? ['costmap', effectiveSymbol] : null,
+    () => api.getCostMap(effectiveSymbol),
     {
       refreshInterval: 300000,
       revalidateOnFocus: false,
@@ -52,20 +62,42 @@ export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPane
     return () => clearInterval(id)
   }, [demo])
   const demoData = useMemo(
-    () => (demo ? synthesizeDemoCostMap(symbol, demoFrame) : null),
-    [demo, symbol, demoFrame],
+    () => (demo ? synthesizeDemoCostMap(effectiveSymbol, demoFrame) : null),
+    [demo, effectiveSymbol, demoFrame],
   )
 
   const payload = demo ? demoData : data
   const notSupported = !demo && !!data?.notSupported
   const hasBins = !!payload && payload.bins.length > 0
-  const dispSymbol = payload?.symbol || symbol
+  const dispSymbol = payload?.symbol || effectiveSymbol
 
   return (
     <div style={{ fontFamily: 'var(--tm-mono)' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 3 }}>
         <span className="tm-px" style={{ fontSize: 11 }}>{tc('title')}</span>
-        <span className="tm-sc">{dispSymbol}</span>
+        {symbolOptions && symbolOptions.length > 1 ? (
+          <select
+            aria-label={tc('title')}
+            value={effectiveSymbol}
+            onChange={(e) => setPicked(e.target.value)}
+            className="tm-sc"
+            style={{
+              background: 'transparent',
+              border: '1px solid rgba(127,140,160,0.35)',
+              borderRadius: 4,
+              padding: '1px 4px',
+              color: 'var(--tm-ink)',
+              font: 'inherit',
+              cursor: 'pointer',
+            }}
+          >
+            {symbolOptions.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+        ) : (
+          <span className="tm-sc">{dispSymbol}</span>
+        )}
         {demo ? (
           <span className="tm-sc" style={{ fontWeight: 700 }}>{tc('demo')}</span>
         ) : hasBins ? (
@@ -82,7 +114,7 @@ export function CostMapPanel({ symbol, height = 370, demo = false }: CostMapPane
       {error && !demo ? (
         <div role="alert" className="tm-error" style={{ padding: '16px 0' }}>
           {tc('unavailableFor', {
-            symbol,
+            symbol: effectiveSymbol,
             error: formatRequestError(error, language),
           })}
         </div>

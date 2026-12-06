@@ -280,7 +280,30 @@ function PeriodsInput({
 
 // Comma-separated excluded-symbols editor. Keeps a local draft (remounted
 // per strategy via key) and commits on blur / Enter; the backend filters
-// excluded symbols out of every coin source.
+// excluded symbols out of every coin source. Preset chips for mainstream
+// symbols sit above the input so common exclusions are one tap instead of
+// typing full symbols by hand (P34).
+const EXCLUDED_COIN_PRESETS = [
+  'BTCUSDT',
+  'ETHUSDT',
+  'SOLUSDT',
+  'BNBUSDT',
+  'XRPUSDT',
+  'DOGEUSDT',
+  'ADAUSDT',
+  'LINKUSDT',
+  'AVAXUSDT',
+  'LTCUSDT',
+]
+
+function parseExcludedCoins(raw: string): string[] {
+  const parsed = raw
+    .split(/[,\s]+/)
+    .map((part) => part.trim().toUpperCase())
+    .filter((part) => part.length > 0)
+  return Array.from(new Set(parsed))
+}
+
 function ExcludedCoinsInput({
   value,
   placeholder,
@@ -293,30 +316,57 @@ function ExcludedCoinsInput({
   const [draft, setDraft] = useState<string | null>(null)
   const shown = draft ?? (value && value.length > 0 ? value.join(', ') : '')
   const commit = (raw: string) => {
-    const parsed = raw
-      .split(/[,\s]+/)
-      .map((part) => part.trim().toUpperCase())
-      .filter((part) => part.length > 0)
-    onCommit(Array.from(new Set(parsed)))
+    onCommit(parseExcludedCoins(raw))
+  }
+  // The chip row reflects the effective list: the in-progress draft while
+  // typing, otherwise the committed value.
+  const current = draft !== null ? parseExcludedCoins(draft) : (value ?? [])
+  const togglePreset = (coin: string) => {
+    const next = current.includes(coin)
+      ? current.filter((c) => c !== coin)
+      : [...current, coin]
+    setDraft(next.join(', '))
+    onCommit(next)
   }
   return (
-    <input
-      value={shown}
-      placeholder={placeholder}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (draft === null) return
-        commit(draft)
-        setDraft(null)
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          ;(event.target as HTMLInputElement).blur()
-        }
-      }}
-      className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
-    />
+    <div>
+      <div className="mb-2 flex flex-wrap gap-1.5">
+        {EXCLUDED_COIN_PRESETS.map((coin) => {
+          const activeChip = current.includes(coin)
+          return (
+            <button
+              key={coin}
+              type="button"
+              onClick={() => togglePreset(coin)}
+              className={`rounded-full border px-2.5 py-1 text-xs transition ${
+                activeChip
+                  ? 'border-nofx-gold bg-nofx-gold/10 font-medium text-nofx-gold'
+                  : 'border-[rgba(25,36,52,0.14)] text-nofx-text-muted hover:text-nofx-text'
+              }`}
+            >
+              {coin}
+            </button>
+          )
+        })}
+      </div>
+      <input
+        value={shown}
+        placeholder={placeholder}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => {
+          if (draft === null) return
+          commit(draft)
+          setDraft(null)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            ;(event.target as HTMLInputElement).blur()
+          }
+        }}
+        className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+      />
+    </div>
   )
 }
 
@@ -540,11 +590,41 @@ function categoryLabel(category: string | undefined, language: string) {
   return text(language, option.zh, option.en)
 }
 
-function profileFromRisk(risk: RiskControlConfig | null | undefined): Profile {
-  if (!risk) return 'balanced'
-  if (risk.min_confidence >= 80 || risk.max_positions <= 1) return 'careful'
-  if (risk.altcoin_max_leverage >= 5 || risk.max_positions >= 3) return 'active'
-  return 'balanced'
+// The highlighted style is the preset whose parameters the current config
+// matches EXACTLY, or null ("custom"). The previous heuristic reverse-
+// inferred the style from two risk fields and contradicted the presets
+// themselves: every preset writes altcoin leverage 10, which the heuristic
+// read as "active", so "balanced" could never highlight after applying it
+// (P34). Exact matching is honest: touch any covered parameter afterwards
+// and the strategy is custom, which the UI says out loud.
+function profileFromConfig(args: {
+  risk: RiskControlConfig | null | undefined
+  klines: KlineConfig | null | undefined
+  customPrompt: string | null | undefined
+  limit: number | undefined
+}): Profile | null {
+  const { risk, klines, customPrompt, limit } = args
+  if (!risk || !klines) return null
+  const prompt = (customPrompt || '').trim()
+  for (const p of profileOptions) {
+    if (
+      risk.max_positions === p.maxPositions &&
+      risk.min_confidence === p.confidence &&
+      risk.btc_eth_max_leverage === p.leverage &&
+      risk.altcoin_max_leverage === p.leverage &&
+      risk.max_margin_usage === p.margin &&
+      klines.primary_timeframe === p.timeframe &&
+      klines.primary_count === p.bars &&
+      klines.enable_multi_timeframe === false &&
+      (klines.selected_timeframes?.length ?? 0) === 1 &&
+      klines.selected_timeframes?.[0] === p.timeframe &&
+      (limit === undefined || limit === p.topN) &&
+      (prompt === '' || prompt === p.promptZh.trim() || prompt === p.promptEn.trim())
+    ) {
+      return p.value
+    }
+  }
+  return null
 }
 
 function formatChange(value?: number) {
@@ -612,7 +692,17 @@ export function StrategyStudioPage() {
       : sourceType === 'oi_top'
         ? coinSource?.oi_top_limit
         : coinSource?.oi_low_limit
-  const activeProfile = profileFromRisk(risk)
+  const activeProfile = profileFromConfig({
+    risk,
+    klines: indicators?.klines,
+    customPrompt: aiConfig?.custom_prompt,
+    limit:
+      sourceType === 'hyper_main'
+        ? coinSource?.hyper_main_limit
+        : isBoardSource
+          ? boardLimitValue
+          : undefined,
+  })
 
   // P31 abnormal-value warnings over the working config (shared
   // evaluator in lib/riskWarnings). Advisory only: they highlight the
@@ -1374,9 +1464,18 @@ export function StrategyStudioPage() {
         language: (prev?.language as 'zh' | 'en') || (language as 'zh' | 'en'),
         ai_config: {
           ...currentAI,
+          // The preset's board size goes to the limit field of the
+          // strategy's ACTUAL source type; writing only hyper_main_limit
+          // left ai500 / oi board strategies untouched (P34).
           coin_source: defaultCoinSource({
             ...currentAI.coin_source,
-            hyper_main_limit: profile.topN,
+            ...(currentAI.coin_source.source_type === 'ai500'
+              ? { ai500_limit: profile.topN }
+              : currentAI.coin_source.source_type === 'oi_top'
+                ? { oi_top_limit: profile.topN }
+                : currentAI.coin_source.source_type === 'oi_low'
+                  ? { oi_low_limit: profile.topN }
+                  : { hyper_main_limit: profile.topN }),
           }),
           indicators: defaultIndicators({
             ...currentAI.indicators,
@@ -2069,8 +2168,8 @@ export function StrategyStudioPage() {
                     <p className="mb-4 text-xs leading-snug text-nofx-text-muted">
                       {text(
                         language,
-                        '以下设置只作用于本策略，在每轮选币时按最新快照现算。不设置 = 全局默认（P28 权重、综合分位、双向）。',
-                        'These settings apply to this strategy only and are evaluated per cycle against the latest snapshot. Unset = global defaults (P28 weights, pooled percentiles, both directions).'
+                        '以下设置只作用于本策略，在每轮选币时按最新快照现算。不设置 = 全局默认（默认权重、综合分位、双向）。',
+                        'These settings apply to this strategy only and are evaluated per cycle against the latest snapshot. Unset = global defaults (default weights, pooled percentiles, both directions).'
                       )}
                     </p>
 
@@ -2122,7 +2221,7 @@ export function StrategyStudioPage() {
                         }
                         className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-1.5 text-xs text-nofx-text transition hover:border-[rgba(25,36,52,0.24)]"
                       >
-                        {text(language, '恢复 P28 默认', 'Restore P28 defaults')}
+                        {text(language, '还原默认', 'Restore defaults')}
                       </button>
                     </div>
 
@@ -2592,21 +2691,49 @@ export function StrategyStudioPage() {
                     )}
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    {profileOptions.map((profile) => (
-                      <button
-                        key={profile.value}
-                        type="button"
-                        onClick={() => applyProfile(profile)}
-                        className={`rounded-lg border px-3 py-2 text-sm transition ${
-                          activeProfile === profile.value
-                            ? 'border-nofx-gold bg-nofx-gold/10 text-nofx-gold'
-                            : 'border-[rgba(25,36,52,0.14)] text-nofx-text-muted hover:text-nofx-text'
-                        }`}
-                      >
-                        {text(language, profile.zh, profile.en)}
-                      </button>
-                    ))}
+                    {profileOptions.map((profile) => {
+                      const isActive = activeProfile === profile.value
+                      return (
+                        <button
+                          key={profile.value}
+                          type="button"
+                          onClick={() => applyProfile(profile)}
+                          className={`min-w-44 flex-1 rounded-lg border px-3 py-2 text-left transition ${
+                            isActive
+                              ? 'border-nofx-gold bg-nofx-gold/10'
+                              : 'border-[rgba(25,36,52,0.14)] hover:border-[rgba(25,36,52,0.28)]'
+                          }`}
+                        >
+                          <span
+                            className={`block text-sm font-medium ${
+                              isActive ? 'text-nofx-gold' : 'text-nofx-text'
+                            }`}
+                          >
+                            {text(language, profile.zh, profile.en)}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                            {text(language, profile.zhNote, profile.enNote)}
+                          </span>
+                          <span className="mt-1 block text-[11px] leading-snug text-nofx-text-muted/80">
+                            {text(
+                              language,
+                              `持仓 ≤${profile.maxPositions} · 杠杆 ${profile.leverage}x · 置信度 ≥${profile.confidence} · 条数 ${profile.topN} · ${profile.timeframe} × ${profile.bars} 根`,
+                              `Positions ≤${profile.maxPositions} · Leverage ${profile.leverage}x · Confidence ≥${profile.confidence} · Board ${profile.topN} · ${profile.timeframe} × ${profile.bars} bars`
+                            )}
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
+                  {activeProfile === null && (
+                    <p className="mt-2 text-xs text-nofx-text-muted">
+                      {text(
+                        language,
+                        '当前参数不完全匹配任何预设（自定义）。点任一风格即按该预设覆盖上方参数。',
+                        'Current parameters do not fully match any preset (custom). Pick a style to overwrite the parameters above with that preset.'
+                      )}
+                    </p>
+                  )}
                 </div>
                 <div className="mt-4 grid gap-4 lg:grid-cols-2">
                   <div className="rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-4">
