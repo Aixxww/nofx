@@ -192,8 +192,8 @@ func TestGridMaxDrawdownEmergencyExit(t *testing.T) {
 			t.Errorf("emergency event = %+v, want close_long grid_emergency_exit", ev)
 		}
 	}
-	if !sim.Halted() {
-		t.Error("sim should be halted after emergency exit")
+	if !sim.Ended() {
+		t.Error("sim should be ended after emergency exit")
 	}
 	equity, _, _ := sim.EquityAt(50)
 	if !approxEq(equity, 268.888889) {
@@ -230,8 +230,11 @@ func TestGridDailyLossPause(t *testing.T) {
 	if len(ev2) != 2 || ev2[1].CloseReason != CloseReasonGridStopLoss {
 		t.Fatalf("bar2 = %+v, want fill + stop-loss close", ev2)
 	}
-	if !sim.Halted() {
-		t.Fatal("sim should halt on daily loss limit")
+	if !sim.Paused() {
+		t.Fatal("sim should pause on daily loss limit")
+	}
+	if sim.Ended() {
+		t.Fatal("a daily-loss pause must not end the sim")
 	}
 	qty, _, _ := sim.Aggregate("long")
 	if !approxEq(qty, 100.0/90.0) {
@@ -239,14 +242,31 @@ func TestGridDailyLossPause(t *testing.T) {
 	}
 
 	// A rally bar that would normally fill the exit @100 and the sell
-	// level @110 produces nothing while halted.
+	// level @110 produces nothing while paused (same UTC day).
 	b3 := gridBar(95, 120, 95, 118, 2)
 	if ev3 := sim.ProcessBar(b3, b3.CloseTime); len(ev3) != 0 {
-		t.Errorf("bar3 = %+v, want no events while halted", ev3)
+		t.Errorf("bar3 = %+v, want no events while paused", ev3)
 	}
 	equity, _, _ := sim.EquityAt(118)
 	if !approxEq(equity, 10026.111111) {
 		t.Errorf("equity = %v, want 10026.111111 (open lot still marked)", equity)
+	}
+
+	// Next UTC day the pause lifts (live pause/resume semantics): the
+	// same rally now fills L1's paired exit @100 (+11.1111), then the
+	// sell levels @110 and @120 on the way up; the fresh @110 short is
+	// then stopped out at the close (118 is +7.27% against it >= 5%).
+	nextDay := b3.CloseTime + 24*3600*1000
+	b4 := gridBar(95, 120, 95, 118, 3)
+	ev4 := sim.ProcessBar(b4, nextDay)
+	if len(ev4) != 4 || ev4[0].CloseReason != CloseReasonGridLevelFill || !approxEq(ev4[0].RealizedPnL, (100.0/90.0)*10) {
+		t.Errorf("bar4 (next day) = %+v, want exit fill (+11.1111) + 2 sell entries + stop-loss after resume", ev4)
+	}
+	if len(ev4) == 4 && (ev4[3].CloseReason != CloseReasonGridStopLoss || !approxEq(ev4[3].RealizedPnL, -7.272727)) {
+		t.Errorf("bar4[3] = %+v, want grid_stop_loss close of the @110 short (-7.2727)", ev4[3])
+	}
+	if sim.Paused() {
+		t.Error("sim should have resumed on the new UTC day")
 	}
 }
 

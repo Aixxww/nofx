@@ -76,9 +76,11 @@ func (r *Runner) stepGridOnce() error {
 	if snapshot.Liquidated {
 		return errLiquidated
 	}
-	if r.gridSim.Halted() {
-		// A risk halt (max-drawdown emergency exit or the daily-loss
-		// pause) ends the run: the final bar above is fully recorded.
+	if r.gridSim.Ended() {
+		// A max-drawdown emergency exit ends the run: the final bar
+		// above is fully recorded. (A daily-loss pause does NOT end
+		// the run — the sim idles until the next UTC day, mirroring
+		// the live engine's pause/resume.)
 		return errBacktestCompleted
 	}
 	return nil

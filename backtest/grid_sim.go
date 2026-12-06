@@ -60,10 +60,10 @@ import (
 //     every lot closes at the close (with slippage) and the run ends.
 //   - DailyLossLimitPct: the day's net realized P/L (UTC day of the
 //     bar timestamps) as a percentage of TotalInvestment; on breach
-//     the grid HALTS for the rest of the run — mirroring the live
-//     engine, whose daily-loss trip pauses the grid (cycles then skip;
-//     no fills, no stop-loss checks, positions simply ride). It does
-//     NOT force-close anything.
+//     the grid PAUSES for the rest of that UTC day — mirroring the
+//     live engine, whose daily-loss trip pauses the grid (cycles then
+//     skip; no fills, no stop-loss checks, positions simply ride) —
+//     and resumes on the next UTC day. It never force-closes.
 //   - The trader-level daily-loss circuit breaker (P26) is a live-path
 //     construct bound to AutoTrader + exchange balances and is NOT
 //     applied here; the grid config's own DailyLossLimitPct above is
@@ -110,8 +110,11 @@ type GridSimSnapshot struct {
 	PeakEquity     float64             `json:"peak_equity"`
 	DayKey         string              `json:"day_key"`
 	DayRealizedNet float64             `json:"day_realized_net"`
-	Halted         bool                `json:"halted"`
-	HaltNote       string              `json:"halt_note,omitempty"`
+	Ended          bool                `json:"ended"`
+	EndNote        string              `json:"end_note,omitempty"`
+	Paused         bool                `json:"paused"`
+	PauseNote      string              `json:"pause_note,omitempty"`
+	PauseDay       string              `json:"pause_day,omitempty"`
 	Levels         []GridLevelSnapshot `json:"levels"`
 }
 
@@ -152,8 +155,11 @@ type GridSim struct {
 	peakEquity     float64
 	dayKey         string
 	dayRealizedNet float64
-	halted         bool
-	haltNote       string
+	ended          bool
+	endNote        string
+	paused         bool
+	pauseNote      string
+	pauseDay       string
 }
 
 func NewGridSim(cfg *store.GridStrategyConfig, initialBalance, feeBps, slippageBps float64) *GridSim {
@@ -168,9 +174,20 @@ func NewGridSim(cfg *store.GridStrategyConfig, initialBalance, feeBps, slippageB
 }
 
 func (s *GridSim) Initialized() bool { return s.initialized }
-func (s *GridSim) Halted() bool      { return s.halted }
-func (s *GridSim) HaltNote() string  { return s.haltNote }
-func (s *GridSim) Cash() float64     { return s.cash }
+
+// Ended reports a run-ending halt (max-drawdown emergency exit).
+// A daily-loss pause is NOT an ending: see Paused.
+func (s *GridSim) Ended() bool  { return s.ended }
+func (s *GridSim) Paused() bool { return s.paused }
+
+// HaltNote surfaces the end reason, or the current pause reason.
+func (s *GridSim) HaltNote() string {
+	if s.ended {
+		return s.endNote
+	}
+	return s.pauseNote
+}
+func (s *GridSim) Cash() float64 { return s.cash }
 
 // RealizedNet is the net realized P/L of closed lots (gross minus both
 // sides' fees), matching BacktestAccount's realized convention.
@@ -288,15 +305,25 @@ func (s *GridSim) Aggregate(side string) (qty, avgEntry, margin float64) {
 // ProcessBar advances the simulation by one bar and returns the trade
 // events the bar produced (fills, stop-loss closes, emergency closes).
 func (s *GridSim) ProcessBar(bar market.Kline, ts int64) []TradeEvent {
-	if !s.initialized || s.halted {
+	if !s.initialized || s.ended {
 		return nil
 	}
 
-	// UTC day rollover for the daily-loss tracker.
+	// UTC day rollover for the daily-loss tracker. A daily-loss pause
+	// lifts on the new day — the live engine pauses the grid for the
+	// remainder of the day and resumes on the next day's cycles.
 	day := time.UnixMilli(ts).UTC().Format("2006-01-02")
 	if day != s.dayKey {
 		s.dayKey = day
 		s.dayRealizedNet = 0
+		if s.paused {
+			s.paused = false
+			s.pauseNote = ""
+			s.pauseDay = ""
+		}
+	}
+	if s.paused {
+		return nil
 	}
 
 	events := s.processFills(bar, ts)
@@ -319,8 +346,9 @@ func (s *GridSim) ProcessBar(bar market.Kline, ts int64) []TradeEvent {
 	if s.cfg.DailyLossLimitPct > 0 && s.cfg.TotalInvestment > 0 && s.dayRealizedNet < 0 {
 		lossPct := (-s.dayRealizedNet) / s.cfg.TotalInvestment * 100
 		if lossPct >= s.cfg.DailyLossLimitPct {
-			s.halted = true
-			s.haltNote = fmt.Sprintf("grid daily loss limit hit: day loss %.2f%% of investment >= %.2f%% (mirrors live pause)", lossPct, s.cfg.DailyLossLimitPct)
+			s.paused = true
+			s.pauseDay = day
+			s.pauseNote = fmt.Sprintf("grid daily loss limit hit: day loss %.2f%% of investment >= %.2f%% (mirrors live pause; resumes next UTC day)", lossPct, s.cfg.DailyLossLimitPct)
 		}
 	}
 	return events
@@ -545,8 +573,8 @@ func (s *GridSim) emergencyExit(bar market.Kline, ts int64, note string) []Trade
 			events = append(events, s.closeLot(lv, bar.Close, ts, CloseReasonGridEmergency, true))
 		}
 	}
-	s.halted = true
-	s.haltNote = "grid emergency exit: " + note
+	s.ended = true
+	s.endNote = "grid emergency exit: " + note
 	return events
 }
 
@@ -587,8 +615,11 @@ func (s *GridSim) Snapshot() *GridSimSnapshot {
 		PeakEquity:     s.peakEquity,
 		DayKey:         s.dayKey,
 		DayRealizedNet: s.dayRealizedNet,
-		Halted:         s.halted,
-		HaltNote:       s.haltNote,
+		Ended:          s.ended,
+		EndNote:        s.endNote,
+		Paused:         s.paused,
+		PauseNote:      s.pauseNote,
+		PauseDay:       s.pauseDay,
 	}
 	for _, lv := range s.levels {
 		ls := GridLevelSnapshot{Index: lv.Index, Side: lv.Side, State: lv.State}
@@ -651,8 +682,11 @@ func (s *GridSim) Restore(snap *GridSimSnapshot) error {
 	s.peakEquity = snap.PeakEquity
 	s.dayKey = snap.DayKey
 	s.dayRealizedNet = snap.DayRealizedNet
-	s.halted = snap.Halted
-	s.haltNote = snap.HaltNote
+	s.ended = snap.Ended
+	s.endNote = snap.EndNote
+	s.paused = snap.Paused
+	s.pauseNote = snap.PauseNote
+	s.pauseDay = snap.PauseDay
 	s.initialized = true
 	return nil
 }
