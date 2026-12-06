@@ -84,7 +84,7 @@ func TestLeverageFallback(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Use default position value ratios for testing (10x for BTC/ETH, 1.5x for altcoins)
-			err := validateDecision(&tt.decision, tt.accountEquity, tt.btcEthLeverage, tt.altcoinLeverage, 10.0, 1.5)
+			err := validateDecision(&tt.decision, tt.accountEquity, tt.btcEthLeverage, tt.altcoinLeverage, 10.0, 1.5, 3.0)
 
 			// Check error status
 			if (err != nil) != tt.wantError {
@@ -110,7 +110,7 @@ func TestXyzAllowsFullTenXNotional(t *testing.T) {
 		TakeProfit:      120,
 	}
 
-	if err := validateDecision(&decision, 30.68, 10, 10, 10.0, 10.0); err != nil {
+	if err := validateDecision(&decision, 30.68, 10, 10, 10.0, 10.0, 3.0); err != nil {
 		t.Fatalf("xyz TradeFi full 10x notional should pass validation: %v", err)
 	}
 }
@@ -125,7 +125,7 @@ func TestSignalManagedDecisionAllowsZeroTakeProfitWithProtectiveStop(t *testing.
 		TakeProfit:      0,
 	}
 
-	if err := validateDecisionForMode(&decision, 30, 10, 10, 10.0, 10.0, true); err != nil {
+	if err := validateDecisionForMode(&decision, 30, 10, 10, 10.0, 10.0, true, 3.0); err != nil {
 		t.Fatalf("signal-managed open with a protective stop should pass validation: %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestSignalManagedDecisionStillRequiresProtectiveStop(t *testing.T) {
 		TakeProfit:      0,
 	}
 
-	if err := validateDecisionForMode(&decision, 30, 10, 10, 10.0, 10.0, true); err == nil {
+	if err := validateDecisionForMode(&decision, 30, 10, 10, 10.0, 10.0, true, 3.0); err == nil {
 		t.Fatal("signal-managed open without a protective stop should fail validation")
 	}
 }
@@ -155,8 +155,35 @@ func TestFixedExitDecisionStillRequiresTakeProfit(t *testing.T) {
 		TakeProfit:      0,
 	}
 
-	if err := validateDecision(&decision, 30, 10, 10, 10.0, 10.0); err == nil {
+	if err := validateDecision(&decision, 30, 10, 10, 10.0, 10.0, 3.0); err == nil {
 		t.Fatal("ordinary fixed-exit strategy should still reject zero take profit")
+	}
+}
+
+// TestRiskRewardGateFollowsConfig pins the P29 fix: the RR gate must be
+// the strategy's configured min_risk_reward_ratio, not a hard-coded 3.0.
+// The validator estimates entry as SL + (TP-SL)*0.2, so for any valid
+// long fixture RR = (TP-entry)/(entry-SL) = 0.8/0.2 = 4.0 exactly.
+// A configured gate of 4.5 must reject it; 3.0 and 2.5 must accept;
+// 0 disables the gate.
+func TestRiskRewardGateFollowsConfig(t *testing.T) {
+	fixture := Decision{
+		Symbol:          "SOLUSDT",
+		Action:          "open_long",
+		Leverage:        5,
+		PositionSizeUSD: 100,
+		StopLoss:        90,
+		TakeProfit:      115,
+	}
+
+	if err := validateDecision(&fixture, 1000, 10, 10, 10.0, 10.0, 4.5); err == nil {
+		t.Fatal("configured RR gate 4.5 should reject a ~4.0 RR decision")
+	}
+	for _, gate := range []float64{3.0, 2.5, 0} {
+		d := fixture
+		if err := validateDecision(&d, 1000, 10, 10, 10.0, 10.0, gate); err != nil {
+			t.Fatalf("configured RR gate %.1f should accept a ~4.0 RR decision: %v", gate, err)
+		}
 	}
 }
 

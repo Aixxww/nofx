@@ -16,13 +16,16 @@ const (
 	MaxPositions      = 8
 	MaxTimeframes     = 4
 	MinKlineCount     = 10
-	MaxKlineCount     = 30
+	MaxKlineCount     = 50
 	MinLeverage       = 1
-	MaxBTCETHLeverage = 20
-	MaxAltLeverage    = 20
+	MaxBTCETHLeverage = 125
+	MaxAltLeverage    = 125
 	MinPositionRatio  = 0.5
 	MaxPositionRatio  = 10.0
-	MinRiskReward     = 1.0
+	// MinRiskReward is 0: a configured min_risk_reward_ratio of 0 disables
+	// the kernel risk/reward gate entirely (the user's explicit choice);
+	// any positive value is enforced as-is by kernel decision validation.
+	MinRiskReward     = 0.0
 	MaxRiskReward     = 10.0
 	MinMarginUsage    = 0.1
 	MaxMarginUsage    = 1.0
@@ -138,7 +141,9 @@ func (c *StrategyConfig) ClampLimits() {
 		c.RiskControl.MaxPositions = MaxPositions
 	}
 
-	// Clamp leverage limits to the same bounds as the manual config UI.
+	// Clamp leverage limits to the platform-wide bounds (1–125x). Within
+	// these bounds the strategy's configured value is the real cap: kernel
+	// decision validation clamps AI decisions to exactly these numbers.
 	if c.RiskControl.BTCETHMaxLeverage < MinLeverage {
 		c.RiskControl.BTCETHMaxLeverage = MinLeverage
 	}
