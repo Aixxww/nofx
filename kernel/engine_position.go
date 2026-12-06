@@ -4,26 +4,45 @@ import (
 	"fmt"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/store"
 )
 
 // ============================================================================
 // Decision Validation
 // ============================================================================
 
-func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, minRiskRewardRatio float64) error {
+// priceLookup resolves the symbol's actual current market price from the
+// engine's market-data context at validation time. ok=false means no
+// trustworthy price exists for the symbol.
+type priceLookup func(symbol string) (price float64, ok bool)
+
+// decisionGateParams carries the strategy-configured validation inputs
+// that used to be hard-coded or fabricated inside the validator
+// (P32/#1/#29).
+type decisionGateParams struct {
+	minRiskRewardRatio float64
+	// minPositionSize is the strategy's configured min_position_size —
+	// the floor for every open, all symbols (P32/#29: the hard-coded
+	// 12/60 constants are gone).
+	minPositionSize float64
+	// priceOf supplies real market prices for the risk/reward gate.
+	priceOf priceLookup
+}
+
+func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
 	for i := range decisions {
-		if err := validateDecisionForMode(&decisions[i], accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, false, minRiskRewardRatio); err != nil {
+		if err := validateDecisionForMode(&decisions[i], accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, false, gates); err != nil {
 			return fmt.Errorf("decision #%d validation failed: %w", i+1, err)
 		}
 	}
 	return nil
 }
 
-func validateDecision(d *Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, minRiskRewardRatio float64) error {
-	return validateDecisionForMode(d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, false, minRiskRewardRatio)
+func validateDecision(d *Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
+	return validateDecisionForMode(d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, false, gates)
 }
 
-func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, signalManagedExit bool, minRiskRewardRatio float64) error {
+func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, signalManagedExit bool, gates decisionGateParams) error {
 	validActions := map[string]bool{
 		"open_long":   true,
 		"open_short":  true,
@@ -67,17 +86,20 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			return fmt.Errorf("position size must be greater than 0: %.2f", d.PositionSizeUSD)
 		}
 
-		const minPositionSizeGeneral = 12.0
-		const minPositionSizeBTCETH = 60.0
-
-		if d.Symbol == "BTCUSDT" || d.Symbol == "ETHUSDT" {
-			if d.PositionSizeUSD < minPositionSizeBTCETH {
-				return fmt.Errorf("%s opening amount too small (%.2f USDT), must be ≥%.2f USDT", d.Symbol, d.PositionSizeUSD, minPositionSizeBTCETH)
-			}
-		} else {
-			if d.PositionSizeUSD < minPositionSizeGeneral {
-				return fmt.Errorf("opening amount too small (%.2f USDT), must be ≥%.2f USDT", d.PositionSizeUSD, minPositionSizeGeneral)
-			}
+		// Minimum position size: the strategy's configured
+		// min_position_size is the floor for ALL opens (P32/#29). The
+		// validator previously hard-coded 12 (general) / 60 (BTC-ETH)
+		// and never saw the configured value, so a user's 100 USDT
+		// minimum was unenforced and a user's allowed 10 was rejected.
+		// A non-positive gate value means an unclamped direct caller;
+		// fall back to the store floor so the check never silently
+		// disappears.
+		minPositionSize := gates.minPositionSize
+		if minPositionSize <= 0 {
+			minPositionSize = store.MinPositionSize
+		}
+		if d.PositionSizeUSD < minPositionSize {
+			return fmt.Errorf("%s opening amount too small (%.2f USDT), must be ≥%.2f USDT (strategy min_position_size)", d.Symbol, d.PositionSizeUSD, minPositionSize)
 		}
 
 		tolerance := maxPositionValue * 0.01
@@ -114,35 +136,45 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 		}
 
-		var entryPrice float64
-		if d.Action == "open_long" {
-			entryPrice = d.StopLoss + (d.TakeProfit-d.StopLoss)*0.2
-		} else {
-			entryPrice = d.StopLoss - (d.StopLoss-d.TakeProfit)*0.2
-		}
-
-		var riskPercent, rewardPercent, riskRewardRatio float64
-		if d.Action == "open_long" {
-			riskPercent = (entryPrice - d.StopLoss) / entryPrice * 100
-			rewardPercent = (d.TakeProfit - entryPrice) / entryPrice * 100
-			if riskPercent > 0 {
-				riskRewardRatio = rewardPercent / riskPercent
+		// The risk/reward gate is the strategy's configured
+		// min_risk_reward_ratio — the same value written into the AI
+		// prompt. A configured value of 0 disables the gate (the user's
+		// explicit choice).
+		//
+		// P32/#1: the ratio is computed from the symbol's ACTUAL current
+		// market price. The previous implementation fabricated an entry
+		// price at SL ± 0.2·(TP−SL), which made the ratio identically
+		// 4.0 for every open — a gate ≤4 never rejected anything and a
+		// gate in (4,10] rejected everything. When no trustworthy price
+		// exists for the symbol the open is rejected (fail-closed):
+		// an unverifiable risk/reward must never pass on invented data.
+		if gates.minRiskRewardRatio > 0 {
+			entryPrice, ok := 0.0, false
+			if gates.priceOf != nil {
+				entryPrice, ok = gates.priceOf(d.Symbol)
 			}
-		} else {
-			riskPercent = (d.StopLoss - entryPrice) / entryPrice * 100
-			rewardPercent = (entryPrice - d.TakeProfit) / entryPrice * 100
-			if riskPercent > 0 {
-				riskRewardRatio = rewardPercent / riskPercent
+			if !ok || entryPrice <= 0 {
+				return fmt.Errorf("cannot verify risk/reward for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
 			}
-		}
-
-		// The gate is the strategy's configured min_risk_reward_ratio —
-		// the same value written into the AI prompt. A configured value
-		// of 0 disables the gate (the user's explicit choice). (This was
-		// a hard-coded 3.0 until P29, silently ignoring the config.)
-		if minRiskRewardRatio > 0 && riskRewardRatio < minRiskRewardRatio {
-			return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [risk: %.2f%% reward: %.2f%%] [stop loss: %.2f take profit: %.2f]",
-				riskRewardRatio, minRiskRewardRatio, riskPercent, rewardPercent, d.StopLoss, d.TakeProfit)
+			var risk, reward float64
+			if d.Action == "open_long" {
+				if !(d.StopLoss < entryPrice && entryPrice < d.TakeProfit) {
+					return fmt.Errorf("for long positions, current price %.4f must be between stop loss %.4f and take profit %.4f", entryPrice, d.StopLoss, d.TakeProfit)
+				}
+				risk = entryPrice - d.StopLoss
+				reward = d.TakeProfit - entryPrice
+			} else {
+				if !(d.TakeProfit < entryPrice && entryPrice < d.StopLoss) {
+					return fmt.Errorf("for short positions, current price %.4f must be between take profit %.4f and stop loss %.4f", entryPrice, d.TakeProfit, d.StopLoss)
+				}
+				risk = d.StopLoss - entryPrice
+				reward = entryPrice - d.TakeProfit
+			}
+			riskRewardRatio := reward / risk
+			if riskRewardRatio < gates.minRiskRewardRatio {
+				return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
+					riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
+			}
 		}
 	}
 

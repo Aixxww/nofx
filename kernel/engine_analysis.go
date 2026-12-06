@@ -148,7 +148,20 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		return nil, fmt.Errorf("AI API call failed: %w", err)
 	}
 
-	// 5. Parse AI response
+	// 5. Parse AI response. Validation gates that need a market price
+	// (risk/reward, P32/#1) read it from the market-data context just
+	// fetched for this cycle — the same data the model saw.
+	priceOf := func(symbol string) (float64, bool) {
+		if data, ok := ctx.MarketDataMap[symbol]; ok && data != nil && data.CurrentPrice > 0 {
+			return data.CurrentPrice, true
+		}
+		if normalized := market.Normalize(symbol); normalized != symbol {
+			if data, ok := ctx.MarketDataMap[normalized]; ok && data != nil && data.CurrentPrice > 0 {
+				return data.CurrentPrice, true
+			}
+		}
+		return 0, false
+	}
 	decision, err := parseFullDecisionResponse(
 		aiResponse,
 		ctx.Account.TotalEquity,
@@ -156,7 +169,11 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		riskConfig.AltcoinMaxLeverage,
 		riskConfig.BTCETHMaxPositionValueRatio,
 		riskConfig.AltcoinMaxPositionValueRatio,
-		riskConfig.MinRiskRewardRatio,
+		decisionGateParams{
+			minRiskRewardRatio: riskConfig.MinRiskRewardRatio,
+			minPositionSize:    riskConfig.MinPositionSize,
+			priceOf:            priceOf,
+		},
 	)
 
 	if decision != nil {
@@ -287,7 +304,7 @@ func pruneCandidateCoinsWithoutMarketData(ctx *Context) {
 // AI Response Parsing
 // ============================================================================
 
-func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, minRiskRewardRatio float64) (*FullDecision, error) {
+func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) (*FullDecision, error) {
 	cotTrace := extractCoTTrace(aiResponse)
 
 	decisions, err := extractDecisions(aiResponse)
@@ -298,16 +315,27 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		}, fmt.Errorf("failed to extract decisions: %w", err)
 	}
 
-	if err := validateDecisions(decisions, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, minRiskRewardRatio); err != nil {
-		return &FullDecision{
-			CoTTrace:  cotTrace,
-			Decisions: decisions,
-		}, fmt.Errorf("decision validation failed: %w", err)
+	// P32/#10: validation is per-decision. Previously the first invalid
+	// decision failed the whole batch — one bad open silently cancelled
+	// valid risk-reducing closes returned in the same response. Now
+	// valid decisions proceed and invalid ones are dropped with their
+	// reasons logged.
+	kept := make([]Decision, 0, len(decisions))
+	for i := range decisions {
+		d := decisions[i]
+		if err := validateDecision(&d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, gates); err != nil {
+			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
+			continue
+		}
+		kept = append(kept, d)
+	}
+	if len(kept) < len(decisions) {
+		logger.Warnf("⚠️  AI decision batch: %d of %d decisions dropped by validation", len(decisions)-len(kept), len(decisions))
 	}
 
 	return &FullDecision{
 		CoTTrace:  cotTrace,
-		Decisions: decisions,
+		Decisions: kept,
 	}, nil
 }
 
@@ -363,20 +391,18 @@ func extractDecisions(response string) ([]Decision, error) {
 
 	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
 	if jsonContent == "" {
-		logger.Infof("⚠️  [SafeFallback] AI didn't output JSON decision, entering safe wait mode")
-
+		// P32/#51: a missing/malformed decisions array is a FAILED
+		// cycle, never a silent successful `wait`. The old SafeFallback
+		// converted truncated output, bare objects and refusals into a
+		// synthetic wait with a nil error — a close requested inside
+		// such a response disappeared and upstream could not tell the
+		// model had failed. A model that wants to wait can still say
+		// so explicitly with a well-formed [{"action":"wait", ...}].
 		cotSummary := jsonPart
 		if len(cotSummary) > 240 {
 			cotSummary = cotSummary[:240] + "..."
 		}
-
-		fallbackDecision := Decision{
-			Symbol:    "ALL",
-			Action:    "wait",
-			Reasoning: fmt.Sprintf("Model didn't output structured JSON decision, entering safe wait; summary: %s", cotSummary),
-		}
-
-		return []Decision{fallbackDecision}, nil
+		return nil, fmt.Errorf("model did not return a structured decisions array (no JSON array found); response summary: %s", cotSummary)
 	}
 
 	jsonContent = compactArrayOpen(jsonContent)
