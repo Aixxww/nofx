@@ -44,10 +44,10 @@ func TestScorerEndToEnd(t *testing.T) {
 	savePath(t, st, "ETHUSDT", t0, 50, 50.5, 51, 51.5, 52, 52, 52, 52, 52, 52, 52, 52, 55)
 
 	rec := &store.DecisionRecord{
-		TraderID:    "t1",
-		CycleNumber: 7,
-		Timestamp:   t0,
-		Success:     true,
+		TraderID:       "t1",
+		CycleNumber:    7,
+		Timestamp:      t0,
+		Success:        true,
 		CandidateCoins: []string{"BTCUSDT", "ETHUSDT"},
 		CandidateSources: map[string][]string{
 			"BTCUSDT": {"ai500"},
@@ -110,6 +110,69 @@ func TestScorerEndToEnd(t *testing.T) {
 	bySource2, _, _ := st.SignalScore().AggregateScores("t1", t0.Add(-time.Hour))
 	if len(bySource2) != len(bySource) {
 		t.Fatalf("second tick changed aggregates: %d vs %d groups", len(bySource2), len(bySource))
+	}
+}
+
+// P30: pattern tags + board side recorded on the decision record are
+// copied onto every seeded signal-score row for the candidate, and the
+// candidate_meta column round-trips through the decision store.
+func TestScorerSeedsPatternMeta(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "tracker-meta.db"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	t0 := now.Add(-30 * time.Minute)
+	savePath(t, st, "BTCUSDT", t0, 100, 101)
+
+	rec := &store.DecisionRecord{
+		TraderID:       "t-meta",
+		CycleNumber:    3,
+		Timestamp:      t0,
+		Success:        true,
+		CandidateCoins: []string{"BTCUSDT"},
+		CandidateSources: map[string][]string{
+			"BTCUSDT": {"ai500"},
+		},
+		CandidateMeta: map[string]store.CandidateMeta{
+			"BTCUSDT": {Tags: []string{"strong_breakout", "trend_continuation"}, Side: "short"},
+		},
+	}
+	if err := st.Decision().LogDecision(rec); err != nil {
+		t.Fatalf("log decision: %v", err)
+	}
+
+	// Round-trip: the persisted record carries the meta back out.
+	records, err := st.Decision().ListRecordsAfter(0, 10)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("list records: %v (%d records)", err, len(records))
+	}
+	meta := records[0].CandidateMeta["BTCUSDT"]
+	if meta.Side != "short" || len(meta.Tags) != 2 || meta.Tags[0] != "strong_breakout" {
+		t.Fatalf("candidate_meta round-trip broken: %+v", meta)
+	}
+
+	svc := NewService(st, DefaultConfig)
+	svc.klineFallback = nil
+	if err := svc.seedNewRecords(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	rows, err := st.SignalScore().ListTracking(100)
+	if err != nil {
+		t.Fatalf("list tracking: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 horizon rows for the watch-only candidate, got %d", len(rows))
+	}
+	for _, row := range rows {
+		if row.PatternTags != "strong_breakout,trend_continuation" {
+			t.Fatalf("row %d pattern_tags = %q", row.ID, row.PatternTags)
+		}
+		if row.BoardSide != "short" {
+			t.Fatalf("row %d board_side = %q, want short", row.ID, row.BoardSide)
+		}
 	}
 }
 

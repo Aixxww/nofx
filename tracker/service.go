@@ -170,6 +170,12 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) {
 			Status:           store.SignalScoreTracking,
 			LastAdvanced:     rec.Timestamp,
 		}
+		// P30: carry the ai500 pattern tags + board side from the
+		// decision record so forward returns can be grouped by tag.
+		if meta, ok := rec.CandidateMeta[symbol]; ok {
+			base.PatternTags = strings.Join(meta.Tags, ",")
+			base.BoardSide = meta.Side
+		}
 
 		if act, ok := actions[symbol]; ok && act.StopLoss > 0 && act.TakeProfit > 0 {
 			row := base

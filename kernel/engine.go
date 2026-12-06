@@ -53,6 +53,11 @@ type AccountInfo struct {
 type CandidateCoin struct {
 	Symbol  string   `json:"symbol"`
 	Sources []string `json:"sources"` // Sources: "ai500" and/or "oi_top"
+	// P30: pattern tags matched by an ai500 read-time selection, and
+	// which board side the candidate came from ("long"/"short"). Empty
+	// for non-ai500 sources and for the stored-board fallback path.
+	PatternTags []string `json:"pattern_tags,omitempty"`
+	BoardSide   string   `json:"board_side,omitempty"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -498,21 +503,59 @@ func (e *StrategyEngine) filterExcludedCoins(candidates []CandidateCoin) []Candi
 	return filtered
 }
 
+// ai500SelectionParams translates the strategy's coin-source config
+// into localdata read-time selection params (P30). Absent config fields
+// map to the zero SelectionParams, which is the global default behavior.
+func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
+	params := localdata.SelectionParams{
+		Direction:         cs.AI500Direction,
+		IncludePatterns:   cs.AI500Patterns,
+		ExcludeOverheated: cs.AI500ExcludeOverheated,
+		Tiered:            cs.AI500Tiered,
+	}
+	if w := cs.AI500Weights; w != nil {
+		weights := localdata.DefaultScoreWeights
+		if w.Liquidity != nil {
+			weights.Liquidity = *w.Liquidity
+		}
+		if w.Momentum24h != nil {
+			weights.Momentum24h = *w.Momentum24h
+		}
+		if w.Momentum1h != nil {
+			weights.Momentum1h = *w.Momentum1h
+		}
+		if w.OIDelta1h != nil {
+			weights.OIDelta1h = *w.OIDelta1h
+		}
+		if w.Volatility != nil {
+			weights.Volatility = *w.Volatility
+		}
+		params.Weights = &weights
+	}
+	return params
+}
+
 func (e *StrategyEngine) getAI500Coins(limit int) ([]CandidateCoin, error) {
 	if limit <= 0 {
 		limit = 30
 	}
 
-	symbols, err := e.board.GetTopRatedCoins(limit)
+	// P30: selection is computed at read time from the latest stored
+	// snapshot round under this strategy's own parameters. With default
+	// parameters the result reproduces the stored official board (the
+	// localdata replay gate pins this against production rounds).
+	selected, err := e.board.SelectAI500Coins(ai500SelectionParams(e.config.CoinSource), limit)
 	if err != nil {
 		return nil, err
 	}
 
 	var candidates []CandidateCoin
-	for _, symbol := range symbols {
+	for _, coin := range selected {
 		candidates = append(candidates, CandidateCoin{
-			Symbol:  symbol,
-			Sources: []string{"ai500"},
+			Symbol:      market.Normalize(coin.Symbol),
+			Sources:     []string{"ai500"},
+			PatternTags: coin.Tags,
+			BoardSide:   coin.Side,
 		})
 	}
 	return candidates, nil

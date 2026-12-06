@@ -144,6 +144,17 @@ func (at *AutoTrader) runCycle() error {
 			}
 			record.CandidateSources[coin.Symbol] = coin.Sources
 		}
+		// P30: persist ai500 pattern tags + board side per candidate so
+		// the scorer can later group forward returns by pattern tag.
+		if len(coin.PatternTags) > 0 || coin.BoardSide != "" {
+			if record.CandidateMeta == nil {
+				record.CandidateMeta = make(map[string]store.CandidateMeta)
+			}
+			record.CandidateMeta[coin.Symbol] = store.CandidateMeta{
+				Tags: coin.PatternTags,
+				Side: coin.BoardSide,
+			}
+		}
 	}
 
 	at.logInfof("📊 Account equity: %.2f USDT | Available: %.2f USDT | Positions: %d",

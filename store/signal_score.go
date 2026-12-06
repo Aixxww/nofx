@@ -36,18 +36,23 @@ const (
 // cycle. Rows are seeded by the tracker service from decision records and
 // advanced as new market snapshots land.
 type SignalScore struct {
-	ID               int64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	DecisionRecordID int64     `gorm:"not null;uniqueIndex:idx_score_seed" json:"decision_record_id"`
-	TraderID         string    `gorm:"column:trader_id;not null;index:idx_score_trader_time" json:"trader_id"`
-	CycleNumber      int       `gorm:"column:cycle_number;default:0" json:"cycle_number"`
-	Symbol           string    `gorm:"not null;uniqueIndex:idx_score_seed" json:"symbol"`
-	Source           string    `gorm:"column:source;default:'';index" json:"source"`  // primary coin source (ai500/oi_top/static/…)
-	Sources          string    `gorm:"column:sources;default:''" json:"sources"`      // full comma-joined source list
-	DecisionTime     time.Time `gorm:"not null;index:idx_score_trader_time" json:"decision_time"`
-	Kind             string    `gorm:"not null;uniqueIndex:idx_score_seed" json:"kind"` // plan | horizon
-	Action           string    `gorm:"column:action;default:''" json:"action"`          // LLM action for this symbol ("" if none)
-	Side             string    `gorm:"column:side;default:''" json:"side"`              // long | short | "" (horizon rows: long perspective)
-	HorizonHours     int       `gorm:"column:horizon_hours;not null;uniqueIndex:idx_score_seed" json:"horizon_hours"`
+	ID               int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	DecisionRecordID int64  `gorm:"not null;uniqueIndex:idx_score_seed" json:"decision_record_id"`
+	TraderID         string `gorm:"column:trader_id;not null;index:idx_score_trader_time" json:"trader_id"`
+	CycleNumber      int    `gorm:"column:cycle_number;default:0" json:"cycle_number"`
+	Symbol           string `gorm:"not null;uniqueIndex:idx_score_seed" json:"symbol"`
+	Source           string `gorm:"column:source;default:'';index" json:"source"` // primary coin source (ai500/oi_top/static/…)
+	Sources          string `gorm:"column:sources;default:''" json:"sources"`     // full comma-joined source list
+	// P30: ai500 pattern tags matched at selection time (comma-joined)
+	// and the board side the candidate came from (long/short board).
+	// Data only: future analysis groups forward returns by tag.
+	PatternTags  string    `gorm:"column:pattern_tags;default:''" json:"pattern_tags"`
+	BoardSide    string    `gorm:"column:board_side;default:''" json:"board_side"`
+	DecisionTime time.Time `gorm:"not null;index:idx_score_trader_time" json:"decision_time"`
+	Kind         string    `gorm:"not null;uniqueIndex:idx_score_seed" json:"kind"` // plan | horizon
+	Action       string    `gorm:"column:action;default:''" json:"action"`          // LLM action for this symbol ("" if none)
+	Side         string    `gorm:"column:side;default:''" json:"side"`              // long | short | "" (horizon rows: long perspective)
+	HorizonHours int       `gorm:"column:horizon_hours;not null;uniqueIndex:idx_score_seed" json:"horizon_hours"`
 
 	// Plan geometry (plan rows; horizon rows carry only the entry price).
 	PlanEntry  float64 `gorm:"column:plan_entry;default:0" json:"plan_entry"` // decision-time reference price
@@ -133,17 +138,17 @@ func (s *SignalScoreStore) CountTracking(traderID string) (int64, error) {
 // SaveProgress persists the mutable tracking fields of a row.
 func (s *SignalScoreStore) SaveProgress(row *SignalScore) error {
 	fields := map[string]interface{}{
-		"status":         row.Status,
-		"outcome":        row.Outcome,
-		"first_hit_at":   row.FirstHitAt,
-		"exit_price":     row.ExitPrice,
-		"gross_r":        row.GrossR,
-		"fee_net_r":      row.FeeNetR,
-		"mfe_pct":        row.MFEPct,
-		"mae_pct":        row.MAEPct,
-		"fwd_return_pct": row.FwdReturnPct,
-		"last_price":     row.LastPrice,
-		"samples_used":   row.SamplesUsed,
+		"status":           row.Status,
+		"outcome":          row.Outcome,
+		"first_hit_at":     row.FirstHitAt,
+		"exit_price":       row.ExitPrice,
+		"gross_r":          row.GrossR,
+		"fee_net_r":        row.FeeNetR,
+		"mfe_pct":          row.MFEPct,
+		"mae_pct":          row.MAEPct,
+		"fwd_return_pct":   row.FwdReturnPct,
+		"last_price":       row.LastPrice,
+		"samples_used":     row.SamplesUsed,
 		"last_advanced_at": row.LastAdvanced,
 	}
 	if err := s.db.Model(&SignalScore{}).Where("id = ?", row.ID).Updates(fields).Error; err != nil {
@@ -168,13 +173,13 @@ type SignalScoreGroup struct {
 }
 
 type scoreAggRow struct {
-	Key     string   `gorm:"column:key"`
-	N       int      `gorm:"column:n"`
-	Wins    int      `gorm:"column:wins"`
-	AvgR    *float64 `gorm:"column:avg_r"`
-	AvgFwd  *float64 `gorm:"column:avg_fwd"`
-	AvgMFE  *float64 `gorm:"column:avg_mfe"`
-	AvgMAE  *float64 `gorm:"column:avg_mae"`
+	Key    string   `gorm:"column:key"`
+	N      int      `gorm:"column:n"`
+	Wins   int      `gorm:"column:wins"`
+	AvgR   *float64 `gorm:"column:avg_r"`
+	AvgFwd *float64 `gorm:"column:avg_fwd"`
+	AvgMFE *float64 `gorm:"column:avg_mfe"`
+	AvgMAE *float64 `gorm:"column:avg_mae"`
 }
 
 // AggregateScores groups finalized score rows for one trader since `since`

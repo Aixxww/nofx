@@ -26,6 +26,7 @@ type DecisionRecordDB struct {
 	RawResponse         string    `gorm:"column:raw_response;default:''"`
 	CandidateCoins      string    `gorm:"column:candidate_coins;default:''"`
 	CandidateSources    string    `gorm:"column:candidate_sources;default:''"` // JSON: symbol -> []source (P9b scorer tagging)
+	CandidateMeta       string    `gorm:"column:candidate_meta;default:''"`    // JSON: symbol -> {tags, side} (P30 pattern tagging)
 	ExecutionLog        string    `gorm:"column:execution_log;default:''"`
 	Decisions           string    `gorm:"column:decisions;default:'[]'"`
 	Success             bool      `gorm:"default:false"`
@@ -44,27 +45,39 @@ func (DecisionRecordDB) TableName() string { return "decision_records" }
 
 // DecisionRecord decision record (external API struct)
 type DecisionRecord struct {
-	ID                  int64              `json:"id"`
-	TraderID            string             `json:"trader_id"`
-	CycleNumber         int                `json:"cycle_number"`
-	Timestamp           time.Time          `json:"timestamp"`
-	SystemPrompt        string             `json:"system_prompt"`
-	InputPrompt         string             `json:"input_prompt"`
-	CoTTrace            string             `json:"cot_trace"`
-	DecisionJSON        string             `json:"decision_json"`
-	RawResponse         string             `json:"raw_response"` // Raw AI response for debugging
-	CandidateCoins      []string           `json:"candidate_coins"`
-	CandidateSources    map[string][]string `json:"candidate_sources,omitempty"`
-	ExecutionLog        []string           `json:"execution_log"`
-	Success             bool               `json:"success"`
-	ErrorMessage        string             `json:"error_message"`
-	AIRequestDurationMs int64              `json:"ai_request_duration_ms"`
-	InputTokens         int                `json:"input_tokens"`
-	OutputTokens        int                `json:"output_tokens"`
-	TotalTokens         int                `json:"total_tokens"`
-	AccountState        AccountSnapshot    `json:"account_state"`
-	Positions           []PositionSnapshot `json:"positions"`
-	Decisions           []DecisionAction   `json:"decisions"`
+	ID               int64               `json:"id"`
+	TraderID         string              `json:"trader_id"`
+	CycleNumber      int                 `json:"cycle_number"`
+	Timestamp        time.Time           `json:"timestamp"`
+	SystemPrompt     string              `json:"system_prompt"`
+	InputPrompt      string              `json:"input_prompt"`
+	CoTTrace         string              `json:"cot_trace"`
+	DecisionJSON     string              `json:"decision_json"`
+	RawResponse      string              `json:"raw_response"` // Raw AI response for debugging
+	CandidateCoins   []string            `json:"candidate_coins"`
+	CandidateSources map[string][]string `json:"candidate_sources,omitempty"`
+	// P30: per-candidate ai500 pattern tags + board side, persisted so
+	// the signal scorer can group forward returns by pattern tag.
+	CandidateMeta       map[string]CandidateMeta `json:"candidate_meta,omitempty"`
+	ExecutionLog        []string                 `json:"execution_log"`
+	Success             bool                     `json:"success"`
+	ErrorMessage        string                   `json:"error_message"`
+	AIRequestDurationMs int64                    `json:"ai_request_duration_ms"`
+	InputTokens         int                      `json:"input_tokens"`
+	OutputTokens        int                      `json:"output_tokens"`
+	TotalTokens         int                      `json:"total_tokens"`
+	AccountState        AccountSnapshot          `json:"account_state"`
+	Positions           []PositionSnapshot       `json:"positions"`
+	Decisions           []DecisionAction         `json:"decisions"`
+}
+
+// CandidateMeta is one candidate's P30 selection metadata: the ai500
+// pattern tags it matched at selection time and the board side it came
+// from ("long"/"short"). Recorded on the decision record and copied
+// onto signal-score rows by the tracker.
+type CandidateMeta struct {
+	Tags []string `json:"tags,omitempty"`
+	Side string   `json:"side,omitempty"`
 }
 
 // AccountSnapshot account state snapshot
@@ -156,6 +169,9 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 	if db.CandidateSources != "" {
 		json.Unmarshal([]byte(db.CandidateSources), &record.CandidateSources)
 	}
+	if db.CandidateMeta != "" {
+		json.Unmarshal([]byte(db.CandidateMeta), &record.CandidateMeta)
+	}
 	json.Unmarshal([]byte(db.ExecutionLog), &record.ExecutionLog)
 	json.Unmarshal([]byte(db.Decisions), &record.Decisions)
 	return record
@@ -172,6 +188,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 	// Serialize arrays to JSON
 	candidateCoinsJSON, _ := json.Marshal(record.CandidateCoins)
 	candidateSourcesJSON, _ := json.Marshal(record.CandidateSources)
+	candidateMetaJSON, _ := json.Marshal(record.CandidateMeta)
 	executionLogJSON, _ := json.Marshal(record.ExecutionLog)
 	decisionsJSON, _ := json.Marshal(record.Decisions)
 
@@ -186,6 +203,7 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		RawResponse:         record.RawResponse,
 		CandidateCoins:      string(candidateCoinsJSON),
 		CandidateSources:    string(candidateSourcesJSON),
+		CandidateMeta:       string(candidateMetaJSON),
 		ExecutionLog:        string(executionLogJSON),
 		Decisions:           string(decisionsJSON),
 		Success:             record.Success,

@@ -25,14 +25,14 @@ const (
 	// MinRiskReward is 0: a configured min_risk_reward_ratio of 0 disables
 	// the kernel risk/reward gate entirely (the user's explicit choice);
 	// any positive value is enforced as-is by kernel decision validation.
-	MinRiskReward     = 0.0
-	MaxRiskReward     = 10.0
-	MinMarginUsage    = 0.1
-	MaxMarginUsage    = 1.0
-	MinPositionSize   = 10.0
-	MaxPositionSize   = 1000.0
-	MinConfidence     = 50
-	MaxConfidence     = 100
+	MinRiskReward   = 0.0
+	MaxRiskReward   = 10.0
+	MinMarginUsage  = 0.1
+	MaxMarginUsage  = 1.0
+	MinPositionSize = 10.0
+	MaxPositionSize = 1000.0
+	MinConfidence   = 50
+	MaxConfidence   = 100
 )
 
 // DefaultAI500Limit is the number of ai500 board coins a strategy pushes
@@ -212,6 +212,7 @@ func (c *StrategyConfig) ClampLimits() {
 // must use the exact frontend/backend enum values.
 func (c *StrategyConfig) NormalizeProductSchema() {
 	c.StrategyType = normalizeStrategyType(c.StrategyType)
+	c.CoinSource.normalizeAI500Advanced()
 	c.CoinSource.StaticCoins = normalizeSymbols(c.CoinSource.StaticCoins)
 	c.CoinSource.ExcludedCoins = normalizeSymbols(c.CoinSource.ExcludedCoins)
 	c.CoinSource.SourceType = normalizeCoinSourceType(c.CoinSource.SourceType)
@@ -634,13 +635,13 @@ type StrategyStore struct {
 
 // Strategy strategy configuration
 type Strategy struct {
-	ID            string    `gorm:"primaryKey" json:"id"`
-	UserID        string    `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
-	Name          string    `gorm:"not null" json:"name"`
-	Description   string    `gorm:"default:''" json:"description"`
-	IsActive      bool      `gorm:"column:is_active;default:false;index" json:"is_active"`
-	IsDefault     bool      `gorm:"column:is_default;default:false" json:"is_default"`
-	IsPublic      bool      `gorm:"column:is_public;default:false;index" json:"is_public"`    // whether visible in strategy market
+	ID          string `gorm:"primaryKey" json:"id"`
+	UserID      string `gorm:"column:user_id;not null;default:'';index" json:"user_id"`
+	Name        string `gorm:"not null" json:"name"`
+	Description string `gorm:"default:''" json:"description"`
+	IsActive    bool   `gorm:"column:is_active;default:false;index" json:"is_active"`
+	IsDefault   bool   `gorm:"column:is_default;default:false" json:"is_default"`
+	IsPublic    bool   `gorm:"column:is_public;default:false;index" json:"is_public"` // whether visible in strategy market
 	// ConfigVisible intentionally has NO gorm default (P24b): GORM treats
 	// false as "unset" on insert and would substitute `default:true`,
 	// silently overriding an author's explicit choice to hide the config
@@ -845,6 +846,24 @@ type CoinSourceConfig struct {
 	UseAI500 bool `json:"use_ai500"`
 	// AI500 coin pool maximum count
 	AI500Limit int `json:"ai500_limit,omitempty"`
+	// P30 AI500 advanced settings (all optional; absent = global default
+	// behavior). They apply at candidate-selection time: the latest
+	// snapshot round is re-ranked per strategy (see
+	// provider/localdata/selection.go).
+	// Custom scoring weights; nil fields fall back to the global
+	// DefaultScoreWeights component, a nil object to the full defaults.
+	AI500Weights *AI500ScoreWeights `json:"ai500_weights,omitempty"`
+	// Direction mode: "" | "both" | "long_only" | "long_short_split"
+	AI500Direction string `json:"ai500_direction,omitempty"`
+	// Include-pattern screens: a candidate must match at least one.
+	// Only the four include tags are valid here (overheated is an
+	// exclusion, below); unknown tags are dropped at normalization.
+	AI500Patterns []string `json:"ai500_patterns,omitempty"`
+	// Exclude candidates matching the overheated pattern.
+	AI500ExcludeOverheated bool `json:"ai500_exclude_overheated,omitempty"`
+	// Tiered percentiles (majors = top 30 by liquidity) for scoring and
+	// pattern checks. Default false = pooled percentiles.
+	AI500Tiered bool `json:"ai500_tiered,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count
@@ -869,6 +888,67 @@ type CoinSourceConfig struct {
 	// vergex_liq_band. The Vergex panels and API were removed in P2/P16 and
 	// nothing read these fields; stored JSON carrying them is ignored on
 	// load (unknown keys) and dropped on the next save.
+}
+
+// AI500ScoreWeights carries a strategy's custom ai500 scoring weights
+// (P30). Pointer fields distinguish "not set" (fall back to the global
+// default for that component) from an explicit value — including an
+// explicit 0, which disables the component. Negative values are clamped
+// to 0 at normalization; the engine renormalizes over available
+// components, so only ratios matter.
+type AI500ScoreWeights struct {
+	Liquidity   *float64 `json:"liquidity,omitempty"`
+	Momentum24h *float64 `json:"momentum_24h,omitempty"`
+	Momentum1h  *float64 `json:"momentum_1h,omitempty"`
+	OIDelta1h   *float64 `json:"oi_delta_1h,omitempty"`
+	Volatility  *float64 `json:"volatility,omitempty"`
+}
+
+// ai500IncludePatterns is the set of pattern tags valid as include
+// screens. Kept in sync with provider/localdata's IncludePatterns —
+// store cannot import localdata (localdata imports store), so the list
+// is duplicated deliberately and pinned by a kernel test.
+var ai500IncludePatterns = map[string]bool{
+	"strong_breakout":    true,
+	"trend_continuation": true,
+	"oversold_bounce":    true,
+	"squeeze_setup":      true,
+}
+
+// normalizeAI500Advanced validates the P30 ai500 advanced fields in
+// place: unknown direction values degrade to "" (both), unknown pattern
+// tags are dropped, negative weights clamp to 0. Called from
+// NormalizeProductSchema for every source type — the fields are inert
+// unless the ai500 source actually runs.
+func (c *CoinSourceConfig) normalizeAI500Advanced() {
+	switch c.AI500Direction {
+	case "", "both", "long_only", "long_short_split":
+	default:
+		c.AI500Direction = ""
+	}
+	if len(c.AI500Patterns) > 0 {
+		kept := c.AI500Patterns[:0]
+		seen := make(map[string]bool, len(c.AI500Patterns))
+		for _, tag := range c.AI500Patterns {
+			if ai500IncludePatterns[tag] && !seen[tag] {
+				seen[tag] = true
+				kept = append(kept, tag)
+			}
+		}
+		c.AI500Patterns = kept
+	}
+	if w := c.AI500Weights; w != nil {
+		clamp := func(p *float64) {
+			if p != nil && *p < 0 {
+				*p = 0
+			}
+		}
+		clamp(w.Liquidity)
+		clamp(w.Momentum24h)
+		clamp(w.Momentum1h)
+		clamp(w.OIDelta1h)
+		clamp(w.Volatility)
+	}
 }
 
 // IndicatorConfig indicator configuration
