@@ -124,6 +124,25 @@ func cloneDecision(src *kernel.FullDecision) *kernel.FullDecision {
 	return &dst
 }
 
+// keyPositions returns the positions as they enter the cache key.
+// PositionInfo.UpdateTime is the WALL-CLOCK moment the simulated
+// account last touched the position — process-local noise, not
+// replay state. Including it (the pre-P27 behavior) made every key
+// after the first fill unrepeatable, so CacheAI/ReplayOnly could
+// never hit the cache across runs while a position was open. It is
+// zeroed here; every other field is genuine account/market state.
+func keyPositions(in []kernel.PositionInfo) []kernel.PositionInfo {
+	if in == nil {
+		return nil
+	}
+	out := make([]kernel.PositionInfo, len(in))
+	for i, p := range in {
+		p.UpdateTime = 0
+		out[i] = p
+	}
+	return out
+}
+
 func computeCacheKey(ctx *kernel.Context, variant string, ts int64) (string, error) {
 	if ctx == nil {
 		return "", fmt.Errorf("context is nil")
@@ -144,7 +163,7 @@ func computeCacheKey(ctx *kernel.Context, variant string, ts int64) (string, err
 		Timestamp:      ts,
 		CurrentTime:    ctx.CurrentTime,
 		Account:        ctx.Account,
-		Positions:      ctx.Positions,
+		Positions:      keyPositions(ctx.Positions),
 		CandidateCoins: ctx.CandidateCoins,
 		MarginUsedPct:  ctx.Account.MarginUsedPct,
 		Runtime:        ctx.RuntimeMinutes,
