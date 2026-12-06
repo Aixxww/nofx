@@ -7,6 +7,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,6 +34,14 @@ type GridState struct {
 	// State flags
 	IsPaused      bool
 	IsInitialized bool
+
+	// BreakerCancelDone records that the resting-order cancellation for
+	// the current daily-loss latch has already been attempted, so it
+	// runs once per latch (P32/#11) and re-arms when the latch clears.
+	BreakerCancelDone bool
+	// BreakerEquityUnknown marks a cycle whose breaker equity reading
+	// failed; the grid gate fails closed for that cycle (P32/#43).
+	BreakerEquityUnknown bool
 
 	// Performance tracking
 	TotalProfit    float64
@@ -79,6 +88,96 @@ func NewGridState(config *store.GridStrategyConfig) *GridState {
 		OrderBook:        make(map[string]int),
 		CurrentDirection: market.GridDirectionNeutral,
 	}
+}
+
+// ============================================================================
+// Grid risk-state persistence (P32/#12)
+// ============================================================================
+//
+// InitializeGrid used to replace the whole GridState on every trader
+// start/reload, zeroing IsPaused, PeakEquity, MaxDrawdown and DailyPnL:
+// after an emergency-exit or daily-loss pause, a restart resumed the
+// grid unpaused with drawdown re-based at the already-reduced equity.
+// The risk slice of the state is now persisted in system_config (the
+// same KV the daily-loss breaker uses) and restored on init, so a
+// restart continues the accounting instead of resetting it.
+
+// gridRiskSnapshot is the persisted slice of GridState.
+type gridRiskSnapshot struct {
+	IsPaused       bool      `json:"is_paused"`
+	PeakEquity     float64   `json:"peak_equity"`
+	MaxDrawdown    float64   `json:"max_drawdown"`
+	DailyPnL       float64   `json:"daily_pnl"`
+	LastDailyReset time.Time `json:"last_daily_reset"`
+	TotalProfit    float64   `json:"total_profit"`
+	TotalTrades    int       `json:"total_trades"`
+	WinningTrades  int       `json:"winning_trades"`
+}
+
+func (at *AutoTrader) gridRiskStateKey() string {
+	return fmt.Sprintf("grid_risk_state:%s", at.id)
+}
+
+// persistGridRiskState saves the grid's risk accounting. Failures are
+// logged, never swallowed silently: a stale snapshot is exactly what a
+// restart would restore.
+func (at *AutoTrader) persistGridRiskState() {
+	if at.store == nil || at.gridState == nil {
+		return
+	}
+	at.gridState.mu.RLock()
+	snap := gridRiskSnapshot{
+		IsPaused:       at.gridState.IsPaused,
+		PeakEquity:     at.gridState.PeakEquity,
+		MaxDrawdown:    at.gridState.MaxDrawdown,
+		DailyPnL:       at.gridState.DailyPnL,
+		LastDailyReset: at.gridState.LastDailyReset,
+		TotalProfit:    at.gridState.TotalProfit,
+		TotalTrades:    at.gridState.TotalTrades,
+		WinningTrades:  at.gridState.WinningTrades,
+	}
+	at.gridState.mu.RUnlock()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		logger.Errorf("[Grid] Failed to serialize grid risk state for trader %s: %v", at.id, err)
+		return
+	}
+	if err := at.store.SetSystemConfig(at.gridRiskStateKey(), string(raw)); err != nil {
+		logger.Errorf("[Grid] FAILED TO PERSIST grid risk state for trader %s: %v — a restart would restore an older snapshot", at.id, err)
+	}
+}
+
+// restoreGridRiskState folds a persisted snapshot into the fresh
+// GridState during InitializeGrid.
+func (at *AutoTrader) restoreGridRiskState() {
+	if at.store == nil || at.gridState == nil {
+		return
+	}
+	raw, err := at.store.GetSystemConfig(at.gridRiskStateKey())
+	if err != nil {
+		logger.Errorf("[Grid] Failed to read persisted grid risk state for trader %s: %v (starting fresh)", at.id, err)
+		return
+	}
+	if raw == "" {
+		return
+	}
+	var snap gridRiskSnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		logger.Errorf("[Grid] Persisted grid risk state for trader %s is unparseable: %v (starting fresh)", at.id, err)
+		return
+	}
+	at.gridState.mu.Lock()
+	at.gridState.IsPaused = snap.IsPaused
+	at.gridState.PeakEquity = snap.PeakEquity
+	at.gridState.MaxDrawdown = snap.MaxDrawdown
+	at.gridState.DailyPnL = snap.DailyPnL
+	at.gridState.LastDailyReset = snap.LastDailyReset
+	at.gridState.TotalProfit = snap.TotalProfit
+	at.gridState.TotalTrades = snap.TotalTrades
+	at.gridState.WinningTrades = snap.WinningTrades
+	at.gridState.mu.Unlock()
+	logger.Infof("[Grid] Restored persisted grid risk state: paused=%v, peak equity %.2f, max drawdown %.2f%%, daily PnL %.2f",
+		snap.IsPaused, snap.PeakEquity, snap.MaxDrawdown, snap.DailyPnL)
 }
 
 // ============================================================================
@@ -236,40 +335,78 @@ func (at *AutoTrader) updateDailyPnL(realizedPnL float64) {
 	at.gridState.DailyPnL += realizedPnL
 	at.gridState.TotalProfit += realizedPnL
 	at.gridState.mu.Unlock()
+	// Fills mutate the risk accounting outside the cycle's deferred
+	// persist; save now so a crash before cycle end cannot lose them.
+	at.persistGridRiskState()
 }
 
-// emergencyExit closes all positions and cancels all orders
+// emergencyExit closes all positions and cancels all orders.
+//
+// P32/#45: failures are propagated honestly. The old implementation
+// discarded every CloseLong/CloseShort result, skipped closing
+// entirely when GetPositions errored, matched symbols raw, inferred
+// direction from the amount's sign, and always returned nil — a
+// max-drawdown trip could report success while the position stayed
+// open. Now: symbol matching is normalized, direction comes from the
+// position's own side field (amount sign only as fallback), and any
+// failure is aggregated into the returned error.
 func (at *AutoTrader) emergencyExit(reason string) error {
 	gridConfig := at.config.StrategyConfig.GridConfig
 
 	logger.Errorf("[Grid] EMERGENCY EXIT: %s", reason)
 
+	var errs []string
+
 	// Cancel all orders
 	if err := at.cancelAllGridOrders(); err != nil {
 		logger.Errorf("[Grid] Failed to cancel orders in emergency: %v", err)
+		errs = append(errs, fmt.Sprintf("cancel orders: %v", err))
 	}
 
-	// Close all positions
+	// Close all positions on the grid symbol
 	positions, err := at.trader.GetPositions()
-	if err == nil {
+	if err != nil {
+		logger.Errorf("[Grid] Failed to read positions in emergency exit: %v", err)
+		errs = append(errs, fmt.Sprintf("read positions: %v", err))
+	} else {
+		want := market.Normalize(gridConfig.Symbol)
 		for _, pos := range positions {
-			if sym, ok := pos["symbol"].(string); ok && sym == gridConfig.Symbol {
-				if size, ok := pos["positionAmt"].(float64); ok && size != 0 {
-					if size > 0 {
-						at.trader.CloseLong(gridConfig.Symbol, size)
-					} else {
-						at.trader.CloseShort(gridConfig.Symbol, -size)
-					}
-				}
+			sym, _ := pos["symbol"].(string)
+			if market.Normalize(sym) != want {
+				continue
+			}
+			size, _ := pos["positionAmt"].(float64)
+			if size == 0 {
+				continue
+			}
+			side, _ := pos["side"].(string)
+			isLong := strings.EqualFold(side, "long") || (side == "" && size > 0)
+			qty := size
+			if qty < 0 {
+				qty = -qty
+			}
+			var cerr error
+			if isLong {
+				_, cerr = at.trader.CloseLong(gridConfig.Symbol, qty)
+			} else {
+				_, cerr = at.trader.CloseShort(gridConfig.Symbol, qty)
+			}
+			if cerr != nil {
+				logger.Errorf("[Grid] Emergency close of %s %s (qty %v) failed: %v", sym, side, qty, cerr)
+				errs = append(errs, fmt.Sprintf("close %s: %v", sym, cerr))
 			}
 		}
 	}
 
-	// Pause grid
+	// Pause grid (persisted, P32/#12)
 	at.gridState.mu.Lock()
 	at.gridState.IsPaused = true
 	at.gridState.mu.Unlock()
+	at.persistGridRiskState()
 
+	if len(errs) > 0 {
+		return fmt.Errorf("emergency exit incomplete: %s", strings.Join(errs, "; "))
+	}
 	return nil
 }
 
@@ -315,6 +452,9 @@ func (at *AutoTrader) InitializeGrid() error {
 
 	gridConfig := at.config.StrategyConfig.GridConfig
 	at.gridState = NewGridState(gridConfig)
+	// P32/#12: restore the persisted risk accounting (pause, peak
+	// equity, drawdown, daily PnL) — a re-init must not reset it.
+	at.restoreGridRiskState()
 
 	// Get current market price
 	price, err := at.trader.GetMarketPrice(gridConfig.Symbol)
@@ -388,6 +528,10 @@ func (at *AutoTrader) RunGridCycle() error {
 		}
 	}
 
+	// P32/#12: whatever this cycle changed in the risk accounting
+	// (peak/drawdown, daily PnL, pause) is persisted on the way out.
+	defer at.persistGridRiskState()
+
 	// CRITICAL: Check for breakout before executing any trades
 	breakoutType, breakoutPct := at.checkBreakout()
 	if breakoutType != BreakoutNone {
@@ -419,10 +563,37 @@ func (at *AutoTrader) RunGridCycle() error {
 	// or exit the grid; it only stops NEW open orders at the decision
 	// gate in executeGridDecision (closes and cancels still execute).
 	if at.dailyLossBreaker != nil {
-		if equity, ok := at.gridCurrentEquity(); ok {
-			if st := at.dailyLossBreaker.Evaluate(equity); st.Tripped {
-				logger.Warnf("[Grid] Daily-loss circuit breaker TRIPPED (loss %.2f%% of day-start equity %.2f, limit %.2f%%): grid opens blocked until next UTC day",
-					st.LossPct, st.DayStartEquity, st.LimitPct)
+		equity, equityOK := at.gridCurrentEquity()
+		at.gridState.mu.Lock()
+		at.gridState.BreakerEquityUnknown = !equityOK
+		at.gridState.mu.Unlock()
+		if equityOK {
+			st := at.dailyLossBreaker.Evaluate(equity)
+			if st.Tripped {
+				if st.JustTripped {
+					logger.Warnf("[Grid] Daily-loss circuit breaker TRIPPED (loss %.2f%% of day-start equity %.2f, limit %.2f%%): grid opens blocked until next UTC day",
+						st.LossPct, st.DayStartEquity, st.LimitPct)
+				}
+				// P32/#11: a trip also cancels the grid's resting
+				// limit orders — the gate alone only stops NEW
+				// decisions, while pre-trip limits would keep
+				// filling into the loss. Once per latch.
+				at.cancelGridOrdersOnBreakerLatch()
+			} else {
+				// Latch clear: re-arm the once-per-latch cancellation.
+				at.gridState.mu.Lock()
+				at.gridState.BreakerCancelDone = false
+				at.gridState.mu.Unlock()
+			}
+		} else {
+			// P32/#43: fail closed. With no equity reading a NEW
+			// trip cannot be detected this cycle, so gridOpenBlocked
+			// blocks opens until a reading succeeds (mirroring the
+			// breaker's own fail-closed state handling). A latch
+			// from an earlier reading keeps blocking via Status().
+			logger.Warnf("[Grid] Daily-loss breaker: equity reading unavailable this cycle; grid opens blocked until a reading succeeds (fail-closed)")
+			if at.dailyLossBreaker.Status().Tripped {
+				at.cancelGridOrdersOnBreakerLatch()
 			}
 		}
 	}
@@ -473,19 +644,26 @@ func (at *AutoTrader) RunGridCycle() error {
 		return nil
 	}
 
-	// Execute decisions
-	for _, d := range decision.Decisions {
+	// Execute decisions, capturing the per-decision outcome so the
+	// decision record can report what actually happened (P32/#46).
+	execErrs := make([]error, len(decision.Decisions))
+	for i := range decision.Decisions {
+		d := &decision.Decisions[i]
 		// Check if trader is still running before each decision
 		at.isRunningMutex.RLock()
 		running := at.isRunning
 		at.isRunningMutex.RUnlock()
 		if !running {
-			logger.Infof("[Grid] Trader stopped, skipping remaining %d decisions", len(decision.Decisions))
+			logger.Infof("[Grid] Trader stopped, skipping remaining %d decisions", len(decision.Decisions)-i)
+			for j := i; j < len(decision.Decisions); j++ {
+				execErrs[j] = fmt.Errorf("not executed: trader stopped")
+			}
 			break
 		}
 
-		if err := at.executeGridDecision(&d); err != nil {
+		if err := at.executeGridDecision(d); err != nil {
 			logger.Warnf("[Grid] Failed to execute decision %s: %v", d.Action, err)
+			execErrs[i] = err
 		}
 	}
 
@@ -493,7 +671,7 @@ func (at *AutoTrader) RunGridCycle() error {
 	at.syncGridState()
 
 	// Save decision record
-	at.saveGridDecisionRecord(decision)
+	at.saveGridDecisionRecord(decision, execErrs)
 
 	return nil
 }
@@ -571,7 +749,59 @@ func (at *AutoTrader) gridOpenBlocked(action string) bool {
 	if action != "place_buy_limit" && action != "place_sell_limit" {
 		return false
 	}
-	return at.dailyLossBreaker != nil && at.dailyLossBreaker.Status().Tripped
+	if at.dailyLossBreaker == nil {
+		return false
+	}
+	// P32/#43: fail closed while the current cycle has no trustworthy
+	// equity reading — a new trip cannot be detected, so opens wait
+	// for a successful reading.
+	if at.gridState != nil {
+		at.gridState.mu.RLock()
+		unknown := at.gridState.BreakerEquityUnknown
+		at.gridState.mu.RUnlock()
+		if unknown {
+			return true
+		}
+	}
+	return at.dailyLossBreaker.Status().Tripped
+}
+
+// cancelGridOrdersOnBreakerLatch cancels the grid's resting limit
+// orders after a daily-loss trip (P32/#11). Tracked orders are
+// cancelled individually (best-effort: a failure is logged and the
+// sweep continues), then a bulk cancel sweeps anything untracked —
+// e.g. orders placed before a restart. Runs once per latch; the flag
+// re-arms when the breaker clears.
+func (at *AutoTrader) cancelGridOrdersOnBreakerLatch() {
+	if at.gridState == nil {
+		return
+	}
+	at.gridState.mu.Lock()
+	if at.gridState.BreakerCancelDone {
+		at.gridState.mu.Unlock()
+		return
+	}
+	at.gridState.BreakerCancelDone = true
+	orderIDs := make([]string, 0, len(at.gridState.OrderBook))
+	for oid := range at.gridState.OrderBook {
+		orderIDs = append(orderIDs, oid)
+	}
+	at.gridState.mu.Unlock()
+
+	gridConfig := at.config.StrategyConfig.GridConfig
+	gridTrader, ok := at.trader.(GridTrader)
+	if !ok {
+		gridTrader = NewGridTraderAdapter(at.trader)
+	}
+	for _, oid := range orderIDs {
+		if err := gridTrader.CancelOrder(gridConfig.Symbol, oid); err != nil {
+			logger.Errorf("[Grid] Breaker trip: failed to cancel resting order %s: %v (continuing best-effort)", oid, err)
+		}
+	}
+	if err := at.cancelAllGridOrders(); err != nil {
+		logger.Errorf("[Grid] Breaker trip: bulk cancel sweep failed: %v", err)
+	}
+	logger.Warnf("[Grid] Breaker tripped: cancelled %d tracked resting grid orders (+ bulk sweep)", len(orderIDs))
 }
 
 // executeGridDecision executes a single grid decision
@@ -619,8 +849,13 @@ func (at *AutoTrader) IsGridStrategy() bool {
 	return at.config.StrategyConfig.StrategyType == "grid_trading" && at.config.StrategyConfig.GridConfig != nil
 }
 
-// saveGridDecisionRecord saves the grid decision to database
-func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
+// saveGridDecisionRecord saves the grid decision to database.
+// execErrs carries the per-decision execution outcome (nil = success),
+// aligned by index with decision.Decisions (P32/#46: Success used to
+// be hard-coded true for every action — including breaker-blocked and
+// errored orders — making the audit trail claim blocked opens had
+// executed).
+func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision, execErrs []error) {
 	if at.store == nil {
 		return
 	}
@@ -647,7 +882,7 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 		record.DecisionJSON = string(decisionJSON)
 
 		// Convert kernel.Decision to store.DecisionAction for frontend display
-		for _, d := range decision.Decisions {
+		for i, d := range decision.Decisions {
 			actionRecord := store.DecisionAction{
 				Action:     d.Action,
 				Symbol:     d.Symbol,
@@ -659,11 +894,19 @@ func (at *AutoTrader) saveGridDecisionRecord(decision *kernel.FullDecision) {
 				Confidence: d.Confidence,
 				Reasoning:  d.Reasoning,
 				Timestamp:  time.Now().UTC(),
-				Success:    true, // Grid decisions are executed inline
+				Success:    true,
+			}
+			if i < len(execErrs) && execErrs[i] != nil {
+				actionRecord.Success = false
+				actionRecord.Error = execErrs[i].Error()
 			}
 			record.Decisions = append(record.Decisions, actionRecord)
 		}
 	}
+
+	// Same rollup the AI path uses: any failed/blocked trade action
+	// marks the cycle unsuccessful with a summary error.
+	summarizeDecisionExecution(record)
 
 	record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("Grid cycle completed with %d decisions", len(decision.Decisions)))
 

@@ -3,6 +3,7 @@ package trader
 import (
 	"encoding/json"
 	"fmt"
+	"nofx/logger"
 	"sync"
 	"time"
 )
@@ -63,6 +64,9 @@ type DailyLossBreaker struct {
 
 	loaded bool
 	state  dailyLossState
+	// persistDirty records that the last persist attempt failed; the
+	// next Evaluate retries (persistLocked runs on every Evaluate).
+	persistDirty bool
 }
 
 // NewDailyLossBreaker builds a breaker for one trader. kv may be nil, in
@@ -107,6 +111,7 @@ func (b *DailyLossBreaker) loadLocked() bool {
 	}
 	raw, err := b.kv.GetSystemConfig(b.storageKey())
 	if err != nil {
+		logger.Errorf("🛑 Daily-loss breaker [%s]: failed to read persisted state: %v (failing closed until a read succeeds)", b.traderID, err)
 		return false
 	}
 	if raw == "" {
@@ -115,6 +120,7 @@ func (b *DailyLossBreaker) loadLocked() bool {
 	}
 	var st dailyLossState
 	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		logger.Errorf("🛑 Daily-loss breaker [%s]: persisted state is unparseable: %v (failing closed until the stored value is repaired)", b.traderID, err)
 		return false
 	}
 	b.state = st
@@ -129,6 +135,15 @@ func (b *DailyLossBreaker) unknownStatus() DailyLossStatus {
 	return DailyLossStatus{Enabled: true, LimitPct: b.limitPct, Tripped: true}
 }
 
+// persistLocked writes the in-memory state. Persistence failures are
+// NOT swallowed (P32/#42): the error is logged loudly and the dirty
+// flag is set, so the next Evaluate retries the write. The in-memory
+// latch always survives a failed save — the breaker keeps blocking in
+// this process — and because the failure is on the record, a restart
+// that reads back an older un-tripped state is diagnosable instead of
+// silent. (The pre-P32 code discarded the error entirely: a failed
+// tripping save followed by a restart quietly resumed opens the same
+// UTC day.)
 func (b *DailyLossBreaker) persistLocked() {
 	if b.kv == nil || !b.loaded {
 		// Never persist over a stored state we failed to read.
@@ -136,10 +151,19 @@ func (b *DailyLossBreaker) persistLocked() {
 	}
 	raw, err := json.Marshal(b.state)
 	if err != nil {
+		logger.Errorf("🛑 Daily-loss breaker [%s]: failed to serialize state: %v", b.traderID, err)
+		b.persistDirty = true
 		return
 	}
-	// Best effort: a persistence failure must never break the trading loop.
-	_ = b.kv.SetSystemConfig(b.storageKey(), string(raw))
+	if err := b.kv.SetSystemConfig(b.storageKey(), string(raw)); err != nil {
+		logger.Errorf("🛑 Daily-loss breaker [%s]: FAILED TO PERSIST state (tripped=%v, day=%s): %v — latch held in memory, will retry on next evaluation; a restart before a successful save restores the older stored state", b.traderID, b.state.Tripped, b.state.Day, err)
+		b.persistDirty = true
+		return
+	}
+	if b.persistDirty {
+		logger.Infof("🛑 Daily-loss breaker [%s]: persisted state recovered after earlier failure", b.traderID)
+		b.persistDirty = false
+	}
 }
 
 func (b *DailyLossBreaker) snapshotLocked(justTripped bool) DailyLossStatus {
