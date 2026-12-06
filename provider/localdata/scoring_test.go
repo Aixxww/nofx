@@ -102,6 +102,63 @@ func TestScoreSnapshotsOptionalFactorsRenormalize(t *testing.T) {
 	}
 }
 
+// TestDefaultScoreWeightsPinned locks the 2026-12-06 rebalanced weights
+// (AI500-LIVE-EVAL-20261206) so an accidental edit cannot silently revert
+// to the pre-evaluation board.
+func TestDefaultScoreWeightsPinned(t *testing.T) {
+	want := ScoreWeights{
+		Liquidity:   0.10,
+		Momentum24h: 0.35,
+		Momentum1h:  0.10,
+		OIDelta1h:   0.30,
+		Volatility:  0.05,
+	}
+	if DefaultScoreWeights != want {
+		t.Fatalf("DefaultScoreWeights = %+v, want %+v", DefaultScoreWeights, want)
+	}
+}
+
+// TestScoreSnapshotsRebalanceFlipsRanking proves the 2026-12-06 weight
+// rebalance moves the board in the intended direction: under the old
+// weights a hyper-liquid, low-momentum coin outranks a high-momentum /
+// high-OI-growth coin; under the shipped weights the order flips.
+func TestScoreSnapshotsRebalanceFlipsRanking(t *testing.T) {
+	universe := []SymbolSnapshot{
+		// Most liquid by far, but only +2% on the day and a mid range.
+		snap("WHALEUSDT", 100, 2, 900_000_000, 103, 97),
+		// Barely above the $5M gate, but +30% momentum and +50% OI growth.
+		snap("MOMUSDT", 10, 30, 6_000_000, 10.25, 9.75),
+		// Fillers so the cross-sectional percentiles are meaningful.
+		snap("FILL1USDT", 50, 4, 100_000_000, 52.5, 47.5),
+		snap("FILL2USDT", 20, -2, 50_000_000, 20.8, 19.2),
+	}
+	oiDelta := map[string]float64{"MOMUSDT": 50, "FILL1USDT": 5, "FILL2USDT": -10}
+
+	rankOf := func(scored []ScoredCoin, symbol string) int {
+		for i, c := range scored {
+			if c.Symbol == symbol {
+				return i
+			}
+		}
+		return -1
+	}
+
+	oldCfg := DefaultScoreConfig
+	oldCfg.Weights = ScoreWeights{
+		Liquidity: 0.30, Momentum24h: 0.25, Momentum1h: 0.10,
+		OIDelta1h: 0.20, Volatility: 0.15,
+	}
+	oldBoard := ScoreSnapshots(universe, nil, oiDelta, oldCfg)
+	if !(rankOf(oldBoard, "WHALEUSDT") < rankOf(oldBoard, "MOMUSDT")) {
+		t.Fatalf("old weights should rank WHALE above MOM: %+v", oldBoard)
+	}
+
+	newBoard := ScoreSnapshots(universe, nil, oiDelta, DefaultScoreConfig)
+	if !(rankOf(newBoard, "MOMUSDT") < rankOf(newBoard, "WHALEUSDT")) {
+		t.Fatalf("rebalanced weights should rank MOM above WHALE: %+v", newBoard)
+	}
+}
+
 func TestScoreSnapshotsPoolTruncation(t *testing.T) {
 	cfg := DefaultScoreConfig
 	cfg.PoolSize = 2

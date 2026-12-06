@@ -41,12 +41,27 @@ type ScoreWeights struct {
 }
 
 // DefaultScoreWeights is the shipped weighting.
+//
+// Rebalanced 2026-12-06 on the basis of the live evaluation of the first
+// 270 production snapshot rounds (AI500-LIVE-EVAL-20261206): the original
+// weights were inverted against the evidence — liquidity (0.30) had a
+// negative forward-return IC (−0.046 @+60m) and volatility (0.15) earned
+// nothing (−0.002 @+60m, −0.050 @+240m), while 24h momentum (+0.038/+0.042)
+// and OI delta (+0.017/+0.053) were the only components carrying
+// information. Liquidity keeps its role as the $5M eligibility gate
+// (ScoreConfig.MinQuoteVolume) but is demoted as a ranking factor. The
+// evaluation's stated set (0.10/0.35/0.10/0.30/0.05) sums to 0.90; that is
+// immaterial here because ScoreSnapshots renormalizes per symbol over the
+// factors actually available — only the ratios matter. Note the new
+// weights are an in-sample fit to a single 22.6h market regime; the user
+// approved shipping them, with the multi-week per-source tracker
+// comparison as the out-of-sample arbiter.
 var DefaultScoreWeights = ScoreWeights{
-	Liquidity:   0.30,
-	Momentum24h: 0.25,
+	Liquidity:   0.10,
+	Momentum24h: 0.35,
 	Momentum1h:  0.10,
-	OIDelta1h:   0.20,
-	Volatility:  0.15,
+	OIDelta1h:   0.30,
+	Volatility:  0.05,
 }
 
 // ScoreConfig controls eligibility and board size.
