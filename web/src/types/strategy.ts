@@ -104,12 +104,30 @@ export interface GridStrategyConfig {
   direction_bias_ratio?: number;
 }
 
+/** P30: per-component ai500 scoring weights. An absent component falls
+ * back to the global default (P28) for that component; an absent object
+ * means the full global defaults. */
+export interface AI500ScoreWeights {
+  liquidity?: number;
+  momentum_24h?: number;
+  momentum_1h?: number;
+  oi_delta_1h?: number;
+  volatility?: number;
+}
+
 export interface CoinSourceConfig {
   source_type: 'static' | 'ai500' | 'oi_top' | 'oi_low' | 'hyper_all' | 'hyper_main' | 'hyper_rank' | 'vergex_signal';
   static_coins?: string[];
   excluded_coins?: string[];   // List of excluded coins
   use_ai500: boolean;
   ai500_limit?: number;
+  // P30 ai500 advanced settings (all optional; absent = global defaults:
+  // P28 weights, pooled percentiles, both directions, no pattern screens)
+  ai500_weights?: AI500ScoreWeights;
+  ai500_direction?: 'both' | 'long_only' | 'long_short_split';
+  ai500_patterns?: string[];   // include screens: strong_breakout | trend_continuation | oversold_bounce | squeeze_setup
+  ai500_exclude_overheated?: boolean;
+  ai500_tiered?: boolean;
   use_oi_top: boolean;
   oi_top_limit?: number;
   use_oi_low: boolean;

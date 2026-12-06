@@ -29,6 +29,7 @@ import {
 import { api } from '../lib/api'
 import { confirmToast, notify } from '../lib/notify'
 import type {
+  AI500ScoreWeights,
   AIStrategyConfig,
   CoinSourceConfig,
   GridStrategyConfig,
@@ -367,6 +368,14 @@ function defaultCoinSource(
     excluded_coins: source?.excluded_coins || [],
     use_ai500: sourceType === 'ai500',
     ai500_limit: source?.ai500_limit ?? 0,
+    // P30 advanced settings pass through untouched (same no-data-loss
+    // rule as the limits above): dropping them here would silently
+    // reset a strategy's custom weights/patterns on any Studio save.
+    ai500_weights: source?.ai500_weights,
+    ai500_direction: source?.ai500_direction,
+    ai500_patterns: source?.ai500_patterns,
+    ai500_exclude_overheated: source?.ai500_exclude_overheated,
+    ai500_tiered: source?.ai500_tiered,
     use_oi_top: sourceType === 'oi_top',
     oi_top_limit: source?.oi_top_limit ?? 0,
     use_oi_low: sourceType === 'oi_low',
@@ -752,6 +761,32 @@ export function StrategyStudioPage() {
         ...patch,
       }),
     })
+  }
+
+  // P30 ai500 advanced settings helpers. An emptied weight input removes
+  // that component's override (falls back to the P28 default); when no
+  // component is overridden the whole object is dropped.
+  const setAI500Weight = (key: keyof AI500ScoreWeights, raw: string) => {
+    const next: AI500ScoreWeights = { ...coinSource?.ai500_weights }
+    if (raw.trim() === '') {
+      delete next[key]
+    } else {
+      const value = Number(raw)
+      if (!Number.isFinite(value)) {
+        return
+      }
+      next[key] = value
+    }
+    const hasAny = Object.values(next).some((v) => v !== undefined)
+    patchCoinSource({ ai500_weights: hasAny ? next : undefined })
+  }
+
+  const toggleAI500Pattern = (tag: string, on: boolean) => {
+    const current = coinSource?.ai500_patterns || []
+    const next = on
+      ? [...current, tag]
+      : current.filter((item) => item !== tag)
+    patchCoinSource({ ai500_patterns: next.length > 0 ? next : undefined })
   }
 
   const patchIndicators = (patch: Partial<IndicatorConfig>) => {
@@ -1930,6 +1965,261 @@ export function StrategyStudioPage() {
                         'The local board is recomputed from Binance market snapshots every 5 minutes; capped at 10 candidates.'
                       )}
                     </span>
+                  </div>
+                ) : null}
+
+                {sourceType === 'ai500' ? (
+                  <div className="mb-4 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-deeper p-4">
+                    <div className="mb-1 text-sm font-semibold text-nofx-text">
+                      {text(language, 'AI500 高级设置', 'AI500 advanced settings')}
+                    </div>
+                    <p className="mb-4 text-xs leading-snug text-nofx-text-muted">
+                      {text(
+                        language,
+                        '以下设置只作用于本策略，在每轮选币时按最新快照现算。不设置 = 全局默认（P28 权重、综合分位、双向）。',
+                        'These settings apply to this strategy only and are evaluated per cycle against the latest snapshot. Unset = global defaults (P28 weights, pooled percentiles, both directions).'
+                      )}
+                    </p>
+
+                    <div className="mb-2 text-xs font-medium text-nofx-text-muted">
+                      {text(language, '评分权重（留空 = 默认）', 'Scoring weights (blank = default)')}
+                    </div>
+                    <div className="mb-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+                      {(
+                        [
+                          { key: 'liquidity', zh: '流动性', en: 'Liquidity', def: 0.1 },
+                          { key: 'momentum_24h', zh: '24h 动量', en: '24h momentum', def: 0.35 },
+                          { key: 'oi_delta_1h', zh: 'OI 变化', en: 'OI change', def: 0.3 },
+                          { key: 'volatility', zh: '波动率', en: 'Volatility', def: 0.05 },
+                          { key: 'momentum_1h', zh: '1h 动量', en: '1h momentum', def: 0.1 },
+                        ] as Array<{ key: keyof AI500ScoreWeights; zh: string; en: string; def: number }>
+                      ).map((field) => (
+                        <label key={field.key} className="space-y-1">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, field.zh, field.en)}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.05}
+                            value={coinSource.ai500_weights?.[field.key] ?? ''}
+                            placeholder={String(field.def)}
+                            onChange={(event) =>
+                              setAI500Weight(field.key, event.target.value)
+                            }
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mb-4 flex items-center gap-3">
+                      <span className="text-[11px] leading-snug text-nofx-text-muted">
+                        {text(
+                          language,
+                          '引擎按可用成分自动归一，只看比例；填 0 表示禁用该成分。',
+                          'The engine renormalizes over available components — only ratios matter; 0 disables a component.'
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchCoinSource({ ai500_weights: undefined })
+                        }
+                        className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-1.5 text-xs text-nofx-text transition hover:border-[rgba(25,36,52,0.24)]"
+                      >
+                        {text(language, '恢复 P28 默认', 'Restore P28 defaults')}
+                      </button>
+                    </div>
+
+                    <div className="mb-2 text-xs font-medium text-nofx-text-muted">
+                      {text(language, '方向信号', 'Direction')}
+                    </div>
+                    <div className="mb-4 grid gap-3 sm:grid-cols-3">
+                      {(
+                        [
+                          {
+                            value: 'both',
+                            zh: '双向（默认）',
+                            en: 'Both (default)',
+                            zhDesc: '按综合分取 Top-N，本质是多头榜。',
+                            enDesc: 'Top-N by score — effectively a long board.',
+                          },
+                          {
+                            value: 'long_only',
+                            zh: '仅多头',
+                            en: 'Long only',
+                            zhDesc: '在双向基础上加一道过滤：24h 动量必须为正。',
+                            enDesc: 'Adds one filter on top of Both: 24h momentum must be positive.',
+                          },
+                          {
+                            value: 'long_short_split',
+                            zh: '多空分榜',
+                            en: 'Long/short split',
+                            zhDesc: 'Top 端取多头候选、排名末端取空头候选，条数均分（奇数时多头多 1）。',
+                            enDesc: 'Top end = long candidates, bottom end = short candidates; split evenly, odd remainder to longs.',
+                          },
+                        ] as const
+                      ).map((option) => {
+                        const active =
+                          (coinSource.ai500_direction || 'both') === option.value
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            onClick={() =>
+                              patchCoinSource({
+                                ai500_direction:
+                                  option.value === 'both'
+                                    ? undefined
+                                    : option.value,
+                              })
+                            }
+                            className={`rounded-lg border p-3 text-left transition ${
+                              active
+                                ? 'border-nofx-gold bg-nofx-gold/10'
+                                : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg hover:border-[rgba(25,36,52,0.24)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="text-sm font-semibold text-nofx-text">
+                                {text(language, option.zh, option.en)}
+                              </div>
+                              {active ? (
+                                <Check className="h-4 w-4 shrink-0 text-nofx-gold" />
+                              ) : null}
+                            </div>
+                            <div className="mt-1.5 text-xs text-nofx-text-muted">
+                              {text(language, option.zhDesc, option.enDesc)}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div className="mb-2 text-xs font-medium text-nofx-text-muted">
+                      {text(language, '形态筛选（勾选后候选须至少命中一个）', 'Pattern screens (candidates must match at least one checked)')}
+                    </div>
+                    <div className="mb-2 grid gap-3 sm:grid-cols-2">
+                      {(
+                        [
+                          {
+                            tag: 'strong_breakout',
+                            zh: '强势突破',
+                            en: 'Strong breakout',
+                            zhDesc: '24h 动量分位 ≥80% 且 OI 变化分位 ≥70%（OI 共振防单根拉盘）。',
+                            enDesc: '24h momentum percentile ≥80% and OI change percentile ≥70% (OI resonance guards against single-candle pumps).',
+                          },
+                          {
+                            tag: 'trend_continuation',
+                            zh: '趋势延续',
+                            en: 'Trend continuation',
+                            zhDesc: '1h 与 24h 动量原始值均为正，且两者分位均 ≥60%。',
+                            enDesc: 'Raw 1h and 24h momentum both positive, both percentiles ≥60%.',
+                          },
+                          {
+                            tag: 'oversold_bounce',
+                            zh: '超跌反弹',
+                            en: 'Oversold bounce',
+                            zhDesc: '24h 动量分位 ≤15% 且波动分位 ≥60%。',
+                            enDesc: '24h momentum percentile ≤15% and volatility percentile ≥60%.',
+                          },
+                          {
+                            tag: 'squeeze_setup',
+                            zh: '挤压待发',
+                            en: 'Squeeze setup',
+                            zhDesc: '波动分位 ≤20% 且 OI 变化分位 ≥70%。',
+                            enDesc: 'Volatility percentile ≤20% and OI change percentile ≥70%.',
+                          },
+                        ] as const
+                      ).map((option) => {
+                        const checked = (
+                          coinSource.ai500_patterns || []
+                        ).includes(option.tag)
+                        return (
+                          <label
+                            key={option.tag}
+                            className="flex cursor-pointer items-start gap-3 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg p-3"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(event) =>
+                                toggleAI500Pattern(option.tag, event.target.checked)
+                              }
+                              className="mt-0.5 shrink-0"
+                            />
+                            <span>
+                              <span className="block text-sm font-semibold text-nofx-text">
+                                {text(language, option.zh, option.en)}
+                              </span>
+                              <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                                {text(language, option.zhDesc, option.enDesc)}
+                              </span>
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                    <label className="mb-3 flex cursor-pointer items-start gap-3 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg p-3">
+                      <input
+                        type="checkbox"
+                        checked={!!coinSource.ai500_exclude_overheated}
+                        onChange={(event) =>
+                          patchCoinSource({
+                            ai500_exclude_overheated: event.target.checked
+                              ? true
+                              : undefined,
+                          })
+                        }
+                        className="mt-0.5 shrink-0"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-nofx-text">
+                          {text(language, '过热风险（排除项）', 'Overheated (exclusion)')}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '24h 动量分位 ≥90% 且资金费分位 ≥90% 的候选命中即剔除，不参与上面的入选筛选。',
+                            'Candidates with 24h momentum percentile ≥90% and funding percentile ≥90% are removed outright; this is an exclusion, not one of the include screens above.'
+                          )}
+                        </span>
+                      </span>
+                    </label>
+                    <p className="mb-4 text-[11px] leading-snug text-nofx-text-muted">
+                      {text(
+                        language,
+                        '命中数不足榜单条数时只给命中数，不自动放宽（缺口会记入日志）。每个入选候选命中的形态标签都会被记录，数周后按标签分组验证前向收益。',
+                        'If fewer candidates match than the board size, only the matches are used — never auto-relaxed (the shortfall is logged). Every selected candidate’s matched pattern tags are recorded so forward returns can be grouped by tag after a few weeks.'
+                      )}
+                    </p>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-4">
+                      <span>
+                        <span className="block text-sm text-nofx-text">
+                          {text(language, '分层分位（主流 / 山寨）', 'Tiered percentiles (majors / alts)')}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '开启后按流动性分层（主流层 = 前 30，其余为山寨层），分位在层内计算，同时作用于打分与形态判定。注意：主流层仅 30 个样本，分位为粗格（一格约 3.3 个百分点）。',
+                            'When on, the pool splits by liquidity (majors = top 30, the rest are alts) and percentiles are computed within each tier, for both scoring and pattern checks. Note: the majors tier has only 30 samples, so its percentile grid is coarse (one step ≈ 3.3 points).'
+                          )}
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={!!coinSource.ai500_tiered}
+                        onChange={(event) =>
+                          patchCoinSource({
+                            ai500_tiered: event.target.checked
+                              ? true
+                              : undefined,
+                          })
+                        }
+                        className="shrink-0"
+                      />
+                    </label>
                   </div>
                 ) : null}
 
