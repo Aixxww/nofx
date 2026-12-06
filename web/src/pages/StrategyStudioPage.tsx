@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Bot,
   Check,
+  Download,
   LayoutGrid,
   Loader2,
   Plus,
@@ -12,6 +13,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
@@ -60,7 +62,6 @@ const timeframeOptions = ['5m', '15m', '30m', '1h', '4h', '1d']
 const MAX_TIMEFRAMES = 4
 const barCountOptions = [20, 30, 50]
 const topNOptions = [10, 20, 30, 50]
-const confidenceOptions = [65, 75, 82]
 
 const text = (language: string, zh: string, en: string) =>
   language === 'zh' ? zh : en
@@ -558,6 +559,9 @@ export function StrategyStudioPage() {
   const [createType, setCreateType] = useState<StrategyType>('ai_trading')
   const [createName, setCreateName] = useState('')
   const [creating, setCreating] = useState(false)
+  const [showImport, setShowImport] = useState(false)
+  const [importText, setImportText] = useState('')
+  const [importing, setImporting] = useState(false)
 
   const editingType = strategyTypeOf(editingConfig)
   const isGrid = editingType === 'grid_trading'
@@ -1021,7 +1025,7 @@ export function StrategyStudioPage() {
       if (outcome.warning) {
         notify.warning(outcome.warning)
       }
-      notify.success(text(language, 'NOFX Autopilot 已启动', 'NOFX Autopilot started'))
+      notify.success(text(language, '自动交易已启动', 'Auto trading started'))
       setHasChanges(false)
       await loadStrategies(selectedStrategy.id)
       navigate(buildDashboardPath(outcome.traderId))
@@ -1062,6 +1066,128 @@ export function StrategyStudioPage() {
       notify.error(
         err instanceof Error ? err.message : text(language, '删除策略失败', 'Failed to delete strategy')
       )
+    }
+  }
+
+  // Export downloads the SAVED strategy (fresh owner GET) as a JSON
+  // file. The payload intentionally includes credentials-bearing
+  // fields (external data-source headers): it is the owner's own data
+  // leaving through the owner's explicit action, so an imported copy
+  // works without re-entering secrets. Treat the file as a secret.
+  const exportStrategy = async () => {
+    if (!selectedStrategy) return
+    try {
+      const fresh = await api.getStrategy(selectedStrategy.id)
+      const payload = {
+        format: 'nofx-strategy',
+        version: 1,
+        name: fresh.name,
+        description: fresh.description || '',
+        config: fresh.config,
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json',
+      })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      const safeName =
+        (fresh.name || 'strategy').replace(/[^\w一-龥-]+/g, '_').slice(0, 60) ||
+        'strategy'
+      anchor.href = url
+      anchor.download = `nofx-strategy-${safeName}.json`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+      notify.success(
+        text(language, '策略已导出为 JSON 文件', 'Strategy exported as JSON')
+      )
+    } catch (err) {
+      notify.error(
+        err instanceof Error
+          ? err.message
+          : text(language, '导出策略失败', 'Failed to export strategy')
+      )
+    }
+  }
+
+  // Import always creates a NEW strategy through the normal create
+  // path (the server applies the same normalization/clamps as any
+  // creation); it never overwrites an existing strategy. Name
+  // conflicts get an "(imported)" suffix.
+  const importStrategy = async () => {
+    const raw = importText.trim()
+    if (!raw) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      notify.error(
+        text(language, 'JSON 解析失败，请检查内容', 'Invalid JSON — check the content')
+      )
+      return
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      notify.error(
+        text(language, '文件内容不是策略对象', 'Content is not a strategy object')
+      )
+      return
+    }
+    const obj = parsed as Record<string, unknown>
+    const envelopeConfig =
+      obj.config && typeof obj.config === 'object' && !Array.isArray(obj.config)
+        ? (obj.config as StrategyConfig)
+        : null
+    // Accept the export envelope, a raw strategy object, or a bare
+    // config object (identified by its config-shaped keys).
+    const config: StrategyConfig | null =
+      envelopeConfig ||
+      (obj.ai_config || obj.grid_config || obj.strategy_type
+        ? (obj as unknown as StrategyConfig)
+        : null)
+    if (!config) {
+      notify.error(
+        text(
+          language,
+          '没有找到策略配置（config）',
+          'No strategy config found in the content'
+        )
+      )
+      return
+    }
+    let name =
+      (typeof obj.name === 'string' && obj.name.trim()) ||
+      text(language, '导入的策略', 'Imported strategy')
+    const existingNames = new Set(strategies.map((s) => s.name))
+    if (existingNames.has(name)) {
+      const suffix = text(language, '（导入）', ' (imported)')
+      let candidate = `${name}${suffix}`
+      let counter = 2
+      while (existingNames.has(candidate)) {
+        candidate = `${name}${suffix} ${counter}`
+        counter += 1
+      }
+      name = candidate
+    }
+    const description =
+      typeof obj.description === 'string' ? obj.description : ''
+    setImporting(true)
+    try {
+      const created = await api.createStrategy({ name, description, config })
+      setShowImport(false)
+      setImportText('')
+      notify.success(
+        text(language, '策略已导入为新策略', 'Strategy imported as a new strategy')
+      )
+      await loadStrategies(created.id)
+    } catch (err) {
+      notify.error(
+        err instanceof Error
+          ? err.message
+          : text(language, '导入策略失败', 'Failed to import strategy')
+      )
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -1152,13 +1278,6 @@ export function StrategyStudioPage() {
     patchKlines({ primary_count: count })
   }
 
-  const setLeverage = (leverage: number) => {
-    patchRisk({
-      btc_eth_max_leverage: leverage,
-      altcoin_max_leverage: leverage,
-    })
-  }
-
   const applyProfile = (profile: (typeof profileOptions)[number]) => {
     setEditingConfig((prev) => {
       const base = simplifyConfig(prev)
@@ -1237,19 +1356,28 @@ export function StrategyStudioPage() {
               )}
             </span>
           ) : (
-            <button
-              type="button"
-              onClick={startAutopilotAgent}
-              disabled={saving || !selectedStrategy}
-              className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
-            >
-              {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Bot className="h-4 w-4" />
-              )}
-              {text(language, '启动 Autopilot', 'Launch Autopilot')}
-            </button>
+            <div className="flex max-w-md flex-col items-start gap-1.5 sm:items-end">
+              <button
+                type="button"
+                onClick={startAutopilotAgent}
+                disabled={saving || !selectedStrategy}
+                className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight"
+              >
+                {saving ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Bot className="h-4 w-4" />
+                )}
+                {text(language, '启动自动交易', 'Start Auto Trading')}
+              </button>
+              <p className="text-xs leading-relaxed text-nofx-text-muted sm:text-right">
+                {text(
+                  language,
+                  '点击后会把当前策略改写为自动交易预设（15 分钟周期、杠杆 10x、置信度 78 等，保留固定标的池与分段提示词），保存并启用，然后立即启动交易员开始实盘交易。',
+                  'This rewrites the current strategy with the auto-trading preset (15m bars, 10x leverage, confidence 78; your pinned symbols and prompt sections are kept), saves and activates it, then immediately starts the trader live.'
+                )}
+              </p>
+            </div>
           )}
         </div>
       </div>
@@ -1307,6 +1435,15 @@ export function StrategyStudioPage() {
           >
             <Plus className="h-4 w-4" />
           </button>
+          <button
+            type="button"
+            onClick={() => setShowImport(true)}
+            aria-label={text(language, '导入策略', 'Import strategy')}
+            title={text(language, '导入策略', 'Import strategy')}
+            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-2.5 text-nofx-text-muted hover:text-nofx-text"
+          >
+            <Upload className="h-4 w-4" />
+          </button>
         </div>
       </div>
 
@@ -1341,6 +1478,15 @@ export function StrategyStudioPage() {
                 className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text"
               >
                 <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowImport(true)}
+                aria-label={text(language, '导入策略', 'Import strategy')}
+                title={text(language, '导入策略', 'Import strategy')}
+                className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text"
+              >
+                <Upload className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -1504,6 +1650,19 @@ export function StrategyStudioPage() {
                         {text(language, '删除', 'Delete')}
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void exportStrategy()}
+                      title={text(
+                        language,
+                        '导出已保存的策略配置（含数据源凭据，请妥善保管文件）',
+                        'Export the saved strategy config (includes data-source credentials — keep the file safe)'
+                      )}
+                      className="inline-flex items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-sm text-nofx-text-muted hover:text-nofx-text"
+                    >
+                      <Download className="h-4 w-4" />
+                      {text(language, '导出', 'Export')}
+                    </button>
                   </div>
                 </div>
               </section>
@@ -2133,7 +2292,7 @@ export function StrategyStudioPage() {
                         <div className="mb-2 text-xs text-nofx-text-muted">
                           {text(language, 'K 线数量', 'Bars')}
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {barCountOptions.map((count) => (
                             <button
                               key={count}
@@ -2148,6 +2307,38 @@ export function StrategyStudioPage() {
                               {count}
                             </button>
                           ))}
+                          <input
+                            type="number"
+                            min={10}
+                            max={50}
+                            step={1}
+                            value={indicators.klines.primary_count}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) setBarCount(value)
+                            }}
+                            onBlur={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                setBarCount(
+                                  Math.min(50, Math.max(10, Math.round(value)))
+                                )
+                              }
+                            }}
+                            aria-label={text(
+                              language,
+                              '自定义 K 线数量（10–50）',
+                              'Custom bar count (10–50)'
+                            )}
+                            className="w-20 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </div>
+                        <div className="mt-2 text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '可输入 10–50 任意根数。根数越多，每轮决策消耗的 token 越多。',
+                            'Any count from 10–50. More bars mean more tokens per decision cycle.'
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2631,45 +2822,292 @@ export function StrategyStudioPage() {
                       </label>
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
-                          {text(language, '杠杆', 'Leverage')}
+                          {text(
+                            language,
+                            'BTC/ETH 最大杠杆（1–125x）',
+                            'BTC/ETH max leverage (1–125x)'
+                          )}
                         </span>
-                        <select
-                          value={risk.altcoin_max_leverage}
-                          onChange={(event) =>
-                            setLeverage(Number(event.target.value))
-                          }
+                        <input
+                          type="number"
+                          min={1}
+                          max={125}
+                          step={1}
+                          value={risk.btc_eth_max_leverage}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ btc_eth_max_leverage: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                btc_eth_max_leverage: Math.min(
+                                  125,
+                                  Math.max(1, Math.round(value))
+                                ),
+                              })
+                            }
+                          }}
                           className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-                        >
-                          {[1, 2, 3, 5, 8, 10].map((value) => (
-                            <option key={value} value={value}>
-                              {value}x
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </label>
                       <label className="space-y-2">
                         <span className="text-xs text-nofx-text-muted">
                           {text(
                             language,
-                            '入场置信度',
-                            'Entry confidence'
+                            '山寨币最大杠杆（1–125x）',
+                            'Altcoin max leverage (1–125x)'
                           )}
                         </span>
-                        <select
-                          value={risk.min_confidence}
-                          onChange={(event) =>
-                            patchRisk({
-                              min_confidence: Number(event.target.value),
-                            })
-                          }
+                        <input
+                          type="number"
+                          min={1}
+                          max={125}
+                          step={1}
+                          value={risk.altcoin_max_leverage}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ altcoin_max_leverage: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                altcoin_max_leverage: Math.min(
+                                  125,
+                                  Math.max(1, Math.round(value))
+                                ),
+                              })
+                            }
+                          }}
                           className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-                        >
-                          {confidenceOptions.map((value) => (
-                            <option key={value} value={value}>
-                              {value}%
-                            </option>
-                          ))}
-                        </select>
+                        />
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '保证金使用上限（占权益 %）',
+                            'Max margin usage (% of equity)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={100}
+                          step={1}
+                          value={Math.round(risk.max_margin_usage * 100)}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ max_margin_usage: value / 100 })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                max_margin_usage:
+                                  Math.min(100, Math.max(10, Math.round(value))) /
+                                  100,
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                        <span className="block text-[11px] leading-snug text-nofx-text-muted">
+                          {text(
+                            language,
+                            '全部持仓占用的保证金不超过账户权益的这个比例（10–100%），会写入 AI 决策约束。',
+                            'Total position margin must stay within this share of equity (10–100%); it is written into the AI decision constraints.'
+                          )}
+                        </span>
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '最小盈亏比（0 = 不启用）',
+                            'Min risk/reward ratio (0 = off)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={0.1}
+                          value={risk.min_risk_reward_ratio}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ min_risk_reward_ratio: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                min_risk_reward_ratio: Math.min(
+                                  10,
+                                  Math.max(0, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                        <span className="block text-[11px] leading-snug text-nofx-text-muted">
+                          {text(
+                            language,
+                            '止盈空间 ÷ 止损空间 低于此值的开仓会被内核直接拒绝。',
+                            'Opens whose take-profit / stop-loss ratio falls below this are rejected by the kernel.'
+                          )}
+                        </span>
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '最小单笔仓位（USDT）',
+                            'Min position size (USDT)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={1000}
+                          step={1}
+                          value={risk.min_position_size}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ min_position_size: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                min_position_size: Math.min(
+                                  1000,
+                                  Math.max(10, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            'BTC/ETH 单仓价值上限（×权益）',
+                            'BTC/ETH max position value (× equity)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={5}
+                          step={0.1}
+                          value={risk.btc_eth_max_position_value_ratio}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                btc_eth_max_position_value_ratio: value,
+                              })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                btc_eth_max_position_value_ratio: Math.min(
+                                  5,
+                                  Math.max(0.5, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '山寨币单仓价值上限（×权益）',
+                            'Altcoin max position value (× equity)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={5}
+                          step={0.1}
+                          value={risk.altcoin_max_position_value_ratio}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                altcoin_max_position_value_ratio: value,
+                              })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                altcoin_max_position_value_ratio: Math.min(
+                                  5,
+                                  Math.max(0.5, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '入场置信度（50–100）',
+                            'Entry confidence (50–100)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={50}
+                          max={100}
+                          step={1}
+                          value={risk.min_confidence}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ min_confidence: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                min_confidence: Math.min(
+                                  100,
+                                  Math.max(50, Math.round(value))
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
                       </label>
                     </div>
                   </div>
@@ -2801,6 +3239,92 @@ export function StrategyStudioPage() {
                   <Plus className="h-4 w-4" />
                 )}
                 {text(language, '创建', 'Create')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {showImport ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-5 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-semibold text-nofx-text">
+                {text(language, '导入策略', 'Import strategy')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowImport(false)}
+                aria-label={text(language, '关闭', 'Close')}
+                className="rounded-md p-1 text-nofx-text-muted hover:text-nofx-text"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mb-3 text-xs leading-relaxed text-nofx-text-muted">
+              {text(
+                language,
+                '导入会按与新建相同的校验与钳制新建一个策略，永远不会覆盖已有策略；重名时自动加「（导入）」后缀。导出的文件包含数据源凭据，请勿外传。',
+                'Import creates a NEW strategy through the same validation and clamping as normal creation — it never overwrites an existing strategy. Name conflicts get an " (imported)" suffix. Exported files contain data-source credentials; do not share them.'
+              )}
+            </p>
+            <label className="mb-3 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-sm text-nofx-text-muted hover:text-nofx-text">
+              <Upload className="h-4 w-4" />
+              {text(language, '选择 JSON 文件', 'Choose a JSON file')}
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  if (!file) return
+                  void file
+                    .text()
+                    .then((content) => setImportText(content))
+                    .catch(() =>
+                      notify.error(
+                        text(
+                          language,
+                          '读取文件失败',
+                          'Failed to read the file'
+                        )
+                      )
+                    )
+                  event.target.value = ''
+                }}
+              />
+            </label>
+            <textarea
+              value={importText}
+              onChange={(event) => setImportText(event.target.value)}
+              placeholder={text(
+                language,
+                '或把导出的策略 JSON 粘贴到这里',
+                'Or paste the exported strategy JSON here'
+              )}
+              rows={10}
+              className="mb-4 w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 font-mono text-xs text-nofx-text outline-hidden placeholder:text-nofx-text-muted/50"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImport(false)}
+                className="rounded-lg border border-[rgba(25,36,52,0.14)] px-4 py-2 text-sm text-nofx-text-muted hover:text-nofx-text"
+              >
+                {text(language, '取消', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => void importStrategy()}
+                disabled={importing || !importText.trim()}
+                className="inline-flex items-center gap-2 rounded-lg bg-nofx-gold px-4 py-2 text-sm font-semibold text-nofx-bg hover:bg-nofx-gold-highlight disabled:opacity-50"
+              >
+                {importing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                {text(language, '导入为新策略', 'Import as new strategy')}
               </button>
             </div>
           </div>
