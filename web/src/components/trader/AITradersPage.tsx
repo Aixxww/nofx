@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import useSWR from 'swr'
 import { api } from '../../lib/api'
@@ -14,6 +14,10 @@ import type {
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
 import { useAuth } from '../../contexts/AuthContext'
+import {
+  evaluateRiskWarnings,
+  type RiskWarning,
+} from '../../lib/riskWarnings'
 import { TraderConfigModal } from './TraderConfigModal'
 import { ExchangeConfigModal } from './ExchangeConfigModal'
 import { ModelConfigModal } from './ModelConfigModal'
@@ -181,6 +185,22 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   } = useSWR<TraderInfo[]>(user && token ? 'traders' : null, api.getTraders, {
     refreshInterval: 5000,
   })
+
+  // P31: abnormal-value warnings per strategy, for the badge on each
+  // trader row (advisory only).
+  const { data: strategiesForWarnings } = useSWR(
+    user && token ? 'strategies-risk-warnings' : null,
+    api.getStrategies,
+    { refreshInterval: 60000, shouldRetryOnError: false }
+  )
+  const strategyWarnings = useMemo(() => {
+    const map = new Map<string, RiskWarning[]>()
+    for (const strategy of strategiesForWarnings ?? []) {
+      const warnings = evaluateRiskWarnings(strategy.config)
+      if (warnings.length > 0) map.set(strategy.id, warnings)
+    }
+    return map
+  }, [strategiesForWarnings])
 
   useEffect(() => {
     void loadConfigs().catch(() => {})
@@ -940,6 +960,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
               {/* Traders List */}
               <TradersList
                 traders={traders}
+                strategyWarnings={strategyWarnings}
                 isLoading={isTradersLoading}
                 allExchanges={allExchanges}
                 configuredModelsCount={configuredModels.length}

@@ -2,6 +2,48 @@ export type Language = 'en' | 'zh' | 'id'
 
 export const translations = {
   en: {
+    // P31 abnormal-value warnings (advisory only, never blocking)
+    p31: {
+      riskWarnings: {
+        badge: 'Risk warnings',
+        summaryTitle: '{count} risk warning(s) in this configuration',
+        summaryNote:
+          'Warnings are advisory only — saving and starting are never blocked. Review the values before running live.',
+        leverageBtcEthAmber:
+          'BTC/ETH leverage is {value}× — above 20×, liquidation is only a small move away.',
+        leverageBtcEthRed:
+          'BTC/ETH leverage is {value}× — above 30×, a ~3% adverse move can wipe out the position margin.',
+        leverageAltAmber:
+          'Altcoin leverage is {value}× — above 20×, altcoins swing hard; liquidation risk is high.',
+        leverageAltRed:
+          'Altcoin leverage is {value}× — above 30×, a ~3% adverse move can wipe out the position margin.',
+        marginUsageAmber:
+          'Margin usage cap is {value}% — at 75%+ of equity, a drawdown leaves almost no buffer for new positions.',
+        marginUsageRed:
+          'Margin usage cap is {value}% — at 90%+ of equity, positions can crowd out the whole account and margin calls cascade.',
+        riskRewardBelowOneRed:
+          'Min risk/reward is {value} — below 1.0, every accepted trade risks more than it can make.',
+        riskRewardLowAmber:
+          'Min risk/reward is {value} — between 1.0 and 1.5 the gate accepts trades whose reward is thin for the risk taken.',
+        riskRewardHighAmber:
+          'Min risk/reward is {value} — above 5, almost no setup qualifies; the strategy may rarely or never open.',
+        confidenceLowAmber:
+          'Entry confidence is {value} — below 50, the gate lets through signals the model itself rates as coin-flips.',
+        weightTooLargeRed:
+          'The {component} weight is {value} — weights are ratios around 0–1 (defaults are 0.05–0.35). This looks like a decimal slip, e.g. 2 instead of 0.2.',
+        weightDominantAmber:
+          'The {component} weight makes up {share}% of the total score — one component dominates the ranking.',
+        weightsAllZeroRed:
+          'All five ai500 weights are 0 — the score is undefined and no candidate can be ranked.',
+        component: {
+          liquidity: 'liquidity',
+          momentum_24h: '24h momentum',
+          oi_delta_1h: 'OI change',
+          volatility: 'volatility',
+          momentum_1h: '1h momentum',
+        },
+      },
+    },
     // P24b restored surfaces (MFA, Telegram notifications, strategy market)
     p24b: {
       settings: {
@@ -2557,6 +2599,35 @@ export const translations = {
     },
   },
   zh: {
+    // P31 异值警示（仅提醒，永不拦截保存或启动）
+    p31: {
+      riskWarnings: {
+        badge: '风险警示',
+        summaryTitle: '当前配置有 {count} 条风险警示',
+        summaryNote: '警示仅作提醒，不会阻止保存或启动。实盘运行前请复核这些数值。',
+        leverageBtcEthAmber: 'BTC/ETH 杠杆为 {value}×——超过 20× 后，一个小幅波动就可能触及强平。',
+        leverageBtcEthRed: 'BTC/ETH 杠杆为 {value}×——超过 30×，约 3% 的反向波动就可能亏光该仓位保证金。',
+        leverageAltAmber: '山寨币杠杆为 {value}×——超过 20×，山寨币波动剧烈，强平风险很高。',
+        leverageAltRed: '山寨币杠杆为 {value}×——超过 30×，约 3% 的反向波动就可能亏光该仓位保证金。',
+        marginUsageAmber: '保证金使用上限为 {value}%——达到权益的 75% 以上后，回撤时几乎没有余量再开新仓。',
+        marginUsageRed: '保证金使用上限为 {value}%——达到权益的 90% 以上后，持仓可能挤占整个账户，强平会连环触发。',
+        riskRewardBelowOneRed: '最小盈亏比为 {value}——低于 1.0 时，每笔被接受的交易都是风险大于潜在收益。',
+        riskRewardLowAmber: '最小盈亏比为 {value}——在 1.0 到 1.5 之间，这道门会放行收益相对风险偏薄的交易。',
+        riskRewardHighAmber: '最小盈亏比为 {value}——高于 5 后几乎没有形态能达标，策略可能极少开仓甚至永不开仓。',
+        confidenceLowAmber: '入场置信度为 {value}——低于 50 时，置信度门会放行模型自己都只给出一半把握的信号。',
+        weightTooLargeRed:
+          '{component}权重填了 {value}——权重是 0–1 附近的比例（默认值为 0.05–0.35），这很像是小数点填错，例如把 0.2 填成了 2。',
+        weightDominantAmber: '{component}权重占总分的 {share}%——单一成分主导了排名。',
+        weightsAllZeroRed: 'AI500 五个权重全部为 0——分数无从计算，候选无法排名。',
+        component: {
+          liquidity: '流动性',
+          momentum_24h: '24h 动量',
+          oi_delta_1h: 'OI 变化',
+          volatility: '波动率',
+          momentum_1h: '1h 动量',
+        },
+      },
+    },
     // P24b 恢复的界面（双因素认证、Telegram 通知、策略市场）
     p24b: {
       settings: {
@@ -4959,6 +5030,48 @@ export const translations = {
     },
   },
   id: {
+    // P31 abnormal-value warnings (advisory only, never blocking)
+    p31: {
+      riskWarnings: {
+        badge: 'Risk warnings',
+        summaryTitle: '{count} risk warning(s) in this configuration',
+        summaryNote:
+          'Warnings are advisory only — saving and starting are never blocked. Review the values before running live.',
+        leverageBtcEthAmber:
+          'BTC/ETH leverage is {value}× — above 20×, liquidation is only a small move away.',
+        leverageBtcEthRed:
+          'BTC/ETH leverage is {value}× — above 30×, a ~3% adverse move can wipe out the position margin.',
+        leverageAltAmber:
+          'Altcoin leverage is {value}× — above 20×, altcoins swing hard; liquidation risk is high.',
+        leverageAltRed:
+          'Altcoin leverage is {value}× — above 30×, a ~3% adverse move can wipe out the position margin.',
+        marginUsageAmber:
+          'Margin usage cap is {value}% — at 75%+ of equity, a drawdown leaves almost no buffer for new positions.',
+        marginUsageRed:
+          'Margin usage cap is {value}% — at 90%+ of equity, positions can crowd out the whole account and margin calls cascade.',
+        riskRewardBelowOneRed:
+          'Min risk/reward is {value} — below 1.0, every accepted trade risks more than it can make.',
+        riskRewardLowAmber:
+          'Min risk/reward is {value} — between 1.0 and 1.5 the gate accepts trades whose reward is thin for the risk taken.',
+        riskRewardHighAmber:
+          'Min risk/reward is {value} — above 5, almost no setup qualifies; the strategy may rarely or never open.',
+        confidenceLowAmber:
+          'Entry confidence is {value} — below 50, the gate lets through signals the model itself rates as coin-flips.',
+        weightTooLargeRed:
+          'The {component} weight is {value} — weights are ratios around 0–1 (defaults are 0.05–0.35). This looks like a decimal slip, e.g. 2 instead of 0.2.',
+        weightDominantAmber:
+          'The {component} weight makes up {share}% of the total score — one component dominates the ranking.',
+        weightsAllZeroRed:
+          'All five ai500 weights are 0 — the score is undefined and no candidate can be ranked.',
+        component: {
+          liquidity: 'liquidity',
+          momentum_24h: '24h momentum',
+          oi_delta_1h: 'OI change',
+          volatility: 'volatility',
+          momentum_1h: '1h momentum',
+        },
+      },
+    },
     // P24b restored surfaces (MFA, Telegram notifications, strategy market)
     p24b: {
       settings: {

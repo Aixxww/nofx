@@ -18,6 +18,8 @@ import {
 } from 'lucide-react'
 import { httpClient } from '../../lib/httpClient'
 import { api } from '../../lib/api'
+import { evaluateRiskWarnings } from '../../lib/riskWarnings'
+import { RiskWarningBadge } from '../RiskWarningBadge'
 import { toast } from 'sonner'
 import { NofxSelect } from '../ui/select'
 
@@ -205,6 +207,14 @@ export function TraderConfigModal({
   }
 
   const selectedStrategy = strategies.find((s) => s.id === formData.strategy_id)
+  // P31 check: this modal does NOT edit strategy risk fields (it binds
+  // a strategy and edits trader-level settings; the strategy summary
+  // below is read-only). The shared evaluator is still surfaced here as
+  // a display-only badge next to that summary, so a risky strategy is
+  // flagged at binding time too.
+  const selectedStrategyWarnings = selectedStrategy
+    ? evaluateRiskWarnings(selectedStrategy.config)
+    : []
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 backdrop-blur-xs p-4 overflow-y-auto">
@@ -454,6 +464,14 @@ export function TraderConfigModal({
                         </div>
                       )
                     })()
+                  )}
+                  {selectedStrategyWarnings.length > 0 && (
+                    <div className="mt-2">
+                      <RiskWarningBadge
+                        warnings={selectedStrategyWarnings}
+                        language={language}
+                      />
+                    </div>
                   )}
                 </div>
               )}

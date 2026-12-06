@@ -13,6 +13,8 @@ import {
 import type { TraderInfo, Exchange } from '../../types'
 import type { Language } from '../../i18n/translations'
 import { t } from '../../i18n/translations'
+import type { RiskWarning } from '../../lib/riskWarnings'
+import { RiskWarningBadge } from '../RiskWarningBadge'
 import { PunkAvatar, getTraderAvatar } from '../common/PunkAvatar'
 import {
   getModelDisplayName,
@@ -24,6 +26,9 @@ import {
 
 interface TradersListProps {
   traders: TraderInfo[] | undefined
+  /** P31: abnormal-value warnings by strategy id (only strategies with
+   * at least one warning are present). */
+  strategyWarnings?: Map<string, RiskWarning[]>
   isLoading: boolean
   allExchanges: Exchange[]
   configuredModelsCount: number
@@ -47,6 +52,7 @@ interface TradersListProps {
 
 export function TradersList({
   traders,
+  strategyWarnings,
   isLoading,
   allExchanges,
   configuredModelsCount,
@@ -89,6 +95,11 @@ export function TradersList({
             <TraderRow
               key={trader.trader_id}
               trader={trader}
+              warnings={
+                trader.strategy_id
+                  ? strategyWarnings?.get(trader.strategy_id)
+                  : undefined
+              }
               allExchanges={allExchanges}
               visibleTraderAddresses={visibleTraderAddresses}
               copiedId={copiedId}
@@ -183,6 +194,7 @@ function TradersEmptyState({
 
 function TraderRow({
   trader,
+  warnings,
   allExchanges,
   visibleTraderAddresses,
   copiedId,
@@ -200,6 +212,7 @@ function TraderRow({
   togglingTraderId,
 }: {
   trader: TraderInfo
+  warnings?: RiskWarning[]
   allExchanges: Exchange[]
   visibleTraderAddresses: Set<string>
   copiedId: string | null
@@ -331,6 +344,11 @@ function TraderRow({
               ? t('running', language)
               : t('stopped', language)}
           </div>
+          {warnings && warnings.length > 0 && (
+            <div className="mt-1.5">
+              <RiskWarningBadge warnings={warnings} language={language} />
+            </div>
+          )}
         </div>
 
         {/* Actions */}

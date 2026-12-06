@@ -22,6 +22,8 @@ import { EdgeProfile } from './EdgeProfile'
 import { useDemoEngine } from '../../lib/demo/useDemoEngine'
 import { useLanguage } from '../../contexts/LanguageContext'
 import { t } from '../../i18n/translations'
+import { evaluateRiskWarnings } from '../../lib/riskWarnings'
+import { RiskWarningBadge } from '../RiskWarningBadge'
 
 // crypto majors trade on the Hyperliquid main dex (no hip3 cost/liq heatmap);
 // everything else in the universe is an xyz-dex synthetic market that does.
@@ -246,6 +248,13 @@ export function TerminalDashboard({
     () => api.getDecisionCost(traderId!, true),
     { refreshInterval: 60000, shouldRetryOnError: false }
   )
+  // P31: abnormal-value warnings for the strategy bound to this
+  // trader, from the strategies API. Advisory badge only.
+  const { data: strategiesForWarnings } = useSWR(
+    traderId ? 'strategies-risk-warnings' : null,
+    () => api.getStrategies(),
+    { refreshInterval: 120000, shouldRetryOnError: false }
+  )
 
   // Demo / showcase mode for product walkthroughs. Toggle with Shift+D (or the
   // discreet corner dot). Generates a fast, profitable-looking US-equity dataset
@@ -275,6 +284,17 @@ export function TerminalDashboard({
   const config = on ? (sim!.config as unknown as typeof realConfig) : realConfig
   const scores = on ? undefined : realScores
   const cost = on ? undefined : realCost
+
+  // P31: abnormal-value warnings of the strategy bound to this trader
+  // (never computed in demo mode — the simulated config is not real).
+  const boundStrategy = on
+    ? undefined
+    : strategiesForWarnings?.find(
+        (s) => s.id === (config?.strategy_id || selectedTrader?.strategy_id)
+      )
+  const strategyWarnings = boundStrategy
+    ? evaluateRiskWarnings(boundStrategy.config)
+    : []
 
   const latest = decisions && decisions.length > 0 ? decisions[0] : undefined
   const candidateCoins = latest?.candidate_coins ?? []
@@ -473,6 +493,9 @@ export function TerminalDashboard({
             return raw.length > 16 ? raw.slice(0, 16).toUpperCase() : raw.toUpperCase()
           })()}</span>
           <span><span className="tm-sc">{tt('strategy')} </span>{config?.strategy_name || selectedTrader?.strategy_name || '—'}</span>
+          {strategyWarnings.length > 0 && (
+            <RiskWarningBadge warnings={strategyWarnings} language={language} />
+          )}
           <span><span className="tm-sc">{tt('lev')} </span>{config?.btc_eth_leverage ?? '—'}× / {config?.altcoin_leverage ?? '—'}×</span>
           <span><span className="tm-sc">{tt('scan')} </span>{scanMin}m</span>
           <span><span className="tm-sc">{tt('universe')} </span>{candidateCoins.length}</span>
