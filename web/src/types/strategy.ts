@@ -194,6 +194,8 @@ export interface KlineConfig {
   enable_multi_timeframe: boolean;
   // Added: support selecting multiple timeframes
   selected_timeframes?: string[];
+  // Optional per-timeframe bar count overrides (e.g. { "15m": 12, "1h": 6, "4h": 4 })
+  timeframe_counts?: Record<string, number>;
 }
 
 export interface ExternalDataSource {

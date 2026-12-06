@@ -476,6 +476,9 @@ function defaultIndicators(
       enable_multi_timeframe:
         klines?.enable_multi_timeframe ?? selectedTimeframes.length > 1,
       selected_timeframes: selectedTimeframes,
+      timeframe_counts: klines?.timeframe_counts
+        ? { ...klines.timeframe_counts }
+        : undefined,
     },
     enable_raw_klines: indicators?.enable_raw_klines ?? true,
     enable_ema: indicators?.enable_ema ?? false,
@@ -618,6 +621,10 @@ function profileFromConfig(args: {
       klines.enable_multi_timeframe === false &&
       (klines.selected_timeframes?.length ?? 0) === 1 &&
       klines.selected_timeframes?.[0] === p.timeframe &&
+      // Presets never set per-timeframe bar overrides; a config that
+      // has them is by definition custom (P35).
+      (klines.timeframe_counts === undefined ||
+        Object.keys(klines.timeframe_counts).length === 0) &&
       (limit === undefined || limit === p.topN) &&
       (prompt === '' || prompt === p.promptZh.trim() || prompt === p.promptEn.trim())
     ) {
@@ -1407,6 +1414,7 @@ export function StrategyStudioPage() {
         longer_count: current?.longer_count || 0,
         enable_multi_timeframe: current?.enable_multi_timeframe ?? false,
         selected_timeframes: storedTimeframes,
+        timeframe_counts: current?.timeframe_counts,
         ...patch,
       },
     })
@@ -1432,9 +1440,14 @@ export function StrategyStudioPage() {
     if (timeframe === primary) return
     if (storedTimeframes.includes(timeframe)) {
       const next = storedTimeframes.filter((tf) => tf !== timeframe)
+      // Removing a timeframe also drops its per-timeframe bar override.
+      const nextCounts = { ...(indicators?.klines.timeframe_counts || {}) }
+      delete nextCounts[timeframe]
       patchKlines({
         selected_timeframes: next,
         enable_multi_timeframe: next.length > 1,
+        timeframe_counts:
+          Object.keys(nextCounts).length > 0 ? nextCounts : undefined,
       })
       return
     }
@@ -1452,6 +1465,21 @@ export function StrategyStudioPage() {
 
   const setBarCount = (count: number) => {
     patchKlines({ primary_count: count })
+  }
+
+  // Per-timeframe bar count override; null/blank removes the override so
+  // the timeframe falls back to the default (primary) count.
+  const setTimeframeBarCount = (timeframe: string, count: number | null) => {
+    const nextCounts = { ...(indicators?.klines.timeframe_counts || {}) }
+    if (count === null || !Number.isFinite(count) || count <= 0) {
+      delete nextCounts[timeframe]
+    } else {
+      nextCounts[timeframe] = Math.min(50, Math.max(1, Math.round(count)))
+    }
+    patchKlines({
+      timeframe_counts:
+        Object.keys(nextCounts).length > 0 ? nextCounts : undefined,
+    })
   }
 
   const applyProfile = (profile: (typeof profileOptions)[number]) => {
@@ -2881,10 +2909,79 @@ export function StrategyStudioPage() {
                         <div className="mt-2 text-xs text-nofx-text-muted">
                           {text(
                             language,
-                            '可输入 10–50 任意根数。根数越多，每轮决策消耗的 token 越多。',
-                            'Any count from 10–50. More bars mean more tokens per decision cycle.'
+                            '默认全局 K 线根数（10–50）。下方可按单个周期独立覆盖，建议小周期多留、大周期精简以节省 token。',
+                            'Default bar count (10–50). Override individual timeframes below (keep fewer bars on higher timeframes to save tokens).'
                           )}
                         </div>
+                        {storedTimeframes.length > 0 ? (
+                          <div className="mt-4 border-t border-[rgba(25,36,52,0.10)] pt-3">
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="text-xs text-nofx-text-muted">
+                                {text(
+                                  language,
+                                  '分周期 K 线根数（1–50，留空则跟随默认值）',
+                                  'Per-timeframe bars (1–50, blank uses default)'
+                                )}
+                              </span>
+                              {indicators.klines.timeframe_counts &&
+                              Object.keys(indicators.klines.timeframe_counts)
+                                .length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    patchKlines({ timeframe_counts: undefined })
+                                  }
+                                  className="text-xs text-nofx-gold hover:underline"
+                                >
+                                  {text(language, '全部恢复默认', 'Reset all')}
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {storedTimeframes.map((tf) => {
+                                const override =
+                                  indicators.klines.timeframe_counts?.[tf]
+                                return (
+                                  <label
+                                    key={tf}
+                                    className="flex items-center gap-1.5 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2.5 py-1.5 text-xs text-nofx-text"
+                                  >
+                                    <span className="font-mono font-semibold text-nofx-gold">
+                                      {tf}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={50}
+                                      step={1}
+                                      placeholder={String(
+                                        indicators.klines.primary_count
+                                      )}
+                                      value={override ?? ''}
+                                      onChange={(event) => {
+                                        const raw = event.target.value.trim()
+                                        if (raw === '') {
+                                          setTimeframeBarCount(tf, null)
+                                          return
+                                        }
+                                        const value = Number(raw)
+                                        if (Number.isFinite(value)) {
+                                          setTimeframeBarCount(tf, value)
+                                        }
+                                      }}
+                                      aria-label={text(
+                                        language,
+                                        `${tf} 周期 K 线根数`,
+                                        `${tf} timeframe bar count`
+                                      )}
+                                      className="w-14 bg-transparent text-right font-mono text-sm text-nofx-text focus:outline-none"
+                                    />
+                                  </label>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   </div>
