@@ -184,6 +184,12 @@ func computeFactorPcts(features []symbolFeatures, tiered bool) factorPcts {
 // coarse: 30 samples make one percentile step ≈ 3.3 points.
 const MajorsTierSize = 30
 
+// MinTierSize is the smallest tier that gets its own percentiles
+// (P32/#26). Below it, a tier's percentiles degenerate — a 1-coin alt
+// tier scores 1.0 on every factor and ranks first — so undersized
+// tiers fall back to the pooled cross-section.
+const MinTierSize = 10
+
 // tierSplit partitions feature indices into liquidity tiers: the majors
 // tier holds the MajorsTierSize most liquid symbols, the alt tier the
 // rest. Ordering inside the split is by liquidity descending with symbol
@@ -202,6 +208,12 @@ func tierSplit(features []symbolFeatures) [][]int {
 		return fa.symbol < fb.symbol
 	})
 	if len(idxs) <= MajorsTierSize {
+		return [][]int{idxs}
+	}
+	if len(idxs)-MajorsTierSize < MinTierSize {
+		// P32/#26: the alt tier is too small for meaningful
+		// percentiles — pool everything instead of letting the
+		// least-liquid handful of coins mint percentile-1.0 scores.
 		return [][]int{idxs}
 	}
 	return [][]int{idxs[:MajorsTierSize], idxs[MajorsTierSize:]}
@@ -264,6 +276,12 @@ func ScoreSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct map[
 // the largest value scores 1.0. Ordering is fully deterministic — values
 // sort ascending with symbol as the tiebreak. Unavailable features get 0
 // and are excluded by the caller via the availability flag.
+//
+// P32/#27: tied values share the AVERAGE of the ranks they span.
+// The old code assigned strictly increasing ranks inside a tie block
+// (broken by symbol name), so identical funding rates received
+// different percentiles and the 0.90 overheated funding gate depended
+// on spelling.
 func percentiles(features []symbolFeatures, get func(symbolFeatures) (float64, bool)) []float64 {
 	type entry struct {
 		idx   int
@@ -283,8 +301,16 @@ func percentiles(features []symbolFeatures, get func(symbolFeatures) (float64, b
 	})
 	out := make([]float64, len(features))
 	n := float64(len(entries))
-	for rank, e := range entries {
-		out[e.idx] = float64(rank+1) / n
+	for i := 0; i < len(entries); {
+		j := i
+		for j+1 < len(entries) && entries[j+1].value == entries[i].value {
+			j++
+		}
+		avgRank := float64(i+1+j+1) / 2 // average of 1-based ranks i+1..j+1
+		for k := i; k <= j; k++ {
+			out[entries[k].idx] = avgRank / n
+		}
+		i = j + 1
 	}
 	return out
 }
@@ -312,8 +338,17 @@ func percentilesOver(features []symbolFeatures, idxs []int, get func(symbolFeatu
 	})
 	out := make(map[int]float64, len(entries))
 	n := float64(len(entries))
-	for rank, e := range entries {
-		out[e.idx] = float64(rank+1) / n
+	// Average-rank ties, same as percentiles() (P32/#27).
+	for i := 0; i < len(entries); {
+		j := i
+		for j+1 < len(entries) && entries[j+1].value == entries[i].value {
+			j++
+		}
+		avgRank := float64(i+1+j+1) / 2
+		for k := i; k <= j; k++ {
+			out[entries[k].idx] = avgRank / n
+		}
+		i = j + 1
 	}
 	return out
 }

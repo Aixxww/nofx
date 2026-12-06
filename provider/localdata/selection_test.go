@@ -116,7 +116,10 @@ func TestSelectLongOnlyFiltersNegativeMomentum(t *testing.T) {
 func TestSelectSplitEmitsBothEnds(t *testing.T) {
 	universe, pd, oi := fixtureA()
 	got := SelectFromSnapshots(universe, pd, oi, SelectionParams{Direction: DirectionLongShortSplit}, 5)
-	if !eqStrings(symbolsOf(got), []string{"AAAUSDT", "DDDUSDT", "BBBUSDT", "EEEUSDT", "CCCUSDT"}) {
+	// P32/#28: the short board is filled from the tail of the ranked
+	// list (worst composite first) and only from negative-momentum
+	// candidates — CCC ranks below EEE, so CCC leads the short board.
+	if !eqStrings(symbolsOf(got), []string{"AAAUSDT", "DDDUSDT", "BBBUSDT", "CCCUSDT", "EEEUSDT"}) {
 		t.Fatalf("split(5) = %v", symbolsOf(got))
 	}
 	wantSides := []string{"long", "long", "long", "short", "short"}
@@ -126,7 +129,7 @@ func TestSelectSplitEmitsBothEnds(t *testing.T) {
 		}
 	}
 	got4 := SelectFromSnapshots(universe, pd, oi, SelectionParams{Direction: DirectionLongShortSplit}, 4)
-	if !eqStrings(symbolsOf(got4), []string{"AAAUSDT", "DDDUSDT", "EEEUSDT", "CCCUSDT"}) {
+	if !eqStrings(symbolsOf(got4), []string{"AAAUSDT", "DDDUSDT", "CCCUSDT", "EEEUSDT"}) {
 		t.Fatalf("split(4) = %v, want 2 long + 2 short", symbolsOf(got4))
 	}
 }
@@ -304,8 +307,12 @@ func TestTieredPercentilesWithinTier(t *testing.T) {
 	if got := tiered.mom24[idx["MAJ30USDT"]]; math.Abs(got-1.0) > 1e-9 {
 		t.Fatalf("tiered MAJ30 mom24 pct = %v, want 1.0 (top of majors)", got)
 	}
-	if got := tiered.mom24[idx["MAJ01USDT"]]; math.Abs(got-1.0/30.0) > 1e-9 {
-		t.Fatalf("tiered MAJ01 mom24 pct = %v, want 1/30 (coarse majors grid)", got)
+	// P32/#27: percentiles use average-rank ties. MAJ01..MAJ29 all sit
+	// at -2, so the 29 tied majors share ranks 1..29 and each gets the
+	// mean rank 15 → 15/30 = 0.5 (the pre-P32 code handed each tied
+	// coin its arbitrary sorted position, down to 1/30).
+	if got := tiered.mom24[idx["MAJ01USDT"]]; math.Abs(got-0.5) > 1e-9 {
+		t.Fatalf("tiered MAJ01 mom24 pct = %v, want 0.5 (average rank of the 29-way tie)", got)
 	}
 	if got := tiered.mom24[idx["ALT10USDT"]]; math.Abs(got-1.0) > 1e-9 {
 		t.Fatalf("tiered ALT10 mom24 pct = %v, want 1.0 (top of alts)", got)

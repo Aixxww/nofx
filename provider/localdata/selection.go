@@ -242,6 +242,13 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 			overheated: overheated, topGainer: topGainer, mom24Raw: f.momentum24h,
 		})
 	}
+	if len(ranked) == 0 {
+		// P32/#80: an empty ranking here means no coin had a
+		// positive-weight available factor (e.g. all weights zero, or
+		// an OI-only config on a cold start with no OI samples). That
+		// used to surface as a silently empty selection.
+		log.Printf("ai500 selection: no scoreable candidates — no positive-weight factor was available for any of %d symbols (weights %+v)", len(features), w)
+	}
 	sort.Slice(ranked, func(a, b int) bool {
 		if ranked[a].score != ranked[b].score {
 			return ranked[a].score > ranked[b].score
@@ -270,18 +277,30 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 	if len(params.IncludePatterns) > 0 {
 		want := make(map[string]bool, len(params.IncludePatterns))
 		for _, tag := range params.IncludePatterns {
+			// P32/#79: 'overheated' is an exclude-only risk flag by
+			// design (P30); the config layer already strips it from
+			// includes, and the core now does the same so a hand-built
+			// params value cannot select FOR overheating.
+			if tag == PatternOverheated {
+				log.Printf("ai500 selection: 'overheated' is exclude-only and was dropped from include patterns")
+				continue
+			}
 			want[tag] = true
 		}
-		kept := ranked[:0]
-		for _, c := range ranked {
-			for _, tag := range c.tags {
-				if want[tag] {
-					kept = append(kept, c)
-					break
+		// If every include was dropped (e.g. only 'overheated'), the
+		// screen is empty and does not filter at all.
+		if len(want) > 0 {
+			kept := ranked[:0]
+			for _, c := range ranked {
+				for _, tag := range c.tags {
+					if want[tag] {
+						kept = append(kept, c)
+						break
+					}
 				}
 			}
+			ranked = kept
 		}
-		ranked = kept
 	}
 
 	toSelected := func(c rankedCoin, side string) SelectedCoin {
@@ -304,18 +323,34 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 	case DirectionLongShortSplit:
 		longN := (limit + 1) / 2 // odd remainder goes to the long board
 		shortN := limit - longN
-		if longN > len(ranked) {
-			longN = len(ranked)
-		}
-		if shortN > len(ranked)-longN {
-			shortN = len(ranked) - longN
-		}
-		out := make([]SelectedCoin, 0, longN+shortN)
-		for _, c := range ranked[:longN] {
+		out := make([]SelectedCoin, 0, limit)
+		used := make(map[string]bool, len(ranked))
+		// P32/#28: both boards respect the momentum sign, exactly
+		// like DirectionLongOnly does for longs. The old code took
+		// the top-ranked coins as longs regardless of sign and the
+		// lowest composite scores as shorts — typically illiquid,
+		// low-volatility coins, possibly with POSITIVE momentum,
+		// i.e. it could short confirmed breakouts. A board that
+		// cannot fill from sign-consistent candidates returns a
+		// shortfall (never silently widened, per the P30 rule).
+		for _, c := range ranked {
+			if len(out) >= longN {
+				break
+			}
+			if c.mom24Raw <= 0 {
+				continue
+			}
 			out = append(out, toSelected(c, "long"))
+			used[c.symbol] = true
 		}
-		for _, c := range ranked[len(ranked)-shortN:] {
+		shorts := 0
+		for i := len(ranked) - 1; i >= 0 && shorts < shortN; i-- {
+			c := ranked[i]
+			if used[c.symbol] || c.mom24Raw >= 0 {
+				continue
+			}
 			out = append(out, toSelected(c, "short"))
+			shorts++
 		}
 		return out
 	default: // both
@@ -410,8 +445,14 @@ func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]Select
 	if selected == nil {
 		selected = []SelectedCoin{}
 	}
-	if (len(params.IncludePatterns) > 0 || params.ExcludeOverheated || params.ExcludeTopGainer) && len(selected) < limit {
-		log.Printf("ai500 selection: pattern screens left %d of %d requested candidates (no auto-relax)", len(selected), limit)
+	if len(selected) < limit {
+		// P32/#80: ANY shortfall is logged, not only screen-caused
+		// ones — an empty or short selection must never be silent.
+		if len(params.IncludePatterns) > 0 || params.ExcludeOverheated || params.ExcludeTopGainer {
+			log.Printf("ai500 selection: pattern screens left %d of %d requested candidates (no auto-relax)", len(selected), limit)
+		} else {
+			log.Printf("ai500 selection: only %d of %d requested candidates available", len(selected), limit)
+		}
 	}
 	return selected, nil
 }
