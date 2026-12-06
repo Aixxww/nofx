@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"nofx/logger"
 	"sort"
 	"strings"
 	"time"
@@ -204,6 +205,82 @@ func (c *StrategyConfig) ClampLimits() {
 	}
 	if c.RiskControl.MinConfidence > MaxConfidence {
 		c.RiskControl.MinConfidence = MaxConfidence
+	}
+
+	// Clamp grid trading parameters (P32/#22). ClampLimits previously
+	// never looked at GridConfig at all: leverage, grid count,
+	// investment and the percentage limits were saved exactly as sent
+	// and the backtest simulator consumed them raw (a 500x grid ran
+	// as-is). The bounds mirror the documented grid contract — the
+	// same 1–20 leverage range the grid editor exposes.
+	if c.GridConfig != nil {
+		ClampGridConfig(c.GridConfig)
+	}
+}
+
+// Grid leverage bounds: the grid editor and the GridStrategyConfig
+// contract both document 1–20 (unlike AI strategies, whose configured
+// leverage cap runs to 125).
+const (
+	MinGridLeverage = 1
+	MaxGridLeverage = 20
+	MinGridCount    = 5
+	MaxGridCount    = 50
+)
+
+// ClampGridConfig brings a grid config inside its documented bounds.
+// Shared by StrategyConfig.ClampLimits and the backtest validator so a
+// grid runs with the same values live and in simulation.
+func ClampGridConfig(g *GridStrategyConfig) {
+	if g == nil {
+		return
+	}
+	if g.Leverage < MinGridLeverage {
+		g.Leverage = MinGridLeverage
+	}
+	if g.Leverage > MaxGridLeverage {
+		g.Leverage = MaxGridLeverage
+	}
+	if g.GridCount < MinGridCount {
+		g.GridCount = MinGridCount
+	}
+	if g.GridCount > MaxGridCount {
+		g.GridCount = MaxGridCount
+	}
+	if g.TotalInvestment < MinPositionSize {
+		g.TotalInvestment = MinPositionSize
+	}
+	for _, pct := range []*float64{&g.MaxDrawdownPct, &g.StopLossPct, &g.DailyLossLimitPct} {
+		if *pct < 0 {
+			*pct = 0
+		}
+		if *pct > 100 {
+			*pct = 100
+		}
+	}
+	if g.DirectionBiasRatio < 0 {
+		g.DirectionBiasRatio = 0
+	}
+	if g.DirectionBiasRatio > 1 {
+		g.DirectionBiasRatio = 1
+	}
+	if g.ATRMultiplier < 0 {
+		g.ATRMultiplier = 0
+	}
+	if g.UseATRBounds && g.ATRMultiplier == 0 {
+		g.ATRMultiplier = 2.0 // documented default
+	}
+	if g.UpperPrice < 0 {
+		g.UpperPrice = 0
+	}
+	if g.LowerPrice < 0 {
+		g.LowerPrice = 0
+	}
+	if g.UpperPrice > 0 && g.LowerPrice > 0 && g.LowerPrice >= g.UpperPrice {
+		// Inverted explicit bounds are unusable; fall back to
+		// auto-calculated bounds rather than running a crossed grid.
+		g.UpperPrice = 0
+		g.LowerPrice = 0
 	}
 }
 
@@ -1382,10 +1459,63 @@ func (s *StrategyStore) Duplicate(userID, sourceID, newID, newName string) error
 }
 
 // ParseConfig parse strategy configuration JSON
+// DefaultMinRiskRewardRatio is the schema default for
+// min_risk_reward_ratio — the same value the default strategy template
+// ships (GetDefaultStrategyConfig). It applies when a config OMITS the
+// field entirely; an explicit 0 remains 0 (the user's choice to disable
+// the risk/reward gate).
+const DefaultMinRiskRewardRatio = 3.0
+
+// RawConfigHasMinRiskReward reports whether the raw strategy JSON
+// explicitly sets risk_control.min_risk_reward_ratio, in either the
+// nested (ai_config.risk_control) or the legacy flat (risk_control)
+// location. A JSON null counts as absent. This presence check is the
+// only way to distinguish "user never set it" from "user set it to 0":
+// the decoded float64 is 0 in both cases (P32/#5 — absent used to
+// silently disable the RR gate).
+func RawConfigHasMinRiskReward(raw string) bool {
+	var probe struct {
+		AIConfig *struct {
+			RiskControl *struct {
+				MinRiskRewardRatio *float64 `json:"min_risk_reward_ratio"`
+			} `json:"risk_control"`
+		} `json:"ai_config"`
+		RiskControl *struct {
+			MinRiskRewardRatio *float64 `json:"min_risk_reward_ratio"`
+		} `json:"risk_control"`
+	}
+	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+		return false
+	}
+	if probe.AIConfig != nil && probe.AIConfig.RiskControl != nil && probe.AIConfig.RiskControl.MinRiskRewardRatio != nil {
+		return true
+	}
+	return probe.RiskControl != nil && probe.RiskControl.MinRiskRewardRatio != nil
+}
+
+// ApplyMinRiskRewardDefault sets the schema default on a decoded config
+// whose raw JSON omitted min_risk_reward_ratio, reporting whether it
+// did so (callers surface that as a clamp warning). Explicit values —
+// including an explicit 0 — are never touched.
+func ApplyMinRiskRewardDefault(raw string, config *StrategyConfig) bool {
+	if config == nil || RawConfigHasMinRiskReward(raw) {
+		return false
+	}
+	config.RiskControl.MinRiskRewardRatio = DefaultMinRiskRewardRatio
+	return true
+}
+
 func (s *Strategy) ParseConfig() (*StrategyConfig, error) {
 	var config StrategyConfig
 	if err := json.Unmarshal([]byte(s.Config), &config); err != nil {
 		return nil, fmt.Errorf("failed to parse strategy configuration: %w", err)
+	}
+	// P32/#5: a stored config that omits min_risk_reward_ratio runs
+	// with the schema default, not with the gate silently off. Every
+	// runtime load path decodes through ParseConfig, so legacy rows
+	// are covered even before their next save.
+	if ApplyMinRiskRewardDefault(s.Config, &config) {
+		logger.Infof("Strategy %s: min_risk_reward_ratio absent in stored config; applying schema default %.1f (an explicit 0 disables the gate)", s.ID, DefaultMinRiskRewardRatio)
 	}
 	return &config, nil
 }

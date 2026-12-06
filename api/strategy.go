@@ -135,6 +135,31 @@ func (s *Server) handleGetStrategy(c *gin.Context) {
 	})
 }
 
+// strategyTokenOverflow reports whether the config's token estimate
+// exceeds EVERY known model context limit (the save-blocking condition
+// shared by create and update, P32/#4).
+func strategyTokenOverflow(config *store.StrategyConfig) (store.TokenEstimate, bool) {
+	estimate := config.EstimateTokens()
+	if len(estimate.ModelLimits) == 0 {
+		return estimate, false
+	}
+	for _, ml := range estimate.ModelLimits {
+		if ml.UsagePct <= 100 {
+			return estimate, false
+		}
+	}
+	return estimate, true
+}
+
+// rrDefaultedWarning is the clamp-style warning emitted when a save had
+// to supply the min_risk_reward_ratio schema default (P32/#5).
+func rrDefaultedWarning(lang string) string {
+	if lang == "zh" {
+		return fmt.Sprintf("Min Risk/Reward Ratio not set; applied the default %.1f (set 0 explicitly to disable the risk/reward gate)", store.DefaultMinRiskRewardRatio)
+	}
+	return fmt.Sprintf("Min Risk/Reward Ratio was not set; applied the default %.1f (set 0 explicitly to disable the risk/reward gate)", store.DefaultMinRiskRewardRatio)
+}
+
 // handleCreateStrategy Create strategy.
 // If "config" is omitted from the request body, the system default config is used automatically.
 func (s *Server) handleCreateStrategy(c *gin.Context) {
@@ -144,13 +169,16 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 		return
 	}
 
+	// Config is bound raw so field PRESENCE survives binding (P32/#5
+	// needs to tell an absent min_risk_reward_ratio from an explicit
+	// 0; the flag fix in P32/#3 needs the same for the publish fields).
 	var req struct {
-		Name          string                `json:"name" binding:"required"`
-		Description   string                `json:"description"`
-		Lang          string                `json:"lang"`   // "zh" or "en", used when config is omitted
-		Config        *store.StrategyConfig `json:"config"` // optional — uses default if omitted
-		IsPublic      bool                  `json:"is_public"`
-		ConfigVisible bool                  `json:"config_visible"`
+		Name          string          `json:"name" binding:"required"`
+		Description   string          `json:"description"`
+		Lang          string          `json:"lang"`   // "zh" or "en", used when config is omitted
+		Config        json.RawMessage `json:"config"` // optional — uses default if omitted
+		IsPublic      *bool           `json:"is_public"`
+		ConfigVisible *bool           `json:"config_visible"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -158,46 +186,76 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 		return
 	}
 
-	// Use default config when none provided
-	if req.Config == nil {
+	var cfg store.StrategyConfig
+	rrDefaulted := false
+	if len(req.Config) == 0 || string(req.Config) == "null" {
+		// Use default config when none provided
 		lang := req.Lang
 		if lang == "" {
 			lang = "zh"
 		}
-		defaultCfg := store.GetDefaultStrategyConfig(lang)
-		req.Config = &defaultCfg
+		cfg = store.GetDefaultStrategyConfig(lang)
+	} else {
+		if err := json.Unmarshal(req.Config, &cfg); err != nil {
+			SafeBadRequest(c, "Invalid config JSON")
+			return
+		}
+		rrDefaulted = store.ApplyMinRiskRewardDefault(string(req.Config), &cfg)
 	}
-	beforeClamp := *req.Config
-	req.Config.ClampLimits()
-	hadPublishConfig := req.Config.PublishConfig != nil
-	isPublic := req.IsPublic
-	configVisible := req.ConfigVisible
-	if hadPublishConfig {
-		isPublic = req.Config.PublishConfig.IsPublic
-		configVisible = req.Config.PublishConfig.ConfigVisible
+	beforeClamp := cfg
+	cfg.ClampLimits()
+
+	// Token overflow check BEFORE persisting (P32/#4): create/import
+	// previously ran no check at all (#92), so an over-budget config
+	// was stored and went live for the bound trader.
+	if cfg.StrategyType != "grid_trading" {
+		if estimate, exceeds := strategyTokenOverflow(&cfg); exceeds {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":          fmt.Sprintf("Estimated %d tokens exceeds all known model context limits. Reduce coins, timeframes, or K-line count.", estimate.Total),
+				"token_estimate": estimate,
+			})
+			return
+		}
 	}
-	req.Config.PublishConfig = &store.PublishStrategyConfig{
+
+	// Publish flags (P32/#3, #33): only the explicit top-level fields
+	// express the caller's intent at THIS endpoint. An embedded
+	// publish_config is file-borne data — an export envelope or a
+	// copied owner GET carries the SOURCE's flags — and must not
+	// silently publish or expose the new row: with one present and no
+	// explicit fields, the strategy starts private and hidden. The
+	// stored JSON is then rewritten to the resolved flags so JSON and
+	// columns can never drift.
+	hadPublishConfig := cfg.PublishConfig != nil
+	isPublic := false
+	configVisible := !hadPublishConfig // legacy default when nothing is said
+	if req.IsPublic != nil {
+		isPublic = *req.IsPublic
+	}
+	if req.ConfigVisible != nil {
+		configVisible = *req.ConfigVisible
+	}
+	cfg.PublishConfig = &store.PublishStrategyConfig{
 		IsPublic:      isPublic,
 		ConfigVisible: configVisible,
 	}
 
 	// Serialize configuration
-	configJSON, err := json.Marshal(req.Config)
+	configJSON, err := json.Marshal(&cfg)
 	if err != nil {
 		SafeInternalError(c, "Serialize configuration", err)
 		return
 	}
 
 	strategy := &store.Strategy{
-		ID:          uuid.New().String(),
-		UserID:      userID,
-		Name:        req.Name,
-		Description: req.Description,
-		IsActive:    false,
-		IsDefault:   false,
-		IsPublic:    isPublic,
-		// Existing default is true; keep that behavior when no explicit publish config is sent.
-		ConfigVisible: configVisible || !hadPublishConfig,
+		ID:            uuid.New().String(),
+		UserID:        userID,
+		Name:          req.Name,
+		Description:   req.Description,
+		IsActive:      false,
+		IsDefault:     false,
+		IsPublic:      isPublic,
+		ConfigVisible: configVisible,
 		Config:        string(configJSON),
 	}
 
@@ -207,8 +265,11 @@ func (s *Server) handleCreateStrategy(c *gin.Context) {
 	}
 
 	// Validate configuration and collect warnings
-	warnings := validateStrategyConfig(req.Config)
-	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, *req.Config, req.Config.Language)...)
+	warnings := validateStrategyConfig(&cfg)
+	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, cfg, cfg.Language)...)
+	if rrDefaulted {
+		warnings = append(warnings, rrDefaultedWarning(cfg.Language))
+	}
 
 	response := gin.H{
 		"id":      strategy.ID,
@@ -245,12 +306,15 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		return
 	}
 
+	// Publish fields are pointers: an ABSENT field must preserve the
+	// stored flags (P32/#32 — plain bools made every config-only patch
+	// silently unpublish and hide the strategy).
 	var req struct {
 		Name          string          `json:"name"`
 		Description   string          `json:"description"`
 		Config        json.RawMessage `json:"config"` // raw JSON so we can merge
-		IsPublic      bool            `json:"is_public"`
-		ConfigVisible bool            `json:"config_visible"`
+		IsPublic      *bool           `json:"is_public"`
+		ConfigVisible *bool           `json:"config_visible"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -278,6 +342,17 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 			return
 		}
 	}
+
+	// P32/#5: if neither the stored config nor this patch ever set
+	// min_risk_reward_ratio, the merged config gets the schema default
+	// (an explicit 0 in either place is preserved).
+	rrDefaulted := false
+	if !store.RawConfigHasMinRiskReward(existing.Config) &&
+		(len(req.Config) == 0 || !store.RawConfigHasMinRiskReward(string(req.Config))) {
+		mergedConfig.RiskControl.MinRiskRewardRatio = store.DefaultMinRiskRewardRatio
+		rrDefaulted = true
+	}
+
 	beforeClamp := mergedConfig
 	mergedConfig.ClampLimits()
 
@@ -289,6 +364,41 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 	description := req.Description
 	if description == "" {
 		description = existing.Description
+	}
+
+	// Resolve the publish flags coherently (P32/#32/#33): ONLY the
+	// explicit top-level fields move them; otherwise the stored flags
+	// are preserved. A publish_config embedded in the config patch is
+	// file-borne data (an imported/pasted config carries the SOURCE's
+	// flags) and must never silently publish, unpublish, hide or
+	// unhide this row — the Studio's save flow sends the toggles as
+	// top-level fields, so no legitimate flow needs the embedded
+	// route. The merged config's embedded publish_config is rewritten
+	// to the resolved values so JSON and columns can never drift.
+	isPublic := existing.IsPublic
+	configVisible := existing.ConfigVisible
+	if req.IsPublic != nil {
+		isPublic = *req.IsPublic
+	}
+	if req.ConfigVisible != nil {
+		configVisible = *req.ConfigVisible
+	}
+	mergedConfig.PublishConfig = &store.PublishStrategyConfig{
+		IsPublic:      isPublic,
+		ConfigVisible: configVisible,
+	}
+
+	// Token overflow check BEFORE persisting (P32/#4): the check used
+	// to run after Update(), so a rejected save was already live for
+	// the bound trader while the client was told it failed.
+	if mergedConfig.StrategyType == "" || mergedConfig.StrategyType == "ai_trading" {
+		if estimate, exceeds := strategyTokenOverflow(&mergedConfig); exceeds {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":          fmt.Sprintf("Estimated %d tokens exceeds all known model context limits. Reduce coins, timeframes, or K-line count.", estimate.Total),
+				"token_estimate": estimate,
+			})
+			return
+		}
 	}
 
 	configJSON, err := json.Marshal(mergedConfig)
@@ -303,8 +413,8 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		Name:          name,
 		Description:   description,
 		Config:        string(configJSON),
-		IsPublic:      req.IsPublic,
-		ConfigVisible: req.ConfigVisible,
+		IsPublic:      isPublic,
+		ConfigVisible: configVisible,
 	}
 
 	if err := s.store.Strategy().Update(strategy); err != nil {
@@ -312,28 +422,12 @@ func (s *Server) handleUpdateStrategy(c *gin.Context) {
 		return
 	}
 
-	// Token overflow check — block save if all models exceed context limits
-	if mergedConfig.StrategyType == "" || mergedConfig.StrategyType == "ai_trading" {
-		estimate := mergedConfig.EstimateTokens()
-		allExceed := true
-		for _, ml := range estimate.ModelLimits {
-			if ml.UsagePct <= 100 {
-				allExceed = false
-				break
-			}
-		}
-		if allExceed && len(estimate.ModelLimits) > 0 {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"error":          fmt.Sprintf("Estimated %d tokens exceeds all known model context limits. Reduce coins, timeframes, or K-line count.", estimate.Total),
-				"token_estimate": estimate,
-			})
-			return
-		}
-	}
-
 	// Validate merged configuration and collect warnings
 	warnings := validateStrategyConfig(&mergedConfig)
 	warnings = append(warnings, store.StrategyClampWarnings(beforeClamp, mergedConfig, mergedConfig.Language)...)
+	if rrDefaulted {
+		warnings = append(warnings, rrDefaultedWarning(mergedConfig.Language))
+	}
 
 	response := gin.H{"message": "Strategy updated successfully"}
 	if len(warnings) > 0 {
