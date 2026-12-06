@@ -94,6 +94,16 @@ func (s *SignalScoreStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'signal_scores'`).Scan(&tableExists)
 		if tableExists > 0 {
+			// P32/#6: idempotently add the P30 columns to a
+			// pre-existing Postgres table (see decision.go).
+			for _, stmt := range []string{
+				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS pattern_tags TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS board_side TEXT NOT NULL DEFAULT ''`,
+			} {
+				if err := s.db.Exec(stmt).Error; err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 	}
@@ -211,8 +221,12 @@ func (s *SignalScoreStore) aggregate(traderID string, since time.Time, groupCol 
 	}
 
 	var planRows []scoreAggRow
+	// P32/#37: the win-rate denominator counts only rows that HAVE an
+	// R value (COUNT(fee_net_r) skips NULLs) — wins and AVG already
+	// skip NULL fee_net_r, so a COUNT(*) denominator understated the
+	// win rate for degenerate-geometry rows whose R is NULL.
 	err := s.db.Model(&SignalScore{}).
-		Select(fmt.Sprintf("%s AS key, COUNT(*) AS n, COALESCE(SUM(CASE WHEN fee_net_r > 0 THEN 1 ELSE 0 END), 0) AS wins, AVG(fee_net_r) AS avg_r", groupCol)).
+		Select(fmt.Sprintf("%s AS key, COUNT(fee_net_r) AS n, COALESCE(SUM(CASE WHEN fee_net_r > 0 THEN 1 ELSE 0 END), 0) AS wins, AVG(fee_net_r) AS avg_r", groupCol)).
 		Where("trader_id = ? AND decision_time >= ? AND kind = ? AND status = ?", traderID, since, SignalScoreKindPlan, SignalScoreDone).
 		Group(groupCol).Scan(&planRows).Error
 	if err != nil {

@@ -41,6 +41,44 @@ type Service struct {
 	// klineFallback fetches close-price points for symbols without
 	// snapshot coverage. Nil disables the fallback (used in tests).
 	klineFallback func(symbol string, from, to time.Time) ([]store.PricePoint, error)
+
+	// fallbackBudget caps kline-fallback HTTP fetches per Tick
+	// (P32/#7): the fallback used to fire per row per tick — up to
+	// ~500 exchange requests a minute from the trading IP.
+	fallbackBudget int
+
+	// seedAttempts counts consecutive seed failures per record ID so
+	// a failing record is retried across ticks but cannot block the
+	// watermark forever (P32/#39).
+	seedAttempts map[int64]int
+}
+
+// maxKlineFallbackPerTick bounds exchange kline fetches in one Tick
+// (seed + advance passes combined).
+const maxKlineFallbackPerTick = 20
+
+// maxSeedAttempts bounds in-run retries of one decision record before
+// the watermark skips it (with a loud log).
+const maxSeedAttempts = 5
+
+// finalizeGrace is how long past a row's window end the scorer keeps
+// waiting for late/backfilled snapshots before finalizing on possibly
+// stale data or expiring a zero-sample row (P32/#40).
+const finalizeGrace = 30 * time.Minute
+
+// snapshotFreshnessSlack is the end-of-window freshness expected from
+// the 5-minute snapshot cadence: a row whose last sample is older
+// than windowEnd−slack is "stale" for finalization purposes.
+const snapshotFreshnessSlack = 6 * time.Minute
+
+// consumeFallbackBudget reports whether one more kline-fallback fetch
+// is allowed in this Tick.
+func (s *Service) consumeFallbackBudget() bool {
+	if s.fallbackBudget <= 0 {
+		return false
+	}
+	s.fallbackBudget--
+	return true
 }
 
 // Config controls the scorer loop.
@@ -64,7 +102,7 @@ func NewService(st *store.Store, cfg Config) *Service {
 	if cfg.SeedLookback <= 0 {
 		cfg.SeedLookback = DefaultConfig.SeedLookback
 	}
-	return &Service{st: st, cfg: cfg, klineFallback: klinePoints}
+	return &Service{st: st, cfg: cfg, klineFallback: klinePoints, seedAttempts: make(map[int64]int)}
 }
 
 // Run seeds and advances immediately, then on every tick, until ctx is
@@ -93,6 +131,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // Tick runs one seed + advance pass. Exported for tests and manual runs.
 func (s *Service) Tick(ctx context.Context) {
+	s.fallbackBudget = maxKlineFallbackPerTick
 	if err := s.seedNewRecords(); err != nil {
 		log.Printf("⚠️ signal scorer: seed pass failed: %v", err)
 	}
@@ -131,7 +170,27 @@ func (s *Service) seedNewRecords() error {
 			return nil
 		}
 		for _, rec := range records {
-			s.seedRecord(rec)
+			if err := s.seedRecord(rec); err != nil {
+				// P32/#39: a failed seed no longer vanishes behind an
+				// unconditionally advanced watermark. The watermark
+				// stays before this record so the next Tick retries
+				// it (seeding is idempotent); after maxSeedAttempts
+				// consecutive failures the record is skipped with a
+				// loud log so one poison record cannot stall scoring
+				// forever.
+				if s.seedAttempts == nil {
+					s.seedAttempts = make(map[int64]int)
+				}
+				s.seedAttempts[rec.ID]++
+				if s.seedAttempts[rec.ID] < maxSeedAttempts {
+					log.Printf("⚠️ signal scorer: seeding record %d failed (attempt %d/%d), will retry next tick: %v",
+						rec.ID, s.seedAttempts[rec.ID], maxSeedAttempts, err)
+					return nil
+				}
+				log.Printf("🛑 signal scorer: seeding record %d failed %d times, SKIPPING it permanently: %v",
+					rec.ID, maxSeedAttempts, err)
+				delete(s.seedAttempts, rec.ID)
+			}
 			if rec.ID > s.watermark {
 				s.watermark = rec.ID
 			}
@@ -142,22 +201,41 @@ func (s *Service) seedNewRecords() error {
 	}
 }
 
-func (s *Service) seedRecord(rec *store.DecisionRecord) {
-	if len(rec.CandidateCoins) == 0 {
-		return
+// seedRecord seeds score rows for one decision record. It returns an
+// error when any row failed to seed, so the caller can hold the
+// watermark and retry (P32/#39).
+func (s *Service) seedRecord(rec *store.DecisionRecord) error {
+	// P32/#48/#93: a FAILED cycle seeds nothing. Its candidate list
+	// was never acted on, and its timestamps/actions are unreliable —
+	// pre-P32 it minted plan and horizon rows that the aggregates
+	// counted as genuine samples.
+	if !rec.Success {
+		return nil
 	}
-	// First open action per symbol decides plan eligibility.
+	var seedErr error
+	// First open action per symbol decides plan eligibility. Keys are
+	// normalized (P32/#41): actions and candidates arrive in whatever
+	// spelling the model or exchange used, while every price lookup
+	// in this package normalizes — keying the map raw silently
+	// demoted real opens (a "BTC" action against a "BTCUSDT"
+	// candidate) to watch-only.
 	actions := make(map[string]store.DecisionAction)
 	for _, a := range rec.Decisions {
 		if a.Action != "open_long" && a.Action != "open_short" {
 			continue
 		}
-		if _, ok := actions[a.Symbol]; !ok {
-			actions[a.Symbol] = a
+		key := market.Normalize(a.Symbol)
+		if _, ok := actions[key]; !ok {
+			actions[key] = a
 		}
+	}
+	candidateSet := make(map[string]bool, len(rec.CandidateCoins))
+	for _, symbol := range rec.CandidateCoins {
+		candidateSet[market.Normalize(symbol)] = true
 	}
 
 	for _, symbol := range rec.CandidateCoins {
+		nsym := market.Normalize(symbol)
 		sources := rec.CandidateSources[symbol]
 		base := store.SignalScore{
 			DecisionRecordID: rec.ID,
@@ -175,38 +253,62 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) {
 		if meta, ok := rec.CandidateMeta[symbol]; ok {
 			base.PatternTags = strings.Join(meta.Tags, ",")
 			base.BoardSide = meta.Side
+		} else if meta, ok := rec.CandidateMeta[nsym]; ok {
+			base.PatternTags = strings.Join(meta.Tags, ",")
+			base.BoardSide = meta.Side
 		}
 
-		if act, ok := actions[symbol]; ok && act.StopLoss > 0 && act.TakeProfit > 0 {
-			row := base
-			row.Kind = store.SignalScoreKindPlan
-			row.Action = act.Action
-			row.Side = "long"
-			if act.Action == "open_short" {
-				row.Side = "short"
-			}
-			row.HorizonHours = int(store.PlanTrackingWindow / time.Hour)
-			row.StopLoss = act.StopLoss
-			row.TakeProfit = act.TakeProfit
-			if entry, ok := s.entryPrice(symbol, rec.Timestamp); ok {
-				row.PlanEntry = entry
+		entry, entryOK := s.entryPrice(symbol, rec.Timestamp)
+
+		// P32/#48: only an EXECUTED open becomes a plan. A
+		// breaker-blocked or kernel-rejected action (Success=false)
+		// never traded, so its SL/TP geometry must not be scored as
+		// a taken plan; the symbol falls through to watch rows.
+		// P32/#36: the geometry must also be sane against the
+		// scorer's own entry price — a long whose SL sits ABOVE the
+		// entry would otherwise record its stop-out as +1R
+		// (sign-flipped), and SL == entry yields no R at all. Such
+		// plans are not scored; the symbol falls through to watch
+		// rows and the anomaly is logged.
+		if act, ok := actions[nsym]; ok && act.Success && act.StopLoss > 0 && act.TakeProfit > 0 {
+			if entryOK && !planGeometryValid(act, entry) {
+				log.Printf("⚠️ signal scorer: %s %s plan geometry invalid (SL %.6f / TP %.6f vs entry %.6f); watch rows only",
+					symbol, act.Action, act.StopLoss, act.TakeProfit, entry)
 			} else {
-				row.Status = store.SignalScoreExpired
-				row.Outcome = store.SignalOutcomeNoData
+				row := base
+				row.Kind = store.SignalScoreKindPlan
+				row.Action = act.Action
+				row.Side = "long"
+				if act.Action == "open_short" {
+					row.Side = "short"
+				}
+				row.HorizonHours = int(store.PlanTrackingWindow / time.Hour)
+				row.StopLoss = act.StopLoss
+				row.TakeProfit = act.TakeProfit
+				if entryOK {
+					row.PlanEntry = entry
+				} else {
+					row.Status = store.SignalScoreExpired
+					row.Outcome = store.SignalOutcomeNoData
+				}
+				if _, err := s.st.SignalScore().Seed(&row); err != nil {
+					log.Printf("⚠️ signal scorer: seed plan row failed (%s): %v", symbol, err)
+					if seedErr == nil {
+						seedErr = err
+					}
+				}
+				continue
 			}
-			if _, err := s.st.SignalScore().Seed(&row); err != nil {
-				log.Printf("⚠️ signal scorer: seed plan row failed (%s): %v", symbol, err)
-			}
-			continue
 		}
 
 		// Watch-only candidate: one row per standardized horizon.
-		entry, entryOK := s.entryPrice(symbol, rec.Timestamp)
 		for _, h := range []int{1, 4, 24} {
 			row := base
 			row.Kind = store.SignalScoreKindHorizon
 			row.HorizonHours = h
-			if act, ok := actions[symbol]; ok {
+			// Only an executed open is recorded as the row's action;
+			// a rejected/blocked attempt is not a taken signal.
+			if act, ok := actions[nsym]; ok && act.Success {
 				row.Action = act.Action
 			}
 			if entryOK {
@@ -217,18 +319,78 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) {
 			}
 			if _, err := s.st.SignalScore().Seed(&row); err != nil {
 				log.Printf("⚠️ signal scorer: seed horizon row failed (%s): %v", symbol, err)
+				if seedErr == nil {
+					seedErr = err
+				}
 			}
 		}
 	}
+
+	// P32/#41: an executed open on a symbol that never appeared in
+	// CandidateCoins still traded — seed its plan row instead of
+	// dropping it entirely (the candidate loop above never sees it).
+	for key, act := range actions {
+		if candidateSet[key] || !act.Success || act.StopLoss <= 0 || act.TakeProfit <= 0 {
+			continue
+		}
+		row := store.SignalScore{
+			DecisionRecordID: rec.ID,
+			TraderID:         rec.TraderID,
+			CycleNumber:      rec.CycleNumber,
+			Symbol:           act.Symbol,
+			DecisionTime:     rec.Timestamp,
+			Status:           store.SignalScoreTracking,
+			LastAdvanced:     rec.Timestamp,
+			Kind:             store.SignalScoreKindPlan,
+			Action:           act.Action,
+			Side:             "long",
+			HorizonHours:     int(store.PlanTrackingWindow / time.Hour),
+			StopLoss:         act.StopLoss,
+			TakeProfit:       act.TakeProfit,
+		}
+		if act.Action == "open_short" {
+			row.Side = "short"
+		}
+		if entry, ok := s.entryPrice(act.Symbol, rec.Timestamp); ok {
+			if !planGeometryValid(act, entry) {
+				log.Printf("⚠️ signal scorer: %s %s plan geometry invalid (SL %.6f / TP %.6f vs entry %.6f); plan not seeded",
+					act.Symbol, act.Action, act.StopLoss, act.TakeProfit, entry)
+				continue
+			}
+			row.PlanEntry = entry
+		} else {
+			row.Status = store.SignalScoreExpired
+			row.Outcome = store.SignalOutcomeNoData
+		}
+		if _, err := s.st.SignalScore().Seed(&row); err != nil {
+			log.Printf("⚠️ signal scorer: seed plan row failed (%s): %v", act.Symbol, err)
+			if seedErr == nil {
+				seedErr = err
+			}
+		}
+	}
+	return seedErr
+}
+
+// planGeometryValid reports whether a plan's SL/TP straddle the
+// entry on the correct sides for its direction (P32/#36): a long
+// needs SL < entry < TP, a short the mirror. Anything else makes
+// the R denominator zero or sign-flipped.
+func planGeometryValid(act store.DecisionAction, entry float64) bool {
+	if act.Action == "open_short" {
+		return act.TakeProfit < entry && entry < act.StopLoss
+	}
+	return act.StopLoss < entry && entry < act.TakeProfit
 }
 
 // entryPrice resolves the decision-time reference price for a candidate:
-// snapshot price near the decision first, kline fallback second.
+// snapshot price near the decision first, kline fallback second
+// (budgeted per Tick, P32/#7).
 func (s *Service) entryPrice(symbol string, t time.Time) (float64, bool) {
 	if price, _, ok := s.st.MarketData().SnapshotPriceNear(market.Normalize(symbol), t, 15*time.Minute); ok {
 		return price, true
 	}
-	if s.klineFallback != nil {
+	if s.klineFallback != nil && s.consumeFallbackBudget() {
 		pts, err := s.klineFallback(symbol, t.Add(-15*time.Minute), t.Add(15*time.Minute))
 		if err == nil && len(pts) > 0 {
 			best := pts[0]
@@ -254,23 +416,28 @@ func absDur(d time.Duration) time.Duration {
 
 // ── Advancing ────────────────────────────────────────────────────────────
 
-// pathPoints returns price points for a symbol in [from, to]: snapshot
-// samples first; the kline fallback only when snapshots have no coverage
-// of the symbol at all in the scoring window.
-func (s *Service) pathPoints(symbol string, from, to time.Time) []store.PricePoint {
-	rows, err := s.st.MarketData().SnapshotSeries(market.Normalize(symbol), from, to)
+// pathPoints returns price points for a symbol in the incremental
+// slice [from, to]. Coverage is judged over the row's FULL scoring
+// window [covFrom, covTo] (P32/#7): if the symbol has ANY snapshot
+// coverage in that window, the path is snapshots-only — an empty
+// incremental slice just means "no new sample this tick" and must NOT
+// trigger the kline fallback. The old slice-local check fell back on
+// ~4 of 5 ticks (1-minute ticks vs 5-minute snapshots), firing up to
+// ~500 exchange requests/minute and mixing 1m kline closes with
+// snapshot prices inside one path. The kline fallback now serves only
+// symbols with no snapshot coverage at all, under a per-Tick budget.
+func (s *Service) pathPoints(symbol string, covFrom, covTo, from, to time.Time) []store.PricePoint {
+	rows, err := s.st.MarketData().SnapshotSeries(market.Normalize(symbol), covFrom, covTo)
 	if err == nil && len(rows) > 0 {
 		pts := make([]store.PricePoint, 0, len(rows))
 		for _, r := range rows {
-			if r.LastPrice > 0 {
+			if r.LastPrice > 0 && !r.CapturedAt.Before(from) && !r.CapturedAt.After(to) {
 				pts = append(pts, store.PricePoint{T: r.CapturedAt, Price: r.LastPrice})
 			}
 		}
-		if len(pts) > 0 {
-			return pts
-		}
+		return pts
 	}
-	if s.klineFallback != nil {
+	if s.klineFallback != nil && s.consumeFallbackBudget() {
 		if pts, err := s.klineFallback(symbol, from, to); err == nil {
 			return pts
 		}
@@ -314,7 +481,7 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 	if row.SamplesUsed > 0 {
 		from = from.Add(time.Second) // boundary sample already consumed
 	}
-	pts := s.pathPoints(row.Symbol, from, to)
+	pts := s.pathPoints(row.Symbol, row.DecisionTime, windowEnd, from, to)
 	st := store.PlanState{
 		MFEPct:    row.MFEPct,
 		MAEPct:    row.MAEPct,
@@ -351,11 +518,23 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 		return true
 	}
 	if !now.Before(windowEnd) {
-		// Tracking window exhausted.
+		// Tracking window exhausted. P32/#40: finalization waits out
+		// a grace period when the data is missing or stale — the old
+		// code finalized a "24h return" from a LastPrice that could
+		// be hours old, and expired zero-sample rows permanently even
+		// when snapshots backfilled minutes later. During grace the
+		// fetch above (capped at windowEnd) keeps consuming late
+		// samples inside the window.
 		if row.SamplesUsed == 0 {
+			if now.Before(windowEnd.Add(finalizeGrace)) {
+				return changed
+			}
 			row.Status = store.SignalScoreExpired
 			row.Outcome = store.SignalOutcomeNoData
 			return true
+		}
+		if row.LastAdvanced.Before(windowEnd.Add(-snapshotFreshnessSlack)) && now.Before(windowEnd.Add(finalizeGrace)) {
+			return changed
 		}
 		exit := row.LastPrice
 		if exit <= 0 {
@@ -387,7 +566,7 @@ func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
 	if row.SamplesUsed > 0 {
 		from = from.Add(time.Second) // boundary sample already consumed
 	}
-	pts := s.pathPoints(row.Symbol, from, to)
+	pts := s.pathPoints(row.Symbol, row.DecisionTime, horizonEnd, from, to)
 	changed := false
 	if len(pts) > 0 {
 		_, mfe, mae, last, n := store.HorizonMetrics(row.PlanEntry, pts)
@@ -406,13 +585,23 @@ func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
 		}
 	}
 	if !now.Before(horizonEnd) {
+		// P32/#40: same grace discipline as plan rows — don't expire
+		// a zero-sample row or finalize on a stale last price the
+		// moment the horizon ends; late/backfilled snapshots inside
+		// the window get the grace period to arrive.
 		if row.SamplesUsed == 0 {
+			if now.Before(horizonEnd.Add(finalizeGrace)) {
+				return changed
+			}
 			row.Status = store.SignalScoreExpired
 			row.Outcome = store.SignalOutcomeNoData
-		} else {
-			row.Status = store.SignalScoreDone
-			row.Outcome = store.SignalOutcomeDone
+			return true
 		}
+		if row.LastAdvanced.Before(horizonEnd.Add(-snapshotFreshnessSlack)) && now.Before(horizonEnd.Add(finalizeGrace)) {
+			return changed
+		}
+		row.Status = store.SignalScoreDone
+		row.Outcome = store.SignalOutcomeDone
 		return true
 	}
 	return changed

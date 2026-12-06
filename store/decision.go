@@ -140,7 +140,11 @@ func (s *DecisionStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'decision_records'`).Scan(&tableExists)
 		if tableExists > 0 {
-			return nil
+			// P32/#6: an existing Postgres table predating P30 never
+			// gained candidate_meta (the early return skipped every
+			// later column). Add new columns idempotently, mirroring
+			// the users-table pattern.
+			return s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS candidate_meta TEXT NOT NULL DEFAULT ''`).Error
 		}
 	}
 	return s.db.AutoMigrate(&DecisionRecordDB{})

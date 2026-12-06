@@ -54,7 +54,9 @@ func TestScorerEndToEnd(t *testing.T) {
 			"ETHUSDT": {"oi_top", "ai500"},
 		},
 		Decisions: []store.DecisionAction{
-			{Symbol: "BTCUSDT", Action: "open_long", StopLoss: 90, TakeProfit: 120},
+			// Success models an EXECUTED open (P32/#48: only executed
+			// opens seed plan rows).
+			{Symbol: "BTCUSDT", Action: "open_long", StopLoss: 90, TakeProfit: 120, Success: true},
 		},
 	}
 	if err := st.Decision().LogDecision(rec); err != nil {
