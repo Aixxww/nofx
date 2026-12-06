@@ -71,6 +71,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   )
   const [editingTrader, setEditingTrader] = useState<any>(null)
   const [syncingTraderId, setSyncingTraderId] = useState<string | null>(null)
+  const [togglingTraderId, setTogglingTraderId] = useState<string | null>(null)
   const [allModels, setAllModels] = useState<AIModel[]>([])
   const [allExchanges, setAllExchanges] = useState<Exchange[]>([])
   const [exchangeAccountStates, setExchangeAccountStates] = useState<
@@ -339,6 +340,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
   }
 
   const handleToggleTrader = async (traderId: string, running: boolean) => {
+    setTogglingTraderId(traderId)
     try {
       if (running) {
         await api.stopTrader(traderId)
@@ -360,6 +362,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
         return
       }
       toast.error(t('operationFailed', language))
+    } finally {
+      setTogglingTraderId(null)
     }
   }
 
@@ -949,6 +953,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
                 onSyncBalance={handleSyncBalance}
                 syncingTraderId={syncingTraderId}
                 onToggleTrader={handleToggleTrader}
+                togglingTraderId={togglingTraderId}
                 onToggleCompetition={handleToggleCompetition}
                 onDeleteTrader={handleDeleteTrader}
                 onToggleTraderAddress={toggleTraderAddressVisibility}

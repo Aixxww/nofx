@@ -158,6 +158,37 @@ export function TerminalDashboard({
     }
   }
 
+  // Start/stop for the shown trader, wired to the same endpoints as the
+  // trader list. Lives in the header portal next to the run-status dot —
+  // the dashboard previously showed the status with no way to act on it.
+  const [togglingRun, setTogglingRun] = useState(false)
+
+  async function toggleTraderRun() {
+    if (!traderId || togglingRun) return
+    setTogglingRun(true)
+    try {
+      if (running) {
+        await api.stopTrader(traderId)
+        notify.success(tt('traderStoppedNotice'))
+      } else {
+        await api.startTrader(traderId)
+        notify.success(tt('traderStartedNotice'))
+      }
+      await Promise.all([
+        mutate(`status-${traderId}`),
+        mutate('traders-dashboard'),
+      ])
+    } catch (err) {
+      notify.error(
+        err instanceof Error
+          ? formatRequestError(err, language)
+          : tt('toggleRunFailed')
+      )
+    } finally {
+      setTogglingRun(false)
+    }
+  }
+
   async function closeAllPositions(open: Position[]) {
     if (!traderId || closing || open.length === 0) return
     const ok = await confirmToast(
@@ -365,6 +396,26 @@ export function TerminalDashboard({
               </select>
             )}
             <span className="dash-header-status" style={{ color: status?.trading_blocked ? 'var(--tm-dn)' : running ? 'var(--tm-up)' : 'var(--tm-muted)' }}>{status?.trading_blocked ? tt('tradingBlockedDot') : running ? tt('runningDot') : tt('stoppedDot')}</span>
+            {!on && traderId && (
+              <button
+                type="button"
+                onClick={() => void toggleTraderRun()}
+                disabled={togglingRun}
+                className="tm-mono dash-header-toggle"
+                style={{
+                  background: running ? 'rgba(200,60,40,0.08)' : 'rgba(40,140,80,0.10)',
+                  color: running ? 'var(--tm-dn)' : 'var(--tm-up)',
+                  border: `1px solid ${running ? 'var(--tm-dn)' : 'var(--tm-up)'}`,
+                  borderRadius: 0,
+                  fontSize: 11,
+                  padding: '3px 10px',
+                  cursor: togglingRun ? 'wait' : 'pointer',
+                  opacity: togglingRun ? 0.55 : 1,
+                }}
+              >
+                {togglingRun ? '…' : running ? t('stop', language) : t('start', language)}
+              </button>
+            )}
             <span className="tm-sc" style={{ color: 'var(--tm-muted)' }}>{tt('cycle')}</span><span className="tm-mono dash-header-count" style={{ color: 'var(--tm-ink)' }}>{status?.call_count ?? '—'}</span>
             <span className="tm-px" style={{ fontSize: 12, color: 'var(--tm-ink)' }}>{clock}</span>
           </span>,

@@ -41,6 +41,8 @@ interface TradersListProps {
   onDeleteTrader: (traderId: string) => void
   onToggleTraderAddress: (traderId: string) => void
   onCopyAddress: (id: string, address: string) => void
+  /** Trader whose start/stop request is currently in flight (P29). */
+  togglingTraderId?: string | null
 }
 
 export function TradersList({
@@ -62,6 +64,7 @@ export function TradersList({
   onDeleteTrader,
   onToggleTraderAddress,
   onCopyAddress,
+  togglingTraderId,
 }: TradersListProps) {
   return (
     <div className="binance-card p-4 md:p-6">
@@ -100,6 +103,7 @@ export function TradersList({
               onDeleteTrader={onDeleteTrader}
               onToggleTraderAddress={onToggleTraderAddress}
               onCopyAddress={onCopyAddress}
+              togglingTraderId={togglingTraderId}
             />
           ))}
         </div>
@@ -193,6 +197,7 @@ function TraderRow({
   onDeleteTrader,
   onToggleTraderAddress,
   onCopyAddress,
+  togglingTraderId,
 }: {
   trader: TraderInfo
   allExchanges: Exchange[]
@@ -209,6 +214,7 @@ function TraderRow({
   onDeleteTrader: (traderId: string) => void
   onToggleTraderAddress: (traderId: string) => void
   onCopyAddress: (id: string, address: string) => void
+  togglingTraderId?: string | null
 }) {
   const exchange = allExchanges.find(e => e.id === trader.exchange_id)
   const walletAddr = getWalletAddress(exchange)
@@ -388,7 +394,8 @@ function TraderRow({
                 trader.is_running || false
               )
             }
-            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 whitespace-nowrap"
+            disabled={togglingTraderId === trader.trader_id}
+            className="px-2 md:px-3 py-1.5 md:py-2 rounded-sm text-xs md:text-sm font-semibold transition-all hover:scale-105 disabled:opacity-50 disabled:cursor-wait whitespace-nowrap flex items-center gap-1"
             style={
               trader.is_running
                 ? {
@@ -401,6 +408,9 @@ function TraderRow({
                 }
             }
           >
+            {togglingTraderId === trader.trader_id && (
+              <RefreshCw className="w-3 h-3 md:w-4 md:h-4 animate-spin" />
+            )}
             {trader.is_running
               ? t('stop', language)
               : t('start', language)}
