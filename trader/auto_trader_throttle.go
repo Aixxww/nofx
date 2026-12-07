@@ -10,18 +10,24 @@ import (
 )
 
 const (
-	// Exit gates, validated by decision replay (2026-07-26, 4154 cycles,
-	// 3-fold robustness): gates beat no-gates by 34 pts and the old rigid
-	// 4h/8h by 16 pts of worst-fold score; the searched optimum sits at these
-	// values. Thresholds are PRICE-move percentages (leverage-independent).
-	autopilotMinHoldDuration        = 90 * time.Minute
-	autopilotNoiseCloseHoldDuration = 3 * time.Hour
+	// Exit gates. The original values were validated upstream by decision
+	// replay (2026-07-26, 4154 cycles, 3-fold robustness). They were loosened
+	// on 2026-12-08 by local user decision after the first live-trade review:
+	// in both live stop-outs the AI repeatedly decided to close (10 attempts,
+	// 0 executed) while the 90m hold + (-2%, +3%) noise band kept it locked
+	// until the exchange stop-loss fired; the delayed exits cost ~56% of the
+	// two trades' losses. Local values: min hold 30m, noise window 90m, noise
+	// loss floor -1.0%. The hard bypasses (-3.0% / +8.0%) and the +3.0% noise
+	// profit ceiling are unchanged (no local evidence against them).
+	// Thresholds are PRICE-move percentages (leverage-independent).
+	autopilotMinHoldDuration        = 30 * time.Minute
+	autopilotNoiseCloseHoldDuration = 90 * time.Minute
 	// Re-entering a just-closed symbol was a consistent loss source: the
 	// replay's top-20 configs cluster tightly at ~4h.
 	autopilotReentryCooldown      = 4 * time.Hour
 	earlyCloseStopLossBypassPct   = -3.0
 	earlyCloseTakeProfitBypassPct = 8.0
-	noiseCloseLossFloorPct        = -2.0
+	noiseCloseLossFloorPct        = -1.0
 	noiseCloseProfitCeilingPct    = 3.0
 )
 

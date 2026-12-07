@@ -68,8 +68,8 @@ func TestTradeThrottleBypassIsPriceBasisNotMarginBasis(t *testing.T) {
 func TestTradeThrottleNoiseBandIsPriceBasisNotMarginBasis(t *testing.T) {
 	at := &AutoTrader{}
 	// Past min hold at 10x: +20% margin is only a +2% price move, still
-	// inside the default -2%..+3% noise band — flat close must stay blocked.
-	ctx := leveragedThrottleContext("xyz:INTC", "long", 2*time.Hour, 20.0, 10)
+	// inside the -1%..+3% noise band — flat close must stay blocked.
+	ctx := leveragedThrottleContext("xyz:INTC", "long", 60*time.Minute, 20.0, 10)
 
 	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
 	if !strings.Contains(reason, "noise band") {
@@ -79,9 +79,9 @@ func TestTradeThrottleNoiseBandIsPriceBasisNotMarginBasis(t *testing.T) {
 
 func TestTradeThrottleBlocksFlatCloseInsideNoiseWindow(t *testing.T) {
 	at := &AutoTrader{}
-	// Held past the default 90m min hold but still inside the noise band and
-	// under the 3h noise window.
-	ctx := throttleContext("xyz:INTC", "long", 2*time.Hour, 0.4)
+	// Held past the 30m min hold but still inside the noise band and
+	// under the 90m noise window.
+	ctx := throttleContext("xyz:INTC", "long", 60*time.Minute, 0.4)
 
 	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
 	if !strings.Contains(reason, "noise band") {
@@ -91,12 +91,48 @@ func TestTradeThrottleBlocksFlatCloseInsideNoiseWindow(t *testing.T) {
 
 func TestTradeThrottleAllowsConfirmedLossAfterMinimumHold(t *testing.T) {
 	at := &AutoTrader{}
-	// Past the min hold, loss beyond the -2% noise floor → close allowed.
+	// Past the min hold, loss beyond the -1% noise floor → close allowed.
 	ctx := throttleContext("xyz:INTC", "long", 2*time.Hour, -2.5)
 
 	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
 	if reason != "" {
 		t.Fatalf("expected confirmed loss after min hold to pass, got %q", reason)
+	}
+}
+
+func TestTradeThrottleAllowsLossExitAtFirstSignalAfter30m(t *testing.T) {
+	at := &AutoTrader{}
+	// Live-review case (ICNT/MUBARAK, 2026-12-07): the AI's first close
+	// signal came at ~30-35m held with price PnL ≈ -1.3%. Under the loosened
+	// gates (30m min hold, -1.0% noise floor) that exit must be allowed.
+	ctx := throttleContext("xyz:INTC", "long", 35*time.Minute, -1.3)
+
+	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
+	if reason != "" {
+		t.Fatalf("expected -1.3%% exit after 30m min hold to pass, got %q", reason)
+	}
+}
+
+func TestTradeThrottleStillBlocksNoiseExitBefore30m(t *testing.T) {
+	at := &AutoTrader{}
+	// Before the 30m min hold, a -1.3% move is not a hard bypass (>-3.0%),
+	// so the close stays blocked.
+	ctx := throttleContext("xyz:INTC", "long", 20*time.Minute, -1.3)
+
+	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
+	if reason == "" {
+		t.Fatal("expected -1.3% exit before 30m min hold to be blocked")
+	}
+}
+
+func TestTradeThrottleAllowsFlatCloseAfterNoiseWindow(t *testing.T) {
+	at := &AutoTrader{}
+	// Past the 90m noise window, even a flat close is allowed.
+	ctx := throttleContext("xyz:INTC", "long", 95*time.Minute, -0.5)
+
+	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx)
+	if reason != "" {
+		t.Fatalf("expected flat close after noise window to pass, got %q", reason)
 	}
 }
 
