@@ -65,6 +65,8 @@ func TestP32SingleSymbolExampleHasNonZeroRiskFields(t *testing.T) {
 
 // P32/#98: the sizing guidance is written with WriteString, so a
 // literal %% in the source reached the model as a double percent.
+// (P42.2 rewrote the guidance itself — risk-based sizing, cap as a
+// ceiling — the %% regression check stays, the content anchor moves.)
 func TestP32SizingGuidanceHasSinglePercents(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
 	engine := NewStrategyEngine(&cfg)
@@ -72,7 +74,7 @@ func TestP32SizingGuidanceHasSinglePercents(t *testing.T) {
 	if strings.Contains(prompt, "80-100%%") || strings.Contains(prompt, "50-80%%") || strings.Contains(prompt, "30-50%%") {
 		t.Error("sizing guidance must not contain literal double percents (#98)")
 	}
-	if !strings.Contains(prompt, "80-100% of the position value limit") {
+	if !strings.Contains(prompt, "ceiling, not a target") {
 		t.Error("sizing guidance missing after the %% fix")
 	}
 }

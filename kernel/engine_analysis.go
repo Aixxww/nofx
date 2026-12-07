@@ -183,15 +183,9 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		return 0, false
 	}
 	// P42: the execution guards verify against the same computed
-	// checks the prompt printed for this cycle.
-	primaryTF := engine.GetConfig().Indicators.Klines.PrimaryTimeframe
-	if primaryTF == "" {
-		// P42.1: mirror the fetch-side default (fetchMarketData
-		// WithStrategy substitutes "3m" for an empty primary
-		// timeframe) — reading the raw "" here made computePrimary
-		// Checks return !OK and fail-closed every guarded open.
-		primaryTF = "3m"
-	}
+	// checks the prompt printed for this cycle. P42.2: resolved through
+	// the shared helper so fetch, prompt and guards cannot diverge.
+	primaryTF := resolvePrimaryTimeframe(engine.GetConfig().Indicators.Klines)
 	checksOf := func(symbol string) *primaryChecks {
 		if data, ok := ctx.MarketDataMap[symbol]; ok && data != nil {
 			return computePrimaryChecks(data, primaryTF)
@@ -263,9 +257,7 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 			timeframes = append(timeframes, config.Indicators.Klines.LongerTimeframe)
 		}
 	}
-	if primaryTimeframe == "" {
-		primaryTimeframe = timeframes[0]
-	}
+	primaryTimeframe = resolvePrimaryTimeframe(config.Indicators.Klines)
 	if klineCount <= 0 {
 		klineCount = 30
 	}

@@ -141,3 +141,6 @@ PR_DESCRIPTION.md
 skills-lock.json
 img.png
 
+
+# backtest scratch outputs (P42.2: previously committed by accident)
+.tmp-*

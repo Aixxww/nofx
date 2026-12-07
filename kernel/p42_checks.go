@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"nofx/market"
+	"nofx/store"
 )
 
 // ============================================================================
@@ -28,6 +29,26 @@ type primaryChecks struct {
 	VolRatio   float64 // last completed bar volume / mean of prior bars
 	VolBars    int     // how many prior bars the volume mean covers
 	OK         bool
+}
+
+// resolvePrimaryTimeframe returns the effective primary timeframe for a
+// strategy kline config: the configured primary, else the first selected
+// timeframe, else the platform default "3m". Market-data fetch, prompt
+// rendering and the P42 guard checks all resolve through here (P42.2) —
+// they previously diverged (fetch fell back to the first selected
+// timeframe, the checks to "3m", the prompt passed the raw string), which
+// could fail-close every guarded open for strategies created via the API
+// with an empty primary_timeframe but a non-empty selection.
+func resolvePrimaryTimeframe(k store.KlineConfig) string {
+	if tf := strings.TrimSpace(k.PrimaryTimeframe); tf != "" {
+		return tf
+	}
+	for _, tf := range k.SelectedTimeframes {
+		if tf = strings.TrimSpace(tf); tf != "" {
+			return tf
+		}
+	}
+	return "3m"
 }
 
 // computePrimaryChecks derives the checks from the symbol's primary

@@ -389,14 +389,14 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		}
 	}
 
+	// P42.2: the CODE ENFORCED / AI GUIDED split now matches the kernel.
+	// Leverage, risk-reward and min-confidence are validated in code and
+	// belong above the AI GUIDED header; Max Margin Usage is the one
+	// prompt-only item (no kernel check reads it) and moves below it.
 	if zh {
-		sb.WriteString(fmt.Sprintf("- Max Margin Usage: ≤%.0f%%\n", riskControl.MaxMarginUsage*100))
-		sb.WriteString(fmt.Sprintf("- Min Position Size: ≥%.0f USDT\n\n", riskControl.MinPositionSize))
-		sb.WriteString("## AI GUIDED (recommended):\n")
+		sb.WriteString(fmt.Sprintf("- Min Position Size: ≥%.0f USDT\n", riskControl.MinPositionSize))
 	} else {
-		sb.WriteString(fmt.Sprintf("- Max Margin Usage: ≤%.0f%%\n", riskControl.MaxMarginUsage*100))
-		sb.WriteString(fmt.Sprintf("- Min Position Size: ≥%.0f USDT\n\n", riskControl.MinPositionSize))
-		sb.WriteString("## AI GUIDED (recommended):\n")
+		sb.WriteString(fmt.Sprintf("- Min Position Size: ≥%.0f USDT\n", riskControl.MinPositionSize))
 	}
 
 	if singleSymbol {
@@ -426,6 +426,13 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	} else {
 		sb.WriteString(fmt.Sprintf("- Min Confidence: ≥%d to open position\n\n", riskControl.MinConfidence))
 	}
+	if zh {
+		sb.WriteString("## AI GUIDED (recommended; not backend-enforced):\n")
+		sb.WriteString(fmt.Sprintf("- Max Margin Usage: keep total margin usage ≤%.0f%% of equity\n\n", riskControl.MaxMarginUsage*100))
+	} else {
+		sb.WriteString("## AI GUIDED (recommended; not backend-enforced):\n")
+		sb.WriteString(fmt.Sprintf("- Max Margin Usage: keep total margin usage ≤%.0f%% of equity\n\n", riskControl.MaxMarginUsage*100))
+	}
 
 	// Position sizing guidance
 	exampleRatio := btcEthPosValueRatio
@@ -437,20 +444,18 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	}
 	if zh {
 		sb.WriteString("## Position Sizing Guidance\n")
-		sb.WriteString("Calculate `position_size_usd` from your confidence and the Position Value Limits above:\n")
-		sb.WriteString("- High confidence (≥85): use 80-100% of the position value limit\n")
-		sb.WriteString("- Medium confidence (70-84): use 50-80% of the position value limit\n")
-		sb.WriteString("- Low confidence (60-69): use 30-50% of the position value limit\n")
-		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
-		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd. Use the Position Value Limit!\n\n")
+		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
+		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. volume below its mean, higher-timeframe misalignment), halve the size you would otherwise take.\n")
+		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
+		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	} else {
 		sb.WriteString("## Position Sizing Guidance\n")
-		sb.WriteString("Calculate `position_size_usd` from your confidence and the Position Value Limits above:\n")
-		sb.WriteString("- High confidence (≥85): use 80-100% of the position value limit\n")
-		sb.WriteString("- Medium confidence (70-84): use 50-80% of the position value limit\n")
-		sb.WriteString("- Low confidence (60-69): use 30-50% of the position value limit\n")
-		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
-		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd. Use the Position Value Limit!\n\n")
+		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
+		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. volume below its mean, higher-timeframe misalignment), halve the size you would otherwise take.\n")
+		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
+		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	}
 }
 
@@ -778,7 +783,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		// P42: code-computed primary-timeframe checks (dist to EMA20
 		// in ATR, swing points, volume ratio) — the model cites these
 		// instead of hand-computing them.
-		if line := formatComputedChecks(computePrimaryChecks(marketData, e.config.Indicators.Klines.PrimaryTimeframe)); line != "" {
+		if line := formatComputedChecks(computePrimaryChecks(marketData, resolvePrimaryTimeframe(e.config.Indicators.Klines))); line != "" {
 			sb.WriteString(line)
 		}
 

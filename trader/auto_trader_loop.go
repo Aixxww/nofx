@@ -115,8 +115,11 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-	// If no candidate coins available, log but do not error
-	if len(ctx.CandidateCoins) == 0 {
+	// If no candidate coins available, log but do not error. Positions still
+	// need managing, so only skip when there is also nothing open (P42.2:
+	// the outer loop previously skipped position management entirely
+	// whenever the screener returned zero candidates).
+	if len(ctx.CandidateCoins) == 0 && len(ctx.Positions) == 0 {
 		at.logInfof("ℹ️ No candidate coins available, skipping this cycle")
 		record.Success = true // Not an error, just no candidate coins
 		record.ExecutionLog = append(record.ExecutionLog, "No candidate coins available, cycle skipped")

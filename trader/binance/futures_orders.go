@@ -629,6 +629,28 @@ func (t *FuturesTrader) GetOpenOrders(symbol string) ([]types.OpenOrder, error) 
 	return result, nil
 }
 
+// chooseTriggerPriceText picks the precision-formatted trigger price,
+// falling back to the legacy 8-decimal format when the formatted value is
+// unusable (empty, unparsable, or collapsed to zero for a positive input).
+func chooseTriggerPriceText(formatted string, price float64) string {
+	if v, err := strconv.ParseFloat(formatted, 64); err == nil && v > 0 {
+		return formatted
+	}
+	return fmt.Sprintf("%.8f", price)
+}
+
+// formatTriggerPrice formats an algo-order trigger price with the symbol's
+// own price precision (P42.2). The previous fixed "%.8f" formatting could
+// exceed the symbol's tick precision, making Binance reject the stop /
+// take-profit with -1111 after the entry had already filled.
+func (t *FuturesTrader) formatTriggerPrice(symbol string, price float64) string {
+	formatted, err := t.FormatPrice(symbol, price)
+	if err != nil {
+		return fmt.Sprintf("%.8f", price)
+	}
+	return chooseTriggerPriceText(formatted, price)
+}
+
 // SetStopLoss sets stop-loss order using new Algo Order API
 // Binance has migrated stop orders to Algo Order system (error -4120 STOP_ORDER_SWITCH_ALGO)
 func (t *FuturesTrader) SetStopLoss(symbol string, positionSide string, quantity, stopPrice float64) error {
@@ -649,7 +671,7 @@ func (t *FuturesTrader) SetStopLoss(symbol string, positionSide string, quantity
 		Side(side).
 		PositionSide(posSide).
 		Type(futures.AlgoOrderTypeStopMarket).
-		TriggerPrice(fmt.Sprintf("%.8f", stopPrice)).
+		TriggerPrice(t.formatTriggerPrice(symbol, stopPrice)).
 		WorkingType(futures.WorkingTypeContractPrice).
 		ClosePosition(true).
 		ClientAlgoId(getBrOrderID()).
@@ -683,7 +705,7 @@ func (t *FuturesTrader) SetTakeProfit(symbol string, positionSide string, quanti
 		Side(side).
 		PositionSide(posSide).
 		Type(futures.AlgoOrderTypeTakeProfitMarket).
-		TriggerPrice(fmt.Sprintf("%.8f", takeProfitPrice)).
+		TriggerPrice(t.formatTriggerPrice(symbol, takeProfitPrice)).
 		WorkingType(futures.WorkingTypeContractPrice).
 		ClosePosition(true).
 		ClientAlgoId(getBrOrderID()).
