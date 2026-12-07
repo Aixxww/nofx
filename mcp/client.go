@@ -453,7 +453,15 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 
 	// Step 7: Check HTTP status code (fixed logic)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+		callErr := fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+		// Some OpenAI-compatible providers (e.g. WorkBuddy) reject non-stream
+		// chat requests outright. Retry once with stream=true and accumulate
+		// the SSE response instead of failing the call.
+		if client.supportsStreamFallback() && isStreamRequiredError(callErr) {
+			client.Log.Warnf("⚠️  [%s] Provider requires streaming chat requests; retrying with stream=true", client.String())
+			return client.callStreamingFallback(requestBody)
+		}
+		return "", callErr
 	}
 
 	// Step 8: Parse response (via hooks for dynamic dispatch)
@@ -463,6 +471,79 @@ func (client *Client) Call(systemPrompt, userPrompt string) (string, error) {
 	}
 
 	return result, nil
+}
+
+// isStreamRequiredError reports whether an API error indicates the provider
+// only accepts streaming chat requests. It matches the wording used by
+// stream-only OpenAI-compatible gateways (e.g. WorkBuddy: "Non-stream chat
+// request is currently not supported").
+func isStreamRequiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if !strings.Contains(s, "stream") {
+		return false
+	}
+	return strings.Contains(s, "non-stream") ||
+		strings.Contains(s, "not supported") ||
+		strings.Contains(s, "stream is required") ||
+		strings.Contains(s, "streaming is required") ||
+		strings.Contains(s, "only supports streaming")
+}
+
+// supportsStreamFallback reports whether the streaming fallback may be used
+// for this provider. Claude uses the Anthropic SSE dialect, which
+// ParseSSEStream does not speak, so it is excluded.
+func (client *Client) supportsStreamFallback() bool {
+	return client.Provider != ProviderClaude
+}
+
+// callStreamingFallback re-sends an already-built request body with
+// stream=true and accumulates the SSE response into the final text.
+// Token usage from the stream is recorded exactly like a normal call.
+func (client *Client) callStreamingFallback(requestBody map[string]any) (string, error) {
+	streamBody := make(map[string]any, len(requestBody)+1)
+	for k, v := range requestBody {
+		streamBody[k] = v
+	}
+	streamBody["stream"] = true
+
+	jsonData, err := client.Hooks.MarshalRequestBody(streamBody)
+	if err != nil {
+		return "", err
+	}
+
+	url := client.Hooks.BuildUrl()
+	httpReq, err := client.Hooks.BuildRequest(url, jsonData)
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := client.HTTPClient.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("failed to send streaming request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("API returned error (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	text, usage, err := ParseSSEStream(resp.Body, nil, nil)
+	if usage != nil {
+		u := *usage
+		if u.Provider == "" {
+			u.Provider = client.Provider
+		}
+		if u.Model == "" {
+			u.Model = client.Model
+		}
+		client.RecordUsage(u)
+	}
+	ReportStreamUsage(usage, client.Provider, client.Model)
+	return text, err
 }
 
 func (client *Client) String() string {
@@ -523,6 +604,13 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 				client.Log.Infof("✓ AI API retry succeeded")
 			}
 			return result, nil
+		}
+
+		// Stream-only providers (e.g. WorkBuddy) reject the non-stream
+		// request; serve the call through the SSE path instead.
+		if client.supportsStreamFallback() && isStreamRequiredError(err) {
+			client.Log.Warnf("⚠️  [%s] Provider requires streaming chat requests; retrying with stream=true", client.String())
+			return client.CallWithRequestStream(req, nil)
 		}
 
 		lastErr = err
