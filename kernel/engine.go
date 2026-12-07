@@ -529,6 +529,16 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 		ExcludeTopGainer:  cs.AI500ExcludeTopGainer,
 		Tiered:            cs.AI500Tiered,
 	}
+	// P39: nil config = leave the params zero value (selection resolves
+	// it to the $5M default); an explicit 0 in config means "disabled",
+	// which the params layer expresses as a negative value.
+	if cs.AI500MinOIValueUSD != nil {
+		if *cs.AI500MinOIValueUSD <= 0 {
+			params.MinOIValueUSD = -1
+		} else {
+			params.MinOIValueUSD = *cs.AI500MinOIValueUSD
+		}
+	}
 	if w := cs.AI500Weights; w != nil {
 		weights := localdata.DefaultScoreWeights
 		if w.Liquidity != nil {

@@ -94,6 +94,7 @@ type symbolFeatures struct {
 	oiDelta1h   *float64 // %
 	volatility  float64  // %
 	funding     float64  // last funding rate (decimal); always available
+	oiValue     *float64 // open interest value in USDT (P39); nil when the symbol was not OI-sampled
 }
 
 // ScoreSnapshots ranks the eligible universe of one snapshot batch.
@@ -122,6 +123,7 @@ func extractFeatures(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct map
 			momentum24h: s.PriceChangePct,
 			volatility:  (s.HighPrice - s.LowPrice) / s.LastPrice * 100,
 			funding:     s.FundingRate,
+			oiValue:     s.OpenInterestVal,
 		}
 		if v, ok := priceDelta1hPct[s.Symbol]; ok {
 			vv := v

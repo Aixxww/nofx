@@ -129,6 +129,7 @@ export interface CoinSourceConfig {
   ai500_exclude_overheated?: boolean;
   ai500_exclude_top_gainer?: boolean;  // P31: exclusion for the top_gainer tag; wins over the include screen when both are set
   ai500_tiered?: boolean;
+  ai500_min_oi_value_usd?: number;  // P39: OI value floor in USDT; absent = default $5M, 0 = disabled
   use_oi_top: boolean;
   oi_top_limit?: number;
   use_oi_low: boolean;

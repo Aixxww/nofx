@@ -15,21 +15,26 @@ func TestOpenInterestLiquidityFilter(t *testing.T) {
 		oi       *market.OIData
 		price    float64
 		position bool
+		floor    float64
 		skip     bool
 	}{
-		{"missing data keeps BTC", "BTCUSDT", nil, 50000, false, false},
-		{"missing data keeps ETH", "ETHUSDT", nil, 2000, false, false},
-		{"real zero is filtered", "BTCUSDT", &market.OIData{Latest: 0}, 50000, false, true},
-		{"low liquidity is filtered", "BTCUSDT", &market.OIData{Latest: 299}, 50000, false, true},
-		{"threshold is included", "BTCUSDT", &market.OIData{Latest: 300}, 50000, false, false},
-		{"healthy liquidity is included", "BTCUSDT", &market.OIData{Latest: 1000}, 50000, false, false},
-		{"position is retained", "BTCUSDT", &market.OIData{Latest: 1}, 50000, true, false},
-		{"xyz exemption is retained", "xyz:TSLA", &market.OIData{Latest: 0}, 200, false, false},
-		{"missing price cannot determine OI value", "BTCUSDT", &market.OIData{Latest: 1000}, 0, false, false},
+		{"missing data keeps BTC", "BTCUSDT", nil, 50000, false, 15_000_000, false},
+		{"missing data keeps ETH", "ETHUSDT", nil, 2000, false, 15_000_000, false},
+		{"real zero is filtered", "BTCUSDT", &market.OIData{Latest: 0}, 50000, false, 15_000_000, true},
+		{"low liquidity is filtered", "BTCUSDT", &market.OIData{Latest: 299}, 50000, false, 15_000_000, true},
+		{"threshold is included", "BTCUSDT", &market.OIData{Latest: 300}, 50000, false, 15_000_000, false},
+		{"healthy liquidity is included", "BTCUSDT", &market.OIData{Latest: 1000}, 50000, false, 15_000_000, false},
+		{"position is retained", "BTCUSDT", &market.OIData{Latest: 1}, 50000, true, 15_000_000, false},
+		{"xyz exemption is retained", "xyz:TSLA", &market.OIData{Latest: 0}, 200, false, 15_000_000, false},
+		{"missing price cannot determine OI value", "BTCUSDT", &market.OIData{Latest: 1000}, 0, false, 15_000_000, false},
+		// P39: the floor is the caller's configured value now.
+		{"default 5M floor filters 4.95M", "BTCUSDT", &market.OIData{Latest: 99}, 50000, false, 5_000_000, true},
+		{"default 5M floor includes exactly 5M", "BTCUSDT", &market.OIData{Latest: 100}, 50000, false, 5_000_000, false},
+		{"disabled floor keeps even zero OI", "BTCUSDT", &market.OIData{Latest: 0}, 50000, false, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			data := &market.Data{Symbol: tt.symbol, CurrentPrice: tt.price, OpenInterest: tt.oi}
-			if got := skipLowOpenInterest(tt.symbol, data, tt.position); got != tt.skip {
+			if got := skipLowOpenInterest(tt.symbol, data, tt.position, tt.floor); got != tt.skip {
 				t.Fatalf("skip = %v, want %v", got, tt.skip)
 			}
 		})

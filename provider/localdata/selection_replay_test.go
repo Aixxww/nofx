@@ -17,10 +17,14 @@ import (
 // TestAI500ReplayGateLive is the P30 hard regression gate against real
 // production data. It is skipped unless P30_REPLAY_DB points at a copy
 // of the production database (SQLite). For sampled historical pool
-// rounds it recomputes the ranking at read time with DEFAULT params
-// from the stored snapshot components and requires the Top-10 to
-// reproduce the stored official board exactly (same symbols, same
-// order; scores within float tolerance, max diff reported).
+// rounds it recomputes the ranking at read time from the stored
+// snapshot components and requires the Top-10 to reproduce the stored
+// official board exactly (same symbols, same order; scores within
+// float tolerance, max diff reported). Since P39 the default params
+// carry the $5M OI value screen, which the stored boards predate, so
+// the gate pins the machinery with the screen explicitly disabled
+// (MinOIValueUSD: -1): board reproduction is a property of the
+// scoring/percentile core, not of the per-strategy screens.
 //
 // P30_REPLAY_SINCE (RFC3339) restricts sampling to rounds at or after
 // the given instant. It must be set to the moment the CURRENT global
@@ -101,7 +105,7 @@ func TestAI500ReplayGateLive(t *testing.T) {
 		}
 		prev := batchAtOrBefore(batchTime(round).Add(-time.Hour))
 		priceDelta, oiDelta := deriveRoundDeltas(round, prev)
-		got := SelectFromSnapshots(snapshotsToUniverse(round), priceDelta, oiDelta, SelectionParams{}, 10)
+		got := SelectFromSnapshots(snapshotsToUniverse(round), priceDelta, oiDelta, SelectionParams{MinOIValueUSD: -1}, 10)
 
 		want := pool
 		if len(want) > 10 {

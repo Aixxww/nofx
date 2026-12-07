@@ -18,6 +18,24 @@ func TestAI500SelectionParamsDefault(t *testing.T) {
 	}
 }
 
+// P39: the OI value floor config maps nil -> params zero (selection
+// resolves to the $5M default), explicit 0 -> disabled (negative), and
+// a positive value passes through.
+func TestAI500SelectionParamsMinOIValue(t *testing.T) {
+	if p := ai500SelectionParams(store.CoinSourceConfig{}); p.MinOIValueUSD != 0 {
+		t.Fatalf("nil config must leave params at 0 (default), got %v", p.MinOIValueUSD)
+	}
+	if p := ai500SelectionParams(store.CoinSourceConfig{AI500MinOIValueUSD: f64p(0)}); p.MinOIValueUSD != -1 {
+		t.Fatalf("explicit 0 must map to disabled (-1), got %v", p.MinOIValueUSD)
+	}
+	if p := ai500SelectionParams(store.CoinSourceConfig{AI500MinOIValueUSD: f64p(12_000_000)}); p.MinOIValueUSD != 12_000_000 {
+		t.Fatalf("positive value must pass through, got %v", p.MinOIValueUSD)
+	}
+	if got := localdata.ResolveMinOIValueUSD(ai500SelectionParams(store.CoinSourceConfig{}).MinOIValueUSD); got != localdata.DefaultMinOIValueUSD {
+		t.Fatalf("default config must resolve to the $5M floor, got %v", got)
+	}
+}
+
 // Custom weights: set fields override the P28 defaults component-wise;
 // unset fields keep the defaults.
 func TestAI500SelectionParamsWeights(t *testing.T) {

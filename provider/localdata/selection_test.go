@@ -370,11 +370,14 @@ func TestProviderDefaultSelectionReproducesStoredBoard(t *testing.T) {
 	t0 := testT0
 	t1 := testT0.Add(time.Hour)
 	// 12 coins with spread-out factors so the board has a full Top-10.
+	// P39: OI is sized so OI x price clears the default $5M selection
+	// floor (100k coins x ~$100 = $10M+); the per-coin scaling matches
+	// the old fixture's, so the derived OI deltas are unchanged.
 	var prev, round []store.MarketSnapshot
 	for i := 0; i < 12; i++ {
 		sym := fmt.Sprintf("C%02dUSDT", i)
-		prev = append(prev, batchRow(t0, sym, 100, 0, 1000))
-		row := batchRow(t1, sym, 100+float64(i), float64(i-4), 1000+float64(i)*100)
+		prev = append(prev, batchRow(t0, sym, 100, 0, 100_000))
+		row := batchRow(t1, sym, 100+float64(i), float64(i-4), 100_000+float64(i)*10_000)
 		row.QuoteVolume = float64(20+i*7) * 1_000_000
 		row.FundingRate = 0.0001 * float64(i%3)
 		round = append(round, row)

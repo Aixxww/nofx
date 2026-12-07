@@ -435,6 +435,7 @@ function defaultCoinSource(
     ai500_exclude_overheated: source?.ai500_exclude_overheated,
     ai500_exclude_top_gainer: source?.ai500_exclude_top_gainer,
     ai500_tiered: source?.ai500_tiered,
+    ai500_min_oi_value_usd: source?.ai500_min_oi_value_usd,
     use_oi_top: sourceType === 'oi_top',
     oi_top_limit: source?.oi_top_limit ?? 0,
     use_oi_low: sourceType === 'oi_low',
@@ -2475,6 +2476,46 @@ export function StrategyStudioPage() {
                         className="shrink-0"
                       />
                     </label>
+
+                    <div className="mt-4 flex items-center justify-between gap-4">
+                      <span>
+                        <span className="block text-sm text-nofx-text">
+                          {text(language, '最低 OI 价值（百万美元）', 'Min OI value ($M)')}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '候选的持仓价值（OI × 价格）低于此值时在选币阶段即剔除，名额由达标币补上；未取到 OI 的币不剔除。留空 = 默认 5，填 0 = 关闭此门。',
+                            'Candidates whose open-interest value (OI × price) is below this are screened out at selection time and slots refill from passing coins; coins with no OI sample are kept. Empty = default 5, 0 = gate off.'
+                          )}
+                        </span>
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        placeholder="5"
+                        value={
+                          coinSource.ai500_min_oi_value_usd != null
+                            ? coinSource.ai500_min_oi_value_usd / 1_000_000
+                            : ''
+                        }
+                        onChange={(event) => {
+                          const raw = event.target.value
+                          if (raw === '') {
+                            patchCoinSource({ ai500_min_oi_value_usd: undefined })
+                            return
+                          }
+                          const v = Number(raw)
+                          if (Number.isFinite(v) && v >= 0) {
+                            patchCoinSource({
+                              ai500_min_oi_value_usd: Math.round(v * 1_000_000),
+                            })
+                          }
+                        }}
+                        className="w-24 shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                      />
+                    </div>
                   </div>
                 ) : null}
 

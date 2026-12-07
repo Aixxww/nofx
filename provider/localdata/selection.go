@@ -113,6 +113,38 @@ type SelectionParams struct {
 	// MajorsTierSize by liquidity, alts = the rest) for BOTH scoring
 	// and pattern checks. Default false = pooled percentiles.
 	Tiered bool
+	// MinOIValueUSD is the open-interest value floor (P39): a candidate
+	// whose sampled OI value (OI x mark price, USDT) is below the floor
+	// is screened out BEFORE the limit is taken, so board slots refill
+	// from passing coins. Zero = DefaultMinOIValueUSD; a negative value
+	// disables the screen. A candidate with no OI sample is never
+	// screened out (missing data must not empty the list — the same
+	// exemption the kernel fetch gate has always applied).
+	MinOIValueUSD float64
+}
+
+// DefaultMinOIValueUSD is the OI value floor applied when a strategy
+// does not configure one (P39). It replaces the kernel's former
+// hard-coded $15M: measured 2026-12-07, $15M sat at roughly the 65th
+// percentile of the board-eligible universe (median $8.8M) and removed
+// 77% of live candidate instances, while the account's largest
+// position notional is ~$900 — the floor's anti-manipulation /
+// executability purpose is served at a small multiple of order size.
+// $5M matches the board's own quote-volume eligibility scale.
+const DefaultMinOIValueUSD = 5_000_000
+
+// ResolveMinOIValueUSD maps a configured floor to the effective one:
+// 0 selects the default, a negative value disables the gate (returns
+// 0), a positive value is used as-is. Shared by the selection screen
+// and the kernel fetch-stage backstop so both layers agree.
+func ResolveMinOIValueUSD(v float64) float64 {
+	if v == 0 {
+		return DefaultMinOIValueUSD
+	}
+	if v < 0 {
+		return 0
+	}
+	return v
 }
 
 // IsDefault reports whether the params reproduce today's behavior
@@ -121,7 +153,8 @@ type SelectionParams struct {
 func (p SelectionParams) IsDefault() bool {
 	return p.Weights == nil &&
 		(p.Direction == "" || p.Direction == DirectionBoth) &&
-		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.ExcludeTopGainer && !p.Tiered
+		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.ExcludeTopGainer && !p.Tiered &&
+		p.MinOIValueUSD == 0
 }
 
 func (p SelectionParams) weights() ScoreWeights {
@@ -149,6 +182,7 @@ type rankedCoin struct {
 	overheated bool
 	topGainer  bool
 	mom24Raw   float64
+	oiValue    *float64 // sampled OI value in USDT (P39); nil when not sampled
 }
 
 // topGainerSymbols returns the symbols carrying the top_gainer tag for
@@ -240,6 +274,7 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 		ranked = append(ranked, rankedCoin{
 			symbol: f.symbol, score: score, tags: tags,
 			overheated: overheated, topGainer: topGainer, mom24Raw: f.momentum24h,
+			oiValue: f.oiValue,
 		})
 	}
 	if len(ranked) == 0 {
@@ -255,6 +290,27 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 		}
 		return ranked[a].symbol < ranked[b].symbol
 	})
+
+	// P39: the OI value floor runs as a screen at selection time
+	// (before the limit), replacing the kernel's former hard-coded
+	// $15M fetch-stage skip — slots refill from passing coins instead
+	// of being wasted on candidates the prompt would never see.
+	// Unsampled OI (nil) is exempt, mirroring the kernel backstop.
+	if floor := ResolveMinOIValueUSD(params.MinOIValueUSD); floor > 0 {
+		kept := ranked[:0]
+		dropped := 0
+		for _, c := range ranked {
+			if c.oiValue != nil && *c.oiValue < floor {
+				dropped++
+				continue
+			}
+			kept = append(kept, c)
+		}
+		if dropped > 0 {
+			log.Printf("ai500 selection: OI value floor $%.0f removed %d of %d candidates", floor, dropped, len(ranked))
+		}
+		ranked = kept
+	}
 
 	// Screens: exclusions (overheated, top_gainer), then the
 	// include-pattern screen. Exclusions run first, so a tag checked as

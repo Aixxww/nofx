@@ -976,6 +976,13 @@ type CoinSourceConfig struct {
 	// Tiered percentiles (majors = top 30 by liquidity) for scoring and
 	// pattern checks. Default false = pooled percentiles.
 	AI500Tiered bool `json:"ai500_tiered,omitempty"`
+	// Minimum open-interest value in USDT (P39): candidates whose
+	// sampled OI value (OI x price) falls below it are screened out at
+	// selection time, and the kernel's fetch-stage backstop applies the
+	// same floor to candidates from every source. Nil = the global
+	// default ($5M); an explicit 0 disables the gate; negative values
+	// are clamped to 0 (disabled) at normalization.
+	AI500MinOIValueUSD *float64 `json:"ai500_min_oi_value_usd,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count
@@ -1061,6 +1068,11 @@ func (c *CoinSourceConfig) normalizeAI500Advanced() {
 		clamp(w.Momentum1h)
 		clamp(w.OIDelta1h)
 		clamp(w.Volatility)
+	}
+	// P39: a negative OI value floor is meaningless; clamp to 0, which
+	// the kernel/selection translation reads as "gate disabled".
+	if c.AI500MinOIValueUSD != nil && *c.AI500MinOIValueUSD < 0 {
+		*c.AI500MinOIValueUSD = 0
 	}
 }
 
