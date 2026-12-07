@@ -28,6 +28,10 @@ const (
 	lifecycleIntentFillGrace = 2 * time.Minute
 	// lifecycleIntentTTL bounds an intent that never produced a position.
 	lifecycleIntentTTL = 15 * time.Minute
+	// lifecycleMissingGrace is how long a linked lifecycle's live
+	// position must stay missing before the lifecycle is reconciled
+	// as externally closed (P42.3).
+	lifecycleMissingGrace = 10 * time.Minute
 )
 
 // lifecycleKey identifies one position slot: normalized symbol + side.
@@ -127,6 +131,33 @@ func (at *AutoTrader) persistLifecyclePeak(symbol, side string, peakPnLPct, pric
 // position book and the live exchange book. live is the raw exchange
 // position list (may be nil when the caller could not fetch it — book-only
 // reconciliation still runs, live-dependent steps are skipped).
+// lifecycleMissingLongEnough records (first call) or evaluates the
+// first-miss time of a linked lifecycle whose live position has
+// vanished, reporting whether the miss has lasted past the grace
+// period (lifecycleMissingGrace).
+func (at *AutoTrader) lifecycleMissingLongEnough(id int64) bool {
+	at.lifecycleMissingMutex.Lock()
+	defer at.lifecycleMissingMutex.Unlock()
+	if at.lifecycleMissingSince == nil {
+		at.lifecycleMissingSince = make(map[int64]time.Time)
+	}
+	since, ok := at.lifecycleMissingSince[id]
+	if !ok {
+		at.lifecycleMissingSince[id] = time.Now()
+		return false
+	}
+	return time.Since(since) >= lifecycleMissingGrace
+}
+
+// clearLifecycleMissing drops a lifecycle's first-miss marker (the
+// position was seen live again, or the lifecycle was closed through
+// the book row).
+func (at *AutoTrader) clearLifecycleMissing(id int64) {
+	at.lifecycleMissingMutex.Lock()
+	defer at.lifecycleMissingMutex.Unlock()
+	delete(at.lifecycleMissingSince, id)
+}
+
 func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 	if at.store == nil {
 		return
@@ -283,6 +314,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					if err := ls.MarkClosed(lc.ID, row.ExitPrice, row.ExitTime, row.ExitOrderID, reason, row.RealizedPnL, row.Fee); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close lifecycle %d: %v", lc.ID, err)
 					} else {
+						at.clearLifecycleMissing(lc.ID)
 						// Trade-close notification (P24b): row.RealizedPnL is
 						// the authoritative settled P/L from the book.
 						at.emitCloseNotification(lc, row.ExitPrice, row.RealizedPnL, row.Fee, reason)
@@ -293,12 +325,19 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					continue // cannot tell whether it is still open
 				}
 				if _, isLive := liveByKey[lifecycleKey(lc.Symbol, lc.Side)]; isLive {
+					at.clearLifecycleMissing(lc.ID)
 					continue // still open on the exchange
 				}
 				// P42.3: linked, but the live position is gone and the
 				// book row never closed — fall through to the
 				// external-close reconciliation below instead of
-				// leaving the lifecycle open forever.
+				// leaving the lifecycle open forever, but only once
+				// the position has stayed missing past the grace
+				// period (a single glitched positions response must
+				// not fake a close).
+				if !at.lifecycleMissingLongEnough(lc.ID) {
+					continue
+				}
 			}
 			// Adopted from the live book and never linked: if it is gone
 			// from the live book, it closed outside our records. Exit

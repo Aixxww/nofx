@@ -158,6 +158,13 @@ type AutoTrader struct {
 	monitorWg             sync.WaitGroup     // Used to wait for monitoring goroutine to finish
 	peakPnLCache          map[string]float64 // Peak profit cache (symbol -> peak P&L percentage)
 	peakPnLCacheMutex     sync.RWMutex       // Cache read-write lock
+	// P42.3: first-miss timestamps for linked lifecycles whose live
+	// position has vanished; a linked lifecycle is reconciled
+	// externally only after it stays missing past a grace period, so
+	// one glitched positions response cannot fake a close. In-memory
+	// on purpose: a restart only delays reconciliation.
+	lifecycleMissingSince map[int64]time.Time
+	lifecycleMissingMutex sync.Mutex
 	lastBalanceSyncTime   time.Time          // Last balance sync time
 	userID                string             // User ID
 	gridState             *GridState   // Grid trading state (only used when StrategyType == "grid_trading")
