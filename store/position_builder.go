@@ -56,6 +56,19 @@ func (pb *PositionBuilder) handleOpen(
 
 	nowMs := time.Now().UTC().UnixMilli()
 	if existing == nil {
+		// P42.3: a synced open whose exchange order ID matches an
+		// order this system recorded is a system position, not an
+		// adopted manual one. The prompt track record and the system
+		// stats filter on source <> 'sync'; hardcoding "sync" here
+		// made them permanently empty (every CEX position arrives
+		// through sync, because the direct record path returns early
+		// for the CEX adapters).
+		source := "sync"
+		if isSystem, err := pb.positionStore.IsSystemOrder(traderID, orderID); err != nil {
+			logger.Infof("  ⚠️  Failed to classify position source for order %s: %v (defaulting to sync)", orderID, err)
+		} else if isSystem {
+			source = "system"
+		}
 		// Create new position
 		position := &TraderPosition{
 			TraderID:           traderID,
@@ -70,7 +83,7 @@ func (pb *PositionBuilder) handleOpen(
 			EntryTime:          tradeTimeMs,
 			Leverage:           1,
 			Status:             "OPEN",
-			Source:             "sync",
+			Source:             source,
 			Fee:                fee,
 			CreatedAt:          nowMs,
 			UpdatedAt:          nowMs,

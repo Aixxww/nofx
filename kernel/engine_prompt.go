@@ -189,6 +189,18 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n", disciplineNo))
 		disciplineNo++
 	}
+	if riskControl.GuardPricingMode {
+		// P42.3: pricing mode replaces the structural/R:R vetoes with
+		// risk pricing. The model must know fitting a stop inward no
+		// longer buys a passing grade — it buys a smaller position —
+		// and that sub-threshold R:R opens carry a justification duty.
+		if riskControl.MinRiskRewardRatio > 0 {
+			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point and an R:R below %s are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. If your R:R is below %s, your <reasoning> MUST state why this trade is still worth taking at that geometry; a sub-threshold open without that justification is an audit failure. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor), trimFloat(riskControl.MinRiskRewardRatio)))
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo))
+		}
+		disciplineNo++
+	}
 	sb.WriteString("\n")
 
 	// 7. Output format — schema spec stays in English (this is a parser

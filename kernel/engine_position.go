@@ -50,10 +50,22 @@ type decisionGateParams struct {
 	// computed swing point (below swing_low long / above swing_high
 	// short).
 	requireStructuralStop bool
+	// guardPricingMode (P42.3) turns the structural and R:R gates
+	// into pricing: no rejection for inside-structure stops or
+	// sub-threshold R:R; the risk clamp sizes by the structural
+	// risk distance instead, and sub-threshold admissions are
+	// recorded on the decision's PricingNotes. Only the R:R hard
+	// floor (rrPricingHardFloor) still rejects.
+	guardPricingMode bool
 	// checksOf supplies the code-computed checks the ATR/structural
 	// guards verify against.
 	checksOf checksLookup
 }
+
+// rrPricingHardFloor is the R:R below which even guard pricing mode
+// rejects an open outright: the take-profit cannot repay even 1.2x
+// the stop risk, so there is no geometry worth pricing.
+const rrPricingHardFloor = 1.2
 
 func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
 	for i := range decisions {
@@ -165,7 +177,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		// checks) must exist — fail-closed, same doctrine as the
 		// risk/reward gate: an unverifiable guard must not pass on
 		// invented data.
-		if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop {
+		if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
 			entryPrice, ok := 0.0, false
 			if gates.priceOf != nil {
 				entryPrice, ok = gates.priceOf(d.Symbol)
@@ -182,41 +194,72 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			if stopDist <= 0 {
 				return fmt.Errorf("for %s, stop loss %.4f is not beyond the current price %.4f, rejecting open", d.Action, d.StopLoss, entryPrice)
 			}
-			if gates.minStopATRMultiple > 0 || gates.requireStructuralStop {
+			// riskDist is the distance the risk-budget clamp prices
+			// the position on. Outside pricing mode it is always the
+			// model's own stop distance; in pricing mode it widens
+			// to the structural distance (and the ATR floor when
+			// configured), so a stop fitted inside structure buys a
+			// smaller position instead of a rejection.
+			riskDist := stopDist
+			if gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
 				var checks *primaryChecks
 				if gates.checksOf != nil {
 					checks = gates.checksOf(d.Symbol)
 				}
-				if checks == nil || !checks.OK {
-					return fmt.Errorf("cannot verify execution guards for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed)", d.Symbol)
-				}
-				if gates.minStopATRMultiple > 0 && stopDist < gates.minStopATRMultiple*checks.ATR14 {
-					return fmt.Errorf("%s stop distance %.4f is tighter than %.1f×ATR14(%s) %.4f, rejecting open (min_stop_atr_multiple)",
-						d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
-				}
-				if gates.requireStructuralStop {
-					if d.Action == "open_long" && !(d.StopLoss < checks.SwingLow) {
-						return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
-							d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
+				if gates.guardPricingMode {
+					if checks == nil || !checks.OK {
+						d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with computed checks unavailable — size priced on the model's stop distance", d.Action, d.Symbol))
+					} else {
+						var structuralDist float64
+						if d.Action == "open_long" {
+							structuralDist = entryPrice - checks.SwingLow
+						} else {
+							structuralDist = checks.SwingHigh - entryPrice
+						}
+						if structuralDist > riskDist {
+							riskDist = structuralDist
+						}
+						if gates.minStopATRMultiple > 0 {
+							if atrDist := gates.minStopATRMultiple * checks.ATR14; atrDist > riskDist {
+								riskDist = atrDist
+							}
+						}
+						if riskDist > stopDist {
+							d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s priced on a risk distance of %.4f (%.2f%% of entry) instead of the model stop distance %.4f — structural/ATR pricing under guard pricing mode", d.Action, d.Symbol, riskDist, riskDist/entryPrice*100, stopDist))
+						}
 					}
-					if d.Action == "open_short" && !(d.StopLoss > checks.SwingHigh) {
-						return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
-							d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
+				} else {
+					if checks == nil || !checks.OK {
+						return fmt.Errorf("cannot verify execution guards for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed)", d.Symbol)
+					}
+					if gates.minStopATRMultiple > 0 && stopDist < gates.minStopATRMultiple*checks.ATR14 {
+						return fmt.Errorf("%s stop distance %.4f is tighter than %.1f×ATR14(%s) %.4f, rejecting open (min_stop_atr_multiple)",
+							d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
+					}
+					if gates.requireStructuralStop {
+						if d.Action == "open_long" && !(d.StopLoss < checks.SwingLow) {
+							return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
+								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
+						}
+						if d.Action == "open_short" && !(d.StopLoss > checks.SwingHigh) {
+							return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
+								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
+						}
 					}
 				}
 			}
 			if gates.maxRiskPerTradePct > 0 {
 				// Risk-anchored sizing: the widest stop the budget
 				// allows decides the size, not the other way round.
-				// maxNotional × (stopDist/entryPrice) = budget.
-				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (stopDist / entryPrice)
+				// maxNotional × (riskDist/entryPrice) = budget.
+				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (riskDist / entryPrice)
 				if d.PositionSizeUSD > maxNotional {
 					if maxNotional < minPositionSize {
 						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at this stop distance, below the minimum position size %.2f USDT, rejecting open (max_risk_per_trade_pct)",
 							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
 					}
-					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at stop distance %.2f%%, trimming to %.2f USDT",
-						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, stopDist/entryPrice*100, maxNotional)
+					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at risk distance %.2f%%, trimming to %.2f USDT",
+						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, riskDist/entryPrice*100, maxNotional)
 					d.PositionSizeUSD = maxNotional
 				}
 			}
@@ -277,8 +320,22 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 			riskRewardRatio := reward / risk
 			if riskRewardRatio < gates.minRiskRewardRatio {
-				return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
-					riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
+				if gates.guardPricingMode {
+					// P42.3 pricing mode: a sub-threshold R:R is
+					// admitted (the guard block above already priced
+					// the size by the structural risk distance); only
+					// the hard floor still rejects. The admission is
+					// recorded so the cycle log shows the trade was
+					// taken knowingly below the configured ratio.
+					if riskRewardRatio < rrPricingHardFloor {
+						return fmt.Errorf("risk/reward ratio too low (%.2f:1), below the pricing-mode hard floor %.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
+							riskRewardRatio, rrPricingHardFloor, entryPrice, d.StopLoss, d.TakeProfit)
+					}
+					d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with R:R %.2f below the configured %.2f — size priced by structural risk distance", d.Action, d.Symbol, riskRewardRatio, gates.minRiskRewardRatio))
+				} else {
+					return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
+						riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
+				}
 			}
 		}
 	}

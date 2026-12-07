@@ -17,18 +17,27 @@ const (
 	// 0 executed) while the 90m hold + (-2%, +3%) noise band kept it locked
 	// until the exchange stop-loss fired; the delayed exits cost ~56% of the
 	// two trades' losses. Local values: min hold 30m, noise window 90m, noise
-	// loss floor -1.0%. The hard bypasses (-3.0% / +8.0%) and the +3.0% noise
+	// loss floor -1.0%. The hard bypasses and the +3.0% noise
 	// profit ceiling are unchanged (no local evidence against them).
 	// Thresholds are PRICE-move percentages (leverage-independent).
+	//
+	// P42.3 exemption gradient (same review, offline study of the 10
+	// blocked close signals: in 9 of 10 the price was worse 30m after
+	// the signal than at the signal): the hard loss bypass tightens
+	// from -3.0% to -2.0% so a fast drop inside the first 30m can
+	// exit, and a persistence release (see closeThrottleReason) lets
+	// a close out when the AI has now asked for it in two consecutive
+	// cycles with the price loss at or past -1.5%.
 	autopilotMinHoldDuration        = 30 * time.Minute
 	autopilotNoiseCloseHoldDuration = 90 * time.Minute
 	// Re-entering a just-closed symbol was a consistent loss source: the
 	// replay's top-20 configs cluster tightly at ~4h.
 	autopilotReentryCooldown      = 4 * time.Hour
-	earlyCloseStopLossBypassPct   = -3.0
+	earlyCloseStopLossBypassPct   = -2.0
 	earlyCloseTakeProfitBypassPct = 8.0
 	noiseCloseLossFloorPct        = -1.0
 	noiseCloseProfitCeilingPct    = 3.0
+	persistentCloseLossPct        = -1.5
 )
 
 // positionPricePnLPct converts the margin-based UnrealizedPnLPct reported for
@@ -175,6 +184,16 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		return ""
 	}
 
+	// P42.3 persistence release: the AI asked to close this same
+	// position in the previous cycle too, and the loss has reached
+	// -1.5%. Two consecutive independent exit decisions are a
+	// signal, not noise — the min-hold no longer applies. (Offline
+	// study of the 2026-12-07 blocked closes: in 9 of 10 the price
+	// was worse 30 minutes after the first blocked signal.)
+	if pnlPct <= persistentCloseLossPct && at.previousCycleCloseAttempt(symbol, side) {
+		return ""
+	}
+
 	remaining := autopilotMinHoldDuration - heldFor
 	return fmt.Sprintf(
 		"trade throttle: %s %s has only been held for %s with price PnL %.2f%%; min AI-managed hold is %s unless price loss <= %.1f%% or price profit >= %.1f%%",
@@ -186,6 +205,38 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		earlyCloseStopLossBypassPct,
 		earlyCloseTakeProfitBypassPct,
 	) + fmt.Sprintf("; wait about %s", roundDuration(remaining))
+}
+
+// recordHasCloseAttempt reports whether a saved decision record
+// contains a close decision for the symbol on the given side.
+func recordHasCloseAttempt(rec *store.DecisionRecord, symbol, side string) bool {
+	if rec == nil {
+		return false
+	}
+	for _, a := range rec.Decisions {
+		if isCloseAction(a.Action) && closeActionSide(a.Action) == side && normalizedDecisionSymbol(a.Symbol) == symbol {
+			return true
+		}
+	}
+	return false
+}
+
+// previousCycleCloseAttempt reports whether the trader's most recent
+// saved decision cycle (within the last 30 minutes — older records
+// are stale restarts, not persistence) also tried to close the same
+// symbol/side.
+func (at *AutoTrader) previousCycleCloseAttempt(symbol, side string) bool {
+	if at == nil || at.store == nil {
+		return false
+	}
+	records, err := at.store.Decision().GetLatestRecords(at.id, 1)
+	if err != nil || len(records) == 0 {
+		return false
+	}
+	if time.Since(records[0].Timestamp) > 30*time.Minute {
+		return false
+	}
+	return recordHasCloseAttempt(records[0], symbol, side)
 }
 
 func findContextPosition(ctx *kernel.Context, symbol string, side string) *kernel.PositionInfo {

@@ -258,6 +258,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 	// ── 3. Closes ────────────────────────────────────────────────────────
 	active, err = ls.ListActiveByTrader(at.id)
 	if err != nil {
+		at.logWarnf("⚠ Lifecycle sync: failed to re-list active lifecycles for close reconciliation: %v", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -286,8 +287,18 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 						// the authoritative settled P/L from the book.
 						at.emitCloseNotification(lc, row.ExitPrice, row.RealizedPnL, row.Fee, reason)
 					}
+					continue
 				}
-				continue
+				if live == nil {
+					continue // cannot tell whether it is still open
+				}
+				if _, isLive := liveByKey[lifecycleKey(lc.Symbol, lc.Side)]; isLive {
+					continue // still open on the exchange
+				}
+				// P42.3: linked, but the live position is gone and the
+				// book row never closed — fall through to the
+				// external-close reconciliation below instead of
+				// leaving the lifecycle open forever.
 			}
 			// Adopted from the live book and never linked: if it is gone
 			// from the live book, it closed outside our records. Exit

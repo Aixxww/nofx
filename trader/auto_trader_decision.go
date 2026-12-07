@@ -453,6 +453,7 @@ func (at *AutoTrader) recordPositionChange(orderID, symbol, side, action string,
 			EntryTime:    nowMs,
 			Leverage:     leverage,
 			Status:       "OPEN",
+			Source:       "system", // P42.3: was unset (""), which only passed the source<>'sync' filters by accident
 			CreatedAt:    nowMs,
 			UpdatedAt:    nowMs,
 		}

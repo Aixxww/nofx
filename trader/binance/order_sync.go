@@ -255,12 +255,19 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 			logger.Infof("  ⚠️ Failed to sync fill for trade %s: %v", trade.TradeID, err)
 		}
 
-		// Create/update position record using PositionBuilder
+		// Create/update position record using PositionBuilder. Pass the
+		// exchange ORDER id (P42.3): the builder matches it against
+		// trader_orders to tell system-placed positions from manual
+		// ones; the trade id cannot do that.
+		positionOrderID := trade.OrderID
+		if positionOrderID == "" {
+			positionOrderID = trade.TradeID
+		}
 		if err := posBuilder.ProcessTrade(
 			traderID, exchangeID, exchangeType,
 			symbol, positionSide, orderAction,
 			trade.Quantity, trade.Price, trade.Fee, trade.RealizedPnL,
-			tradeTimeMs, trade.TradeID,
+			tradeTimeMs, positionOrderID,
 		); err != nil {
 			logger.Infof("  ⚠️ Failed to sync position for trade %s: %v", trade.TradeID, err)
 		} else {

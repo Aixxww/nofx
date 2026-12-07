@@ -1,0 +1,92 @@
+package kernel
+
+import (
+	"strings"
+	"testing"
+)
+
+// P42.3: guard pricing mode — the structural-stop and R:R gates stop
+// vetoing and start pricing. Harness mirrors p42_gates_test.go:
+// current price 100, swing low 95 / swing high 110, ATR14 2, equity
+// 1000, min position size 12.
+
+func p43PricingGates() decisionGateParams {
+	gates := p42Gates()
+	gates.guardPricingMode = true
+	gates.maxRiskPerTradePct = 2.5
+	gates.minStopATRMultiple = 1.2
+	gates.minRiskRewardRatio = 2.0
+	return gates
+}
+
+func TestP423PricingAdmitsInsideStructureStopAndPricesByStructuralDistance(t *testing.T) {
+	// Stop 97 sits inside the swing low (95); R:R from price 100 is
+	// (104.8-100)/(100-97) = 1.6 < 2.0. Legacy guards would reject
+	// twice over. Pricing mode admits, sized by the structural
+	// distance (5) rather than the model stop distance (3):
+	// maxNotional = 1000 * 2.5% / (5/100) = 500.
+	d := p42Open("open_long", 666, 97, 104.8)
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
+		t.Fatalf("pricing mode: err = %v, want admission", err)
+	}
+	if d.PositionSizeUSD != 500 {
+		t.Fatalf("pricing mode: size = %v, want 500 (structural-distance pricing)", d.PositionSizeUSD)
+	}
+	joined := strings.Join(d.PricingNotes, " | ")
+	if !strings.Contains(joined, "structural/ATR pricing") || !strings.Contains(joined, "R:R 1.60 below the configured 2.00") {
+		t.Fatalf("pricing mode: notes missing pricing basis or R:R admission, got %q", joined)
+	}
+}
+
+func TestP423PricingRejectsBelowHardFloor(t *testing.T) {
+	// R:R = (103-100)/(100-97) = 1.0 < 1.2 hard floor: still rejected.
+	d := p42Open("open_long", 300, 97, 103)
+	err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates())
+	if err == nil || !strings.Contains(err.Error(), "hard floor") {
+		t.Fatalf("pricing mode: err = %v, want hard-floor rejection", err)
+	}
+}
+
+func TestP423PricingOffStillRejects(t *testing.T) {
+	// Same geometry as the admission test, pricing off and the
+	// structural guard on: the legacy veto must still fire.
+	gates := p43PricingGates()
+	gates.guardPricingMode = false
+	gates.requireStructuralStop = true
+	d := p42Open("open_long", 666, 97, 104.8)
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, gates); err == nil {
+		t.Fatal("pricing off: want structural rejection, got admission")
+	}
+}
+
+func TestP423PricingFallsBackToModelDistanceWithoutChecks(t *testing.T) {
+	// Checks unavailable: pricing mode does not fail closed; it
+	// prices on the model's stop distance (3): maxNotional =
+	// 25 / 0.03 = 833, so the 666 size stands, with audit notes.
+	gates := p43PricingGates()
+	gates.checksOf = func(string) *primaryChecks { return nil }
+	d := p42Open("open_long", 666, 97, 104.8)
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("pricing without checks: err = %v, want admission", err)
+	}
+	if d.PositionSizeUSD != 666 {
+		t.Fatalf("pricing without checks: size = %v, want 666 (model-distance pricing)", d.PositionSizeUSD)
+	}
+	if !strings.Contains(strings.Join(d.PricingNotes, " | "), "computed checks unavailable") {
+		t.Fatalf("pricing without checks: missing fallback note, got %v", d.PricingNotes)
+	}
+}
+
+func TestP423PricingShortSide(t *testing.T) {
+	// Short: stop 103 inside the swing high (110) → structural
+	// distance 10 dominates the model distance 3:
+	// maxNotional = 25 / (10/100) = 250. R:R = (100-95.2)/(103-100)
+	// = 1.6, admitted with a note.
+	d := p42Open("open_short", 666, 103, 95.2)
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
+		t.Fatalf("pricing short: err = %v, want admission", err)
+	}
+	if d.PositionSizeUSD != 250 {
+		t.Fatalf("pricing short: size = %v, want 250", d.PositionSizeUSD)
+	}
+}

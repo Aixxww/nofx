@@ -535,6 +535,7 @@ function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
     max_risk_per_trade_pct: risk?.max_risk_per_trade_pct ?? 0,
     min_stop_atr_multiple: risk?.min_stop_atr_multiple ?? 0,
     require_structural_stop: risk?.require_structural_stop ?? false,
+    guard_pricing_mode: risk?.guard_pricing_mode ?? false,
   }
 }
 
@@ -3886,6 +3887,24 @@ export function StrategyStudioPage() {
                             language,
                             '结构止损（止损须越过摆动点）',
                             'Structural stop (beyond swing point)'
+                          )}
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={risk.guard_pricing_mode ?? false}
+                          onChange={(event) => {
+                            patchRisk({
+                              guard_pricing_mode: event.target.checked,
+                            })
+                          }}
+                        />
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '计价模式（结构/RR 不达标时按结构风险距离压仓位，不拒单）',
+                            'Pricing mode (size by structural risk distance instead of rejecting)'
                           )}
                         </span>
                       </label>

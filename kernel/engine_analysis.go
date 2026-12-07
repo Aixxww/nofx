@@ -212,6 +212,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			maxRiskPerTradePct:    riskConfig.MaxRiskPerTradePct,
 			minStopATRMultiple:    riskConfig.MinStopATRMultiple,
 			requireStructuralStop: riskConfig.RequireStructuralStop,
+			guardPricingMode:      riskConfig.GuardPricingMode,
 			checksOf:              checksOf,
 		},
 	)
@@ -410,6 +411,9 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 			notes = append(notes, fmt.Sprintf("%s %s adjusted by kernel validation: size %.2f → %.2f USDT, leverage %d → %d",
 				d.Action, d.Symbol, orig.PositionSizeUSD, d.PositionSizeUSD, orig.Leverage, d.Leverage))
 		}
+		// P42.3: pricing-mode admissions and pricing-basis notes the
+		// validator attached to the kept decision.
+		notes = append(notes, d.PricingNotes...)
 		kept = append(kept, d)
 	}
 	if len(kept) < len(decisions) {

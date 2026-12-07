@@ -2,6 +2,7 @@ package trader
 
 import (
 	"nofx/kernel"
+	"nofx/store"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func TestTradeThrottleAllowsLossExitAtFirstSignalAfter30m(t *testing.T) {
 
 func TestTradeThrottleStillBlocksNoiseExitBefore30m(t *testing.T) {
 	at := &AutoTrader{}
-	// Before the 30m min hold, a -1.3% move is not a hard bypass (>-3.0%),
+	// Before the 30m min hold, a -1.3% move is not a hard bypass (>-2.0%),
 	// so the close stays blocked.
 	ctx := throttleContext("xyz:INTC", "long", 20*time.Minute, -1.3)
 
@@ -166,5 +167,38 @@ func TestTradeThrottleBlocksOpeningAgainstExistingPosition(t *testing.T) {
 	reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "open_short"}, ctx)
 	if !strings.Contains(reason, "already has an open") {
 		t.Fatalf("expected opposite open to be blocked when position exists, got %q", reason)
+	}
+}
+
+func TestTradeThrottleP423BypassAtMinusTwo(t *testing.T) {
+	at := &AutoTrader{}
+	// P42.3 gradient: the hard loss bypass inside the min-hold window
+	// tightened from -3.0% to -2.0%.
+	ctx := throttleContext("xyz:INTC", "long", 20*time.Minute, -2.1)
+	if reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx); reason != "" {
+		t.Fatalf("expected -2.1%% exit before 30m to pass via the -2.0%% bypass, got %q", reason)
+	}
+	ctx = throttleContext("xyz:INTC", "long", 20*time.Minute, -1.9)
+	if reason := at.tradeThrottleReason(kernel.Decision{Symbol: "xyz:INTC", Action: "close_long"}, ctx); reason == "" {
+		t.Fatal("expected -1.9% exit before 30m to stay blocked (above the -2.0% bypass, no persistence record)")
+	}
+}
+
+func TestRecordHasCloseAttempt(t *testing.T) {
+	rec := &store.DecisionRecord{Decisions: []store.DecisionAction{
+		{Action: "close_long", Symbol: "ICNTUSDT"},
+		{Action: "hold", Symbol: "BTCUSDT"},
+	}}
+	if !recordHasCloseAttempt(rec, "ICNTUSDT", "long") {
+		t.Fatal("matching close_long must be detected")
+	}
+	if recordHasCloseAttempt(rec, "ICNTUSDT", "short") {
+		t.Fatal("side mismatch must not match")
+	}
+	if recordHasCloseAttempt(rec, "BTCUSDT", "long") {
+		t.Fatal("hold is not a close attempt")
+	}
+	if recordHasCloseAttempt(nil, "ICNTUSDT", "long") {
+		t.Fatal("nil record must not match")
 	}
 }

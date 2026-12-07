@@ -234,6 +234,7 @@ export interface RiskControlConfig {
   max_risk_per_trade_pct?: number;    // Cap one open's stop-loss risk at this % of equity (size is trimmed)
   min_stop_atr_multiple?: number;     // Reject stops closer than this × primary-timeframe ATR14
   require_structural_stop?: boolean;  // Reject stops not beyond the computed swing point
+  guard_pricing_mode?: boolean;       // P42.3: price structural/R:R breaches by size instead of rejecting
 }
 
 // --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---

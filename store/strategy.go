@@ -1236,6 +1236,16 @@ type RiskControlConfig struct {
 	// the computed primary-timeframe swing point (below swing_low
 	// for longs, above swing_high for shorts).
 	RequireStructuralStop bool `json:"require_structural_stop"`
+	// GuardPricingMode (P42.3) converts the structural-stop and
+	// risk/reward gates from binary vetoes into risk pricing: a stop
+	// inside the swing point or an R:R below MinRiskRewardRatio no
+	// longer rejects the open; instead the risk-budget clamp sizes
+	// the position by the STRUCTURAL risk distance (to the swing
+	// point, floored by the ATR distance when MinStopATRMultiple is
+	// set). R:R below the hard floor (1.2) still rejects. The model
+	// must justify sub-threshold geometry in its reasoning; the
+	// kernel records an audit note for every priced admission.
+	GuardPricingMode bool `json:"guard_pricing_mode"`
 }
 
 // NewStrategyStore creates a new StrategyStore
