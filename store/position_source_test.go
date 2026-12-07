@@ -8,10 +8,10 @@ import (
 )
 
 // P42.3: PositionBuilder classifies a synced open as source="system"
-// when its exchange ORDER id matches an order the system itself
-// recorded in trader_orders, and as "sync" (adopted/manual) otherwise.
-// Before the fix every synced position was hardcoded "sync", which
-// emptied the system track record (source <> 'sync') permanently.
+// when its exchange ORDER id is in the system-order registry, and as
+// "sync" (adopted/manual) otherwise. Before the fix every synced
+// position was hardcoded "sync", which emptied the system track
+// record (source <> 'sync') permanently.
 func TestPositionBuilderSourceClassification(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -21,13 +21,13 @@ func TestPositionBuilderSourceClassification(t *testing.T) {
 	if err := positions.InitTables(); err != nil {
 		t.Fatalf("init position table: %v", err)
 	}
-	if err := db.AutoMigrate(&TraderOrder{}); err != nil {
-		t.Fatalf("migrate orders: %v", err)
+	if err := db.AutoMigrate(&SystemOrderID{}); err != nil {
+		t.Fatalf("migrate system order registry: %v", err)
 	}
-	// A system-placed order, recorded by the placement path under its
-	// exchange ORDER id.
-	if err := db.Create(&TraderOrder{
-		TraderID: "trader-1", ExchangeOrderID: "order-123", Symbol: "SOLUSDT",
+	// A system-placed order, registered by the placement path under
+	// its exchange ORDER id.
+	if err := db.Create(&SystemOrderID{
+		TraderID: "trader-1", ExchangeID: "ex-1", ExchangeOrderID: "order-123", Symbol: "SOLUSDT", Action: "open_long",
 	}).Error; err != nil {
 		t.Fatalf("seed system order: %v", err)
 	}

@@ -74,6 +74,27 @@ func (TraderFill) TableName() string {
 	return "trader_fills"
 }
 
+// SystemOrderID registers one exchange order ID that this system
+// itself placed (P42.3). Exchanges with OrderSync skip immediate
+// order recording, so without this registry nothing in the database
+// distinguishes a system order from a manual one: OrderSync's
+// trader_orders rows are keyed by TRADE id. PositionBuilder matches
+// synced opens against this registry to set the position source.
+type SystemOrderID struct {
+	ID              int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	TraderID        string `gorm:"column:trader_id;not null;index" json:"trader_id"`
+	ExchangeID      string `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_system_orders_unique,priority:1" json:"exchange_id"`
+	ExchangeOrderID string `gorm:"column:exchange_order_id;not null;uniqueIndex:idx_system_orders_unique,priority:2" json:"exchange_order_id"`
+	Symbol          string `gorm:"column:symbol;not null;default:''" json:"symbol"`
+	Action          string `gorm:"column:action;not null;default:''" json:"action"`
+	CreatedAt       int64  `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+}
+
+// TableName returns the table name for SystemOrderID
+func (SystemOrderID) TableName() string {
+	return "system_order_ids"
+}
+
 // OrderStore order storage
 type OrderStore struct {
 	db *gorm.DB
@@ -86,6 +107,11 @@ func NewOrderStore(db *gorm.DB) *OrderStore {
 
 // InitTables initializes order tables
 func (s *OrderStore) InitTables() error {
+	// P42.3: the system-order registry is new and has no legacy
+	// migration baggage; create it on every dialect up front.
+	if err := s.db.AutoMigrate(&SystemOrderID{}); err != nil {
+		return fmt.Errorf("failed to migrate system order registry: %w", err)
+	}
 	// For PostgreSQL, check if tables exist to avoid AutoMigrate index conflicts
 	if s.db.Dialector.Name() == "postgres" {
 		var ordersExist, fillsExist int64
@@ -146,6 +172,32 @@ func (s *OrderStore) InitTables() error {
 	s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_exchange_unique ON trader_fills(exchange_id, exchange_trade_id)`)
 
 	return nil
+}
+
+// RecordSystemOrderID registers an exchange order ID the system
+// itself placed (P42.3). Idempotent: re-recording the same
+// (exchange, order) pair is a no-op.
+func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, symbol, action string) error {
+	if exchangeOrderID == "" {
+		return nil
+	}
+	var count int64
+	if err := s.db.Model(&SystemOrderID{}).
+		Where("exchange_id = ? AND exchange_order_id = ?", exchangeID, exchangeOrderID).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	return s.db.Create(&SystemOrderID{
+		TraderID:        traderID,
+		ExchangeID:      exchangeID,
+		ExchangeOrderID: exchangeOrderID,
+		Symbol:          symbol,
+		Action:          action,
+		CreatedAt:       time.Now().UTC().UnixMilli(),
+	}).Error
 }
 
 // CreateOrder creates order record

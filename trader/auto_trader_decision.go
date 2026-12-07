@@ -368,6 +368,13 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 	// This ensures accurate data from GetTrades API and avoids duplicate records
 	switch at.exchange {
 	case "binance", "hyperliquid", "okx":
+		// P42.3: still register the order ID as system-placed, so
+		// OrderSync can classify the resulting position as a system
+		// position (source) instead of an adopted manual one.
+		// Bookkeeping only — a failure here must never block trading.
+		if err := at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, action); err != nil {
+			logger.Infof("  ⚠️ Failed to register system order %s: %v", orderID, err)
+		}
 		logger.Infof("  📝 Order submitted (id: %s), will be synced by OrderSync", orderID)
 		return
 	}

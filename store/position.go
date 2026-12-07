@@ -328,18 +328,17 @@ func (s *PositionStore) DeleteAllOpenPositions(traderID string) error {
 	return s.db.Where("trader_id = ? AND status = ?", traderID, "OPEN").Delete(&TraderPosition{}).Error
 }
 
-// IsSystemOrder reports whether the given exchange order ID belongs
-// to an order this system itself recorded for the trader (P42.3).
-// OrderSync creates trader_orders rows keyed by TRADE id, so a match
-// on the ORDER id can only come from the order-placement path — that
-// is what distinguishes system positions from manual ones adopted
-// through sync.
+// IsSystemOrder reports whether the given exchange order ID is in
+// the system-order registry for the trader (P42.3): an order this
+// system itself placed, as opposed to a manual order adopted through
+// OrderSync. OrderSync's own trader_orders rows are keyed by TRADE
+// id and can never collide with this registry.
 func (s *PositionStore) IsSystemOrder(traderID, exchangeOrderID string) (bool, error) {
 	if exchangeOrderID == "" {
 		return false, nil
 	}
 	var count int64
-	err := s.db.Table("trader_orders").
+	err := s.db.Table("system_order_ids").
 		Where("trader_id = ? AND exchange_order_id = ?", traderID, exchangeOrderID).
 		Count(&count).Error
 	if err != nil {

@@ -56,13 +56,13 @@ func (pb *PositionBuilder) handleOpen(
 
 	nowMs := time.Now().UTC().UnixMilli()
 	if existing == nil {
-		// P42.3: a synced open whose exchange order ID matches an
-		// order this system recorded is a system position, not an
-		// adopted manual one. The prompt track record and the system
-		// stats filter on source <> 'sync'; hardcoding "sync" here
-		// made them permanently empty (every CEX position arrives
-		// through sync, because the direct record path returns early
-		// for the CEX adapters).
+		// P42.3: a synced open whose exchange order ID is in the
+		// system-order registry is a system position, not an adopted
+		// manual one. The prompt track record and the system stats
+		// filter on source <> 'sync'; hardcoding "sync" here made
+		// them permanently empty (every CEX position arrives through
+		// sync, because the placement path defers recording to
+		// OrderSync).
 		source := "sync"
 		if isSystem, err := pb.positionStore.IsSystemOrder(traderID, orderID); err != nil {
 			logger.Infof("  ⚠️  Failed to classify position source for order %s: %v (defaulting to sync)", orderID, err)
