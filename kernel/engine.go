@@ -174,6 +174,11 @@ type FullDecision struct {
 	// rejection (confidence gate, structural stop, ...) is visible
 	// in the record instead of only in the container log.
 	DroppedDecisions []DroppedDecision `json:"-"`
+	// P42.1: notes for KEPT decisions that validation mutated
+	// (leverage clamp, risk-budget size trim). Without these the
+	// trim existed only in the container log while the cycle record
+	// silently showed the adjusted size (Gemini audit item D).
+	ValidationNotes []string `json:"-"`
 }
 
 // DroppedDecision records one AI decision the kernel validation

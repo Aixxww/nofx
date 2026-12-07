@@ -397,6 +397,9 @@ StrategyConfig fields:
   risk_control.min_position_size: minimum USDT per trade (default 12)
   risk_control.min_risk_reward_ratio: minimum profit/loss ratio required (default 3 = 3:1)
   risk_control.min_confidence: minimum AI confidence to open position (default 75, range 60-90)
+  risk_control.max_risk_per_trade_pct: cap one open's stop-loss risk at this % of equity, size trimmed to fit (0 = off, max 10)
+  risk_control.min_stop_atr_multiple: reject opens whose stop is closer than this × primary-timeframe ATR14 (0 = off, max 5)
+  risk_control.require_structural_stop: reject opens whose stop is not beyond the computed swing point (true/false, default false)
   prompt_sections.role_definition: describe the AI's trading persona and goal
   prompt_sections.trading_frequency: guidelines on how often to trade
   prompt_sections.entry_standards: conditions that must align before entering a position

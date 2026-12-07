@@ -25,7 +25,8 @@ type primaryChecks struct {
 	DistATR    float64 // (price − EMA20) / ATR14, signed
 	SwingLow   float64 // most recent pivot low of completed bars
 	SwingHigh  float64 // most recent pivot high of completed bars
-	VolRatio   float64 // last completed bar volume / mean of prior 20
+	VolRatio   float64 // last completed bar volume / mean of prior bars
+	VolBars    int     // how many prior bars the volume mean covers
 	OK         bool
 }
 
@@ -52,6 +53,7 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 	if len(completed) < 5 {
 		return &primaryChecks{Timeframe: timeframe}
 	}
+	volRatio, volBars := volumeRatio(completed)
 	c := &primaryChecks{
 		Timeframe: timeframe,
 		ATR14:     series.ATR14,
@@ -59,7 +61,8 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 		DistATR:   (data.CurrentPrice - ema20) / series.ATR14,
 		SwingLow:  recentPivotLow(completed),
 		SwingHigh: recentPivotHigh(completed),
-		VolRatio:  volumeRatio(completed),
+		VolRatio:  volRatio,
+		VolBars:   volBars,
 	}
 	c.OK = c.SwingLow > 0 && c.SwingHigh > 0
 	return c
@@ -111,11 +114,13 @@ func recentPivotHigh(bars []market.KlineBar) float64 {
 }
 
 // volumeRatio is the last completed bar's volume over the mean
-// volume of up to 20 completed bars before it.
-func volumeRatio(completed []market.KlineBar) float64 {
+// volume of up to 20 completed bars before it; it also returns how
+// many bars the mean actually covers (fewer when the fetched series
+// is short — the printed label must say the real count, P42.1).
+func volumeRatio(completed []market.KlineBar) (float64, int) {
 	n := len(completed)
 	if n < 2 {
-		return 0
+		return 0, 0
 	}
 	last := completed[n-1].Volume
 	from := n - 1 - 20
@@ -124,7 +129,7 @@ func volumeRatio(completed []market.KlineBar) float64 {
 	}
 	prior := completed[from : n-1]
 	if len(prior) == 0 {
-		return 0
+		return 0, 0
 	}
 	sum := 0.0
 	for _, b := range prior {
@@ -132,9 +137,9 @@ func volumeRatio(completed []market.KlineBar) float64 {
 	}
 	mean := sum / float64(len(prior))
 	if mean <= 0 {
-		return 0
+		return 0, len(prior)
 	}
-	return last / mean
+	return last / mean, len(prior)
 }
 
 // formatComputedChecks renders the one-line checks block printed
@@ -144,7 +149,7 @@ func formatComputedChecks(c *primaryChecks) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Computed checks (%s, code-calculated — cite these, do not recompute): dist_to_ema20 = %+.2f ATR | swing_low = %s | swing_high = %s | last_completed_bar volume ratio = %.2f (vs 20-bar mean) | atr14 = %s\n",
-		c.Timeframe, c.DistATR, formatCompactPrice(c.SwingLow), formatCompactPrice(c.SwingHigh), c.VolRatio, formatCompactPrice(c.ATR14)))
+	sb.WriteString(fmt.Sprintf("Computed checks (%s, code-calculated — cite these, do not recompute): dist_to_ema20 = %+.2f ATR | swing_low = %s | swing_high = %s | last_completed_bar volume ratio = %.2f (vs %d-bar mean) | atr14 = %s\n",
+		c.Timeframe, c.DistATR, formatCompactPrice(c.SwingLow), formatCompactPrice(c.SwingHigh), c.VolRatio, c.VolBars, formatCompactPrice(c.ATR14)))
 	return sb.String()
 }

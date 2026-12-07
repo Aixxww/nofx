@@ -199,6 +199,11 @@ func (at *AutoTrader) runCycle() error {
 			record.ExecutionLog = append(record.ExecutionLog,
 				fmt.Sprintf("✗ Dropped by kernel validation: %s %s — %s", dropped.Action, dropped.Symbol, dropped.Reason))
 		}
+		// P42.1: kept-but-adjusted decisions (risk-budget trims,
+		// leverage clamps) are noted too.
+		for _, note := range aiDecision.ValidationNotes {
+			record.ExecutionLog = append(record.ExecutionLog, "✂️ "+note)
+		}
 	}
 
 	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)

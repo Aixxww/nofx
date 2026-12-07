@@ -748,6 +748,10 @@ func StrategyClampWarnings(before, after StrategyConfig, lang string) []string {
 	appendFloat("Max Margin Usage", "max_margin_usage", before.RiskControl.MaxMarginUsage, after.RiskControl.MaxMarginUsage)
 	appendFloat("Min Position Size", "min_position_size", before.RiskControl.MinPositionSize, after.RiskControl.MinPositionSize)
 	appendInt("Min Confidence", "min_confidence", before.RiskControl.MinConfidence, after.RiskControl.MinConfidence)
+	// P42.1: the P42 guards were missing here — out-of-range API
+	// values were clamped silently with no warning returned.
+	appendFloat("Max Risk Per Trade %", "max_risk_per_trade_pct", before.RiskControl.MaxRiskPerTradePct, after.RiskControl.MaxRiskPerTradePct)
+	appendFloat("Min Stop ATR Multiple", "min_stop_atr_multiple", before.RiskControl.MinStopATRMultiple, after.RiskControl.MinStopATRMultiple)
 	return warnings
 }
 

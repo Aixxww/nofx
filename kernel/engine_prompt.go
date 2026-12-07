@@ -168,14 +168,26 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	sb.WriteString("2. \"Marginal\", \"close enough\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure). Do not talk yourself past a failed hard condition.\n")
 	sb.WriteString("3. A failed SOFT condition (volume confirmation) does not have to kill the trade: open at no more than 50% of the size you would otherwise use, and state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
 	sb.WriteString("4. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
+	// P42.1: the conditional items use a running counter (enabling
+	// only one guard must not print a gapped list like 1,2,3,4,7)
+	// and print thresholds with full float precision — the kernel
+	// enforces the raw float64, so a %.1f rounding in the prompt
+	// could state a different threshold than the gate applies.
+	trimFloat := func(v float64) string {
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	}
+	disciplineNo := 5
 	if riskControl.MaxRiskPerTradePct > 0 {
-		sb.WriteString(fmt.Sprintf("5. Size from the risk budget: position_size_usd ≈ (%.1f%% of equity) / (stop distance as a fraction of entry). The kernel trims any size whose stop-loss risk exceeds %.1f%% of equity.\n", riskControl.MaxRiskPerTradePct, riskControl.MaxRiskPerTradePct))
+		sb.WriteString(fmt.Sprintf("%d. Size from the risk budget: position_size_usd ≈ (%s%% of equity) / (stop distance as a fraction of entry). The kernel trims any size whose stop-loss risk exceeds %s%% of equity.\n", disciplineNo, trimFloat(riskControl.MaxRiskPerTradePct), trimFloat(riskControl.MaxRiskPerTradePct)))
+		disciplineNo++
 	}
 	if riskControl.MinStopATRMultiple > 0 {
-		sb.WriteString(fmt.Sprintf("6. Kernel-enforced: a stop closer than %.1f × primary-timeframe ATR14 to the entry price is rejected.\n", riskControl.MinStopATRMultiple))
+		sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a stop closer than %s × primary-timeframe ATR14 to the entry price is rejected.\n", disciplineNo, trimFloat(riskControl.MinStopATRMultiple)))
+		disciplineNo++
 	}
 	if riskControl.RequireStructuralStop {
-		sb.WriteString("7. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n")
+		sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n", disciplineNo))
+		disciplineNo++
 	}
 	sb.WriteString("\n")
 

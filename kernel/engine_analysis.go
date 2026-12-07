@@ -185,6 +185,13 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 	// P42: the execution guards verify against the same computed
 	// checks the prompt printed for this cycle.
 	primaryTF := engine.GetConfig().Indicators.Klines.PrimaryTimeframe
+	if primaryTF == "" {
+		// P42.1: mirror the fetch-side default (fetchMarketData
+		// WithStrategy substitutes "3m" for an empty primary
+		// timeframe) — reading the raw "" here made computePrimary
+		// Checks return !OK and fail-closed every guarded open.
+		primaryTF = "3m"
+	}
 	checksOf := func(symbol string) *primaryChecks {
 		if data, ok := ctx.MarketDataMap[symbol]; ok && data != nil {
 			return computePrimaryChecks(data, primaryTF)
@@ -394,12 +401,22 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	// reasons logged.
 	kept := make([]Decision, 0, len(decisions))
 	var dropped []DroppedDecision
+	var notes []string
 	for i := range decisions {
 		d := decisions[i]
+		orig := d
 		if err := validateDecision(&d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, gates); err != nil {
 			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
 			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error()})
 			continue
+		}
+		// P42.1: validation may mutate a kept decision (leverage
+		// clamp, P42 risk-budget trim). Record the adjustment so
+		// the cycle record explains why the executed size differs
+		// from the model's raw proposal.
+		if d.PositionSizeUSD != orig.PositionSizeUSD || d.Leverage != orig.Leverage {
+			notes = append(notes, fmt.Sprintf("%s %s adjusted by kernel validation: size %.2f → %.2f USDT, leverage %d → %d",
+				d.Action, d.Symbol, orig.PositionSizeUSD, d.PositionSizeUSD, orig.Leverage, d.Leverage))
 		}
 		kept = append(kept, d)
 	}
@@ -411,6 +428,7 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		CoTTrace:         cotTrace,
 		Decisions:        kept,
 		DroppedDecisions: dropped,
+		ValidationNotes:  notes,
 	}, nil
 }
 
