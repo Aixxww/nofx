@@ -230,8 +230,20 @@ func GetWithTimeframeCountsForExchange(symbol string, timeframes []string, prima
 				continue
 			}
 		} else {
-			// Use CoinAnk for regular crypto assets (default to Binance)
-			klines, err = getKlinesFromCoinAnk(symbol, tf, "binance", 200)
+			// P38: prefer Binance's own klines. The CoinAnk aggregate
+			// feed served fabricated flat zero-volume in-progress bars
+			// in the first cycle after a backend restart (verified in
+			// production: the 4h and 1h "current" bars were O=H=L=C
+			// with volume 0 while the real bars had traded heavily),
+			// and the model read them as real market data. CoinAnk
+			// remains as fallback when the direct fetch fails.
+			klines, err = GetKlinesFromBinance(symbol, tf, 200)
+			if err != nil || len(klines) == 0 {
+				if err != nil {
+					logger.Infof("⚠️ Failed to get %s %s K-line from Binance: %v — falling back to CoinAnk", symbol, tf, err)
+				}
+				klines, err = getKlinesFromCoinAnk(symbol, tf, "binance", 200)
+			}
 			if err != nil {
 				logger.Infof("⚠️ Failed to get %s %s K-line from CoinAnk: %v", symbol, tf, err)
 				continue
@@ -351,10 +363,83 @@ func fetchOpenInterestData(client *http.Client, symbol string) (*OIData, error) 
 		return nil, fmt.Errorf("open interest unavailable: invalid or missing value")
 	}
 
-	return &OIData{
-		Latest:  oi,
-		Average: oi * 0.999, // Approximate average
-	}, nil
+	data := &OIData{Latest: oi}
+	// P38: attach the real OI trend from the hourly history endpoint
+	// (best-effort — the change fields stay nil when history is
+	// unavailable, and the prompt then prints Latest only).
+	data.ChangePct1h, data.ChangePct4h = fetchOIHistoryChanges(client, symbol)
+	return data, nil
+}
+
+// oiHistCacheEntry caches computed OI changes per symbol. The history
+// endpoint is weight-limited and the values move slowly, so a 5-minute
+// TTL (mirroring the funding-rate cache pattern) is plenty.
+type oiHistCacheEntry struct {
+	chg1h     *float64
+	chg4h     *float64
+	updatedAt time.Time
+}
+
+var (
+	oiHistCache sync.Map // map[string]*oiHistCacheEntry
+	oiHistTTL   = 5 * time.Minute
+)
+
+// oiChangesFromHistory computes the percent change of open interest
+// across the last step of an hourly series (≈1h) and across the full
+// window (≈4h for 5 hourly points). Horizons the series cannot
+// support come back nil — never estimated.
+func oiChangesFromHistory(points []float64) (chg1h, chg4h *float64) {
+	n := len(points)
+	if n >= 2 && points[n-2] > 0 {
+		v := (points[n-1] - points[n-2]) / points[n-2] * 100
+		chg1h = &v
+	}
+	if n >= 5 && points[0] > 0 {
+		v := (points[n-1] - points[0]) / points[0] * 100
+		chg4h = &v
+	}
+	return chg1h, chg4h
+}
+
+func fetchOIHistoryChanges(client *http.Client, symbol string) (chg1h, chg4h *float64) {
+	if cached, ok := oiHistCache.Load(symbol); ok {
+		entry := cached.(*oiHistCacheEntry)
+		if time.Since(entry.updatedAt) < oiHistTTL {
+			return entry.chg1h, entry.chg4h
+		}
+	}
+
+	url := fmt.Sprintf("https://fapi.binance.com/futures/data/openInterestHist?symbol=%s&period=1h&limit=5", symbol)
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil
+	}
+	var rows []struct {
+		SumOpenInterest string `json:"sumOpenInterest"`
+	}
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, nil
+	}
+	points := make([]float64, 0, len(rows))
+	for _, r := range rows {
+		v, err := strconv.ParseFloat(r.SumOpenInterest, 64)
+		if err != nil || v <= 0 {
+			continue
+		}
+		points = append(points, v)
+	}
+	chg1h, chg4h = oiChangesFromHistory(points)
+	oiHistCache.Store(symbol, &oiHistCacheEntry{chg1h: chg1h, chg4h: chg4h, updatedAt: time.Now()})
+	return chg1h, chg4h
 }
 
 // getFundingRate retrieves the Binance funding rate (kept for backward
@@ -579,11 +664,18 @@ func Format(data *Data) string {
 		data.Symbol))
 
 	if data.OpenInterest != nil {
-		// Format OI data with dynamic precision
+		// Format OI data with dynamic precision. P38: the change
+		// percentages are real history-derived values and are only
+		// printed when available (the old "Average" was fabricated).
 		oiLatestStr := formatPriceWithDynamicPrecision(data.OpenInterest.Latest)
-		oiAverageStr := formatPriceWithDynamicPrecision(data.OpenInterest.Average)
-		sb.WriteString(fmt.Sprintf("Open Interest: Latest: %s Average: %s\n\n",
-			oiLatestStr, oiAverageStr))
+		oiLine := fmt.Sprintf("Open Interest: Latest: %s", oiLatestStr)
+		if data.OpenInterest.ChangePct1h != nil && data.OpenInterest.ChangePct4h != nil {
+			oiLine += fmt.Sprintf(" | change 1h: %+.2f%%, 4h: %+.2f%%",
+				*data.OpenInterest.ChangePct1h, *data.OpenInterest.ChangePct4h)
+		} else if data.OpenInterest.ChangePct1h != nil {
+			oiLine += fmt.Sprintf(" | change 1h: %+.2f%%", *data.OpenInterest.ChangePct1h)
+		}
+		sb.WriteString(oiLine + "\n\n")
 	} else {
 		sb.WriteString("Open Interest: unavailable (not a measured zero)\n\n")
 	}

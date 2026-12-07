@@ -60,6 +60,12 @@ type SignalScore struct {
 	TakeProfit float64 `gorm:"column:take_profit;default:0" json:"take_profit"`
 
 	Status     string     `gorm:"column:status;not null;default:tracking;index" json:"status"`
+	// P38: Matured is set exactly when a row reaches its final state
+	// (status done). It makes "this row's metrics are final" explicit
+	// for API consumers; rows finalized before P38 keep false here
+	// while their status already says done — treat status=done as
+	// matured for those.
+	Matured    bool       `gorm:"column:matured;default:false" json:"matured"`
 	Outcome    string     `gorm:"column:outcome;default:''" json:"outcome"` // tp_hit | sl_hit | timeout | done | no_data
 	FirstHitAt *time.Time `gorm:"column:first_hit_at" json:"first_hit_at,omitempty"`
 	ExitPrice  float64    `gorm:"column:exit_price;default:0" json:"exit_price"`
@@ -149,6 +155,7 @@ func (s *SignalScoreStore) CountTracking(traderID string) (int64, error) {
 func (s *SignalScoreStore) SaveProgress(row *SignalScore) error {
 	fields := map[string]interface{}{
 		"status":           row.Status,
+		"matured":          row.Matured,
 		"outcome":          row.Outcome,
 		"first_hit_at":     row.FirstHitAt,
 		"exit_price":       row.ExitPrice,
@@ -165,6 +172,21 @@ func (s *SignalScoreStore) SaveProgress(row *SignalScore) error {
 		return fmt.Errorf("failed to save signal score %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// ListHorizonGroup returns every horizon row of one signal (same
+// decision record + symbol), across all horizons — the sibling set
+// the P38 finalization reconciliation works on.
+func (s *SignalScoreStore) ListHorizonGroup(decisionRecordID int64, symbol string) ([]*SignalScore, error) {
+	var rows []*SignalScore
+	err := s.db.Where("decision_record_id = ? AND symbol = ? AND kind = ?",
+		decisionRecordID, symbol, SignalScoreKindHorizon).
+		Order("horizon_hours ASC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list horizon group %d/%s: %w", decisionRecordID, symbol, err)
+	}
+	return rows, nil
 }
 
 // SignalScoreGroup is one aggregated scoreboard line (per source or per

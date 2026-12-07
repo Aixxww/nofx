@@ -105,6 +105,11 @@ type Context struct {
 	TradingStats       *TradingStats                      `json:"trading_stats,omitempty"`
 	RecentOrders       []RecentOrder                      `json:"recent_orders,omitempty"`
 	MarketDataMap      map[string]*market.Data            `json:"-"`
+	// P38: why each screener candidate was dropped before the prompt
+	// (oi_below_threshold | market_data_fetch_failed | no_market_data),
+	// recorded by the market-data fetch so the trader loop can persist
+	// it on the decision record next to the pre-filter candidate list.
+	CandidateDrops     map[string]string                  `json:"-"`
 	MultiTFMarket      map[string]map[string]*market.Data `json:"-"`
 	OITopDataMap       map[string]*OITopData              `json:"-"`
 	QuantDataMap       map[string]*QuantData              `json:"-"`
@@ -158,6 +163,12 @@ type FullDecision struct {
 	InputTokens  int `json:"input_tokens,omitempty"`
 	OutputTokens int `json:"output_tokens,omitempty"`
 	TotalTokens  int `json:"total_tokens,omitempty"`
+	// P38: set when the cycle was short-circuited before the AI call
+	// because no candidates survived the market-data/OI filters and
+	// there were no open positions to manage. Decisions is empty and
+	// the cycle counts as a success.
+	Skipped    bool   `json:"-"`
+	SkipReason string `json:"-"`
 }
 
 // QuantData quantitative data structure (fund flow, position changes, price changes)

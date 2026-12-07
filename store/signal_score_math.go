@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // Scoring yardstick for the post-hoc signal scorer (P9b). This file is the
 // pure math; the tracker service feeds it price paths and persists the
@@ -111,6 +114,55 @@ func FeeNetR(side string, entry, stopLoss, exit float64) (grossR, netR float64, 
 	grossR = dir * (exit - entry) / risk
 	feeR := SignalScoreFeeRatePerSide * (entry + exit) / risk
 	return grossR, grossR - feeR, true
+}
+
+// ReconcileHorizonExtremes enforces the mathematical invariant of a
+// max/min-over-window metric across the horizons of one signal: a
+// longer horizon's window contains every shorter horizon's window,
+// so its final MFE can only be >= and its final MAE only <= the
+// shorter horizons' finals. P38: horizon rows are seeded and advanced
+// independently, and the kline-fallback path can feed them different
+// samples — production showed MFE SHRINKING at longer horizons for
+// the same signal (e.g. 0.272 at h=1 vs 0.253 at h=4), which is
+// impossible for the same underlying path. Only finalized (done)
+// rows participate; rows are mutated in place and the ones whose
+// values changed are returned so the caller can persist them.
+func ReconcileHorizonExtremes(rows []*SignalScore) []*SignalScore {
+	done := make([]*SignalScore, 0, len(rows))
+	for _, r := range rows {
+		if r != nil && r.Status == SignalScoreDone {
+			done = append(done, r)
+		}
+	}
+	sort.SliceStable(done, func(i, j int) bool { return done[i].HorizonHours < done[j].HorizonHours })
+
+	var changed []*SignalScore
+	runMax := 0.0
+	runMin := 0.0
+	started := false
+	for _, r := range done {
+		if !started {
+			runMax, runMin, started = r.MFEPct, r.MAEPct, true
+			continue
+		}
+		dirty := false
+		if r.MFEPct < runMax {
+			r.MFEPct = runMax
+			dirty = true
+		} else if r.MFEPct > runMax {
+			runMax = r.MFEPct
+		}
+		if r.MAEPct > runMin {
+			r.MAEPct = runMin
+			dirty = true
+		} else if r.MAEPct < runMin {
+			runMin = r.MAEPct
+		}
+		if dirty {
+			changed = append(changed, r)
+		}
+	}
+	return changed
 }
 
 // HorizonMetrics computes the fixed-horizon forward metrics for a

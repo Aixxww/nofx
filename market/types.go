@@ -70,8 +70,14 @@ type TimeframeSeriesData struct {
 
 // OIData Open Interest data
 type OIData struct {
-	Latest  float64
-	Average float64
+	Latest float64
+	// P38: real percent change of open interest over roughly the
+	// last 1h / 4h, computed from Binance's hourly OI history. Nil
+	// when the history is unavailable — never estimated. (The old
+	// "Average" field was fabricated as Latest * 0.999 and misled
+	// the model into reading OI as flat; it has been removed.)
+	ChangePct1h *float64
+	ChangePct4h *float64
 }
 
 // IntradayData intraday data (3-minute interval)

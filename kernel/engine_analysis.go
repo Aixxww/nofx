@@ -19,6 +19,8 @@ import (
 var (
 	// Safe regex: precisely match ```json code blocks
 	reJSONFence      = regexp.MustCompile(`(?is)` + "```json\\s*(\\[\\s*\\{.*?\\}\\s*\\])\\s*```")
+	// P38: fenced empty decision array (reJSONFence requires ≥1 object).
+	reJSONFenceEmpty = regexp.MustCompile(`(?is)` + "```json\\s*\\[\\s*\\]\\s*```")
 	reJSONArray      = regexp.MustCompile(`(?is)\[\s*\{.*?\}\s*\]`)
 	reArrayHead      = regexp.MustCompile(`^\[\s*\{`)
 	reArrayOpenSpace = regexp.MustCompile(`^\[\s+\{`)
@@ -116,6 +118,23 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 	}
 	pruneCandidateCoinsWithoutMarketData(ctx)
+
+	// P38: nothing to decide — every candidate was dropped by the
+	// market-data/OI filters and there are no open positions to
+	// manage. Skip the AI call entirely; the cycle still records as
+	// a success with the reason in the CoT trace. (Production burned
+	// 5 such calls in 32 cycles, 2 of which surfaced as spurious
+	// parse failures.)
+	if len(ctx.CandidateCoins) == 0 && len(ctx.Positions) == 0 {
+		logger.Infof("ℹ️ No candidates after market-data/OI filters and no open positions — skipping AI call this cycle")
+		return &FullDecision{
+			CoTTrace:   "Cycle skipped: no candidates remained after market-data fetch and OI/liquidity filters, and there are no open positions to manage.",
+			Decisions:  []Decision{},
+			Timestamp:  time.Now(),
+			Skipped:    true,
+			SkipReason: "no_candidates_after_filters",
+		}, nil
+	}
 
 	// Ensure OITopDataMap is initialized
 	if ctx.OITopDataMap == nil {
@@ -250,10 +269,12 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 		data, err := market.GetWithTimeframeCountsForExchange(coin.Symbol, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
 		if err != nil {
 			logger.Infof("⚠️  Failed to fetch market data for %s: %v", coin.Symbol, err)
+			recordCandidateDrop(ctx, coin.Symbol, "market_data_fetch_failed")
 			continue
 		}
 
 		if skipLowOpenInterest(coin.Symbol, data, positionSymbols[coin.Symbol]) {
+			recordCandidateDrop(ctx, coin.Symbol, "oi_below_threshold")
 			continue
 		}
 
@@ -286,6 +307,21 @@ func skipLowOpenInterest(symbol string, data *market.Data, existingPosition bool
 	return false
 }
 
+// recordCandidateDrop notes why a screener candidate will not reach
+// the AI prompt (P38). First reason wins: the fetch-stage reasons are
+// more specific than the prune-stage one.
+func recordCandidateDrop(ctx *Context, symbol, reason string) {
+	if ctx == nil {
+		return
+	}
+	if ctx.CandidateDrops == nil {
+		ctx.CandidateDrops = make(map[string]string)
+	}
+	if _, exists := ctx.CandidateDrops[symbol]; !exists {
+		ctx.CandidateDrops[symbol] = reason
+	}
+}
+
 func pruneCandidateCoinsWithoutMarketData(ctx *Context) {
 	if ctx == nil || len(ctx.CandidateCoins) == 0 || len(ctx.MarketDataMap) == 0 {
 		return
@@ -297,6 +333,7 @@ func pruneCandidateCoinsWithoutMarketData(ctx *Context) {
 			continue
 		}
 		logger.Infof("⚠️  Skipping candidate %s in AI prompt: no valid market/K-line data", coin.Symbol)
+		recordCandidateDrop(ctx, coin.Symbol, "no_market_data")
 	}
 	ctx.CandidateCoins = kept
 }
@@ -376,8 +413,24 @@ func extractDecisions(response string) ([]Decision, error) {
 
 	jsonPart = fixMissingQuotes(jsonPart)
 
+	// P38: a fenced well-formed empty array is an explicit "no
+	// action" — checked separately because reJSONFence only matches
+	// arrays holding at least one object, so a fenced [] would
+	// otherwise fall through to the "no JSON array found" failure.
+	if reJSONFenceEmpty.MatchString(jsonPart) {
+		return []Decision{}, nil
+	}
+
 	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
 		jsonContent := strings.TrimSpace(m[1])
+		// P38: a well-formed empty array is an explicit "no action"
+		// answer, not a parse failure. Production cycles failed with
+		// "no JSON array found" when the model correctly returned []
+		// for a cycle with nothing to decide. (A MISSING or malformed
+		// array still fails below — see the P32/#51 note.)
+		if jsonContent == "[]" {
+			return []Decision{}, nil
+		}
 		jsonContent = compactArrayOpen(jsonContent)
 		jsonContent = fixMissingQuotes(jsonContent)
 		if err := validateJSONFormat(jsonContent); err != nil {
@@ -388,6 +441,12 @@ func extractDecisions(response string) ([]Decision, error) {
 			return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
 		}
 		return decisions, nil
+	}
+
+	// P38: bare (unfenced) well-formed empty array — same explicit
+	// "no action" as the fenced case above.
+	if strings.TrimSpace(jsonPart) == "[]" {
+		return []Decision{}, nil
 	}
 
 	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
@@ -445,8 +504,52 @@ func fixMissingQuotes(jsonStr string) string {
 	return jsonStr
 }
 
+// stripJSONStringContents blanks the contents of JSON string literals
+// (the quotes are kept) so structural format checks only see the JSON
+// structure and numeric literals, never free text inside strings such
+// as a decision's "reason". P38: a valid production cycle failed the
+// "~" check because its reason said "(~4.88)".
+func stripJSONStringContents(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inStr := false
+	esc := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '\\' {
+				esc = true
+				b.WriteByte(' ')
+				continue
+			}
+			if c == '"' {
+				inStr = false
+				b.WriteByte(c)
+				continue
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if c == '"' {
+			inStr = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func validateJSONFormat(jsonStr string) error {
 	trimmed := strings.TrimSpace(jsonStr)
+
+	// P38: the empty decision array is valid (explicit "no action").
+	if trimmed == "[]" {
+		return nil
+	}
 
 	if !reArrayHead.MatchString(trimmed) {
 		if strings.HasPrefix(trimmed, "[") && !strings.Contains(trimmed[:min(20, len(trimmed))], "{") {
@@ -455,17 +558,23 @@ func validateJSONFormat(jsonStr string) error {
 		return fmt.Errorf("JSON must start with [{ (whitespace allowed), actual: %s", trimmed[:min(20, len(trimmed))])
 	}
 
-	if strings.Contains(jsonStr, "~") {
+	// P38: the range-symbol and thousand-separator bans target numeric
+	// literals, so they run on the string-stripped text — a "~" or a
+	// "1,000" inside a free-text "reason" string is not a violation,
+	// while either one in the structural/numeric region still fails.
+	structural := stripJSONStringContents(jsonStr)
+
+	if strings.Contains(structural, "~") {
 		return fmt.Errorf("JSON cannot contain range symbol ~, all numbers must be precise single values")
 	}
 
-	for i := 0; i < len(jsonStr)-4; i++ {
-		if jsonStr[i] >= '0' && jsonStr[i] <= '9' &&
-			jsonStr[i+1] == ',' &&
-			jsonStr[i+2] >= '0' && jsonStr[i+2] <= '9' &&
-			jsonStr[i+3] >= '0' && jsonStr[i+3] <= '9' &&
-			jsonStr[i+4] >= '0' && jsonStr[i+4] <= '9' {
-			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", jsonStr[i:min(i+10, len(jsonStr))])
+	for i := 0; i < len(structural)-4; i++ {
+		if structural[i] >= '0' && structural[i] <= '9' &&
+			structural[i+1] == ',' &&
+			structural[i+2] >= '0' && structural[i+2] <= '9' &&
+			structural[i+3] >= '0' && structural[i+3] <= '9' &&
+			structural[i+4] >= '0' && structural[i+4] <= '9' {
+			return fmt.Errorf("JSON numbers cannot contain thousand separator comma, found: %s", structural[i:min(i+10, len(structural))])
 		}
 	}
 

@@ -925,8 +925,16 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 			if data.OpenInterest == nil {
 				sb.WriteString("Open Interest: unavailable (not a measured zero); OI liquidity has not been verified\n\n")
 			} else {
-				sb.WriteString(fmt.Sprintf("Open Interest: Latest: %.2f Average: %.2f\n\n",
-					data.OpenInterest.Latest, data.OpenInterest.Average))
+				// P38: real history-derived change percentages, printed
+				// only when available (the old "Average" was fabricated).
+				oiLine := fmt.Sprintf("Open Interest: Latest: %.2f", data.OpenInterest.Latest)
+				if data.OpenInterest.ChangePct1h != nil && data.OpenInterest.ChangePct4h != nil {
+					oiLine += fmt.Sprintf(" | change 1h: %+.2f%%, 4h: %+.2f%%",
+						*data.OpenInterest.ChangePct1h, *data.OpenInterest.ChangePct4h)
+				} else if data.OpenInterest.ChangePct1h != nil {
+					oiLine += fmt.Sprintf(" | change 1h: %+.2f%%", *data.OpenInterest.ChangePct1h)
+				}
+				sb.WriteString(oiLine + "\n\n")
 			}
 		}
 

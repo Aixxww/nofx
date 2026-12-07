@@ -182,6 +182,15 @@ func (at *AutoTrader) runCycle() error {
 				record.InputTokens, record.OutputTokens, record.TotalTokens))
 	}
 
+	// P38: the engine short-circuits the cycle when no candidate
+	// survived its market-data/OI filters and there is nothing to
+	// manage — note it in the execution log so the saved record does
+	// not look like a silent no-op.
+	if aiDecision != nil && aiDecision.Skipped {
+		record.ExecutionLog = append(record.ExecutionLog,
+			"Cycle skipped: no candidates after market-data/OI filters and no open positions; AI call skipped")
+	}
+
 	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt
@@ -191,6 +200,31 @@ func (at *AutoTrader) runCycle() error {
 		if len(aiDecision.Decisions) > 0 {
 			decisionJSON, _ := json.MarshalIndent(aiDecision.Decisions, "", "  ")
 			record.DecisionJSON = string(decisionJSON)
+		}
+	}
+
+	// P38: annotate which screener candidates actually reached the
+	// prompt and why the others were dropped by the engine's
+	// market-data/OI filters. record.CandidateCoins deliberately keeps
+	// the pre-filter screener list (the post-hoc scorer seeds from
+	// it); ctx.CandidateCoins now holds the post-filter prompt set and
+	// ctx.CandidateDrops the per-symbol reasons.
+	if len(record.CandidateCoins) > 0 {
+		promptSet := make(map[string]bool, len(ctx.CandidateCoins))
+		for _, coin := range ctx.CandidateCoins {
+			promptSet[coin.Symbol] = true
+		}
+		for _, sym := range record.CandidateCoins {
+			if record.CandidateMeta == nil {
+				record.CandidateMeta = make(map[string]store.CandidateMeta)
+			}
+			meta := record.CandidateMeta[sym]
+			if promptSet[sym] {
+				meta.Prompt = true
+			} else if reason := ctx.CandidateDrops[sym]; reason != "" {
+				meta.DropReason = reason
+			}
+			record.CandidateMeta[sym] = meta
 		}
 	}
 
@@ -676,8 +710,10 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 
 	// 7. Add recent closed trades (if store is available)
 	if at.store != nil {
-		// Get recent 10 closed trades for AI context
-		recentTrades, err := at.store.Position().GetRecentTrades(at.id, 10)
+		// Get recent 10 closed trades for AI context. P38: system
+		// trades only — the owner's exchange-synced manual trades
+		// (source='sync') are not the system's track record.
+		recentTrades, err := at.store.Position().GetRecentSystemTrades(at.id, 10)
 		if err != nil {
 			at.logWarnf("⚠️ Failed to get recent trades: %v", err)
 		} else {
@@ -706,8 +742,9 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				})
 			}
 		}
-		// Get trading statistics for AI context
-		stats, err := at.store.Position().GetFullStats(at.id, at.initialBalance)
+		// Get trading statistics for AI context (P38: system trades
+		// only, same isolation as the recent-trades list above).
+		stats, err := at.store.Position().GetFullSystemStats(at.id, at.initialBalance)
 		if err != nil {
 			at.logWarnf("⚠️ Failed to get trading stats: %v", err)
 		} else if stats == nil {

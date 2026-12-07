@@ -464,8 +464,44 @@ func (s *Service) advanceTracking() error {
 				log.Printf("⚠️ signal scorer: save row %d failed: %v", row.ID, err)
 			}
 		}
+		// P38: whenever a horizon row finalizes, re-align the
+		// finalized rows of its signal group (longer horizons inherit
+		// the extremes of shorter ones — see
+		// store.ReconcileHorizonExtremes).
+		if row.Kind == store.SignalScoreKindHorizon && row.Status == store.SignalScoreDone {
+			s.reconcileHorizonGroup(row)
+		}
 	}
 	return nil
+}
+
+// reconcileHorizonGroup (P38) applies the cross-horizon MFE/MAE
+// monotonicity invariant to the finalized horizon rows of one signal
+// and backfills their Matured flags. Runs after the triggering row
+// has been saved, so the sibling set read from the store includes it.
+func (s *Service) reconcileHorizonGroup(row *store.SignalScore) {
+	siblings, err := s.st.SignalScore().ListHorizonGroup(row.DecisionRecordID, row.Symbol)
+	if err != nil {
+		log.Printf("⚠️ signal scorer: horizon reconcile list failed for record %d %s: %v", row.DecisionRecordID, row.Symbol, err)
+		return
+	}
+	changedSet := make(map[int64]bool)
+	for _, r := range store.ReconcileHorizonExtremes(siblings) {
+		changedSet[r.ID] = true
+	}
+	for _, sib := range siblings {
+		needsSave := changedSet[sib.ID]
+		if sib.Status == store.SignalScoreDone && !sib.Matured {
+			sib.Matured = true
+			needsSave = true
+		}
+		if !needsSave {
+			continue
+		}
+		if err := s.st.SignalScore().SaveProgress(sib); err != nil {
+			log.Printf("⚠️ signal scorer: horizon reconcile save row %d failed: %v", sib.ID, err)
+		}
+	}
 }
 
 func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
@@ -506,6 +542,7 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 	}
 	if st.Hit != "" {
 		row.Status = store.SignalScoreDone
+		row.Matured = true
 		row.Outcome = st.Hit
 		hitAt := st.HitAt
 		row.FirstHitAt = &hitAt
@@ -541,6 +578,7 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 			exit = row.PlanEntry
 		}
 		row.Status = store.SignalScoreDone
+		row.Matured = true
 		row.Outcome = store.SignalOutcomeTimeout
 		row.ExitPrice = exit
 		row.FwdReturnPct = dir * (exit - row.PlanEntry) / row.PlanEntry * 100
@@ -601,6 +639,7 @@ func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
 			return changed
 		}
 		row.Status = store.SignalScoreDone
+		row.Matured = true
 		row.Outcome = store.SignalOutcomeDone
 		return true
 	}

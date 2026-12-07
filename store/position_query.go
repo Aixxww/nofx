@@ -64,8 +64,6 @@ func (s *PositionStore) GetFullStats(traderID string, startingEquity float64) (*
 // trader IDs plus optional legacy trader ID patterns. startingEquity is the
 // real account baseline for the drawdown calculation; pass 0 when unknown.
 func (s *PositionStore) GetFullStatsByTraderFilters(traderIDs []string, traderIDPatterns []string, startingEquity float64) (*TraderStats, error) {
-	stats := &TraderStats{}
-
 	var positions []TraderPosition
 	err := s.closedPositionsByTraderFilters(traderIDs, traderIDPatterns).
 		Order("exit_time ASC").
@@ -73,6 +71,32 @@ func (s *PositionStore) GetFullStatsByTraderFilters(traderIDs []string, traderID
 	if err != nil {
 		return nil, fmt.Errorf("failed to query position statistics: %w", err)
 	}
+
+	return computeFullStats(positions, startingEquity), nil
+}
+
+// GetFullSystemStats is GetFullStats restricted to positions the
+// trading system itself opened (source <> 'sync'). It feeds the AI
+// prompt's performance section: exchange-synced manual trades of the
+// account owner are not the system's track record and must not be
+// presented to the model as its own history (P38). The API-facing
+// stats keep counting every closed position.
+func (s *PositionStore) GetFullSystemStats(traderID string, startingEquity float64) (*TraderStats, error) {
+	var positions []TraderPosition
+	err := s.closedPositionsByTraderFilters([]string{traderID}, nil).
+		Where("source <> ?", "sync").
+		Order("exit_time ASC").
+		Find(&positions).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query system position statistics: %w", err)
+	}
+
+	return computeFullStats(positions, startingEquity), nil
+}
+
+// computeFullStats aggregates a closed-position slice into TraderStats.
+func computeFullStats(positions []TraderPosition, startingEquity float64) *TraderStats {
+	stats := &TraderStats{}
 
 	var pnls []float64
 	var totalWin, totalLoss float64
@@ -111,7 +135,7 @@ func (s *PositionStore) GetFullStatsByTraderFilters(traderIDs []string, traderID
 		stats.MaxDrawdownPct = calculateMaxDrawdownFromPnls(pnls, startingEquity)
 	}
 
-	return stats, nil
+	return stats
 }
 
 // RecentTrade recent trade record
@@ -129,8 +153,25 @@ type RecentTrade struct {
 
 // GetRecentTrades gets recent closed trades
 func (s *PositionStore) GetRecentTrades(traderID string, limit int) ([]RecentTrade, error) {
+	return s.getRecentTrades(traderID, limit, false)
+}
+
+// GetRecentSystemTrades is GetRecentTrades restricted to positions
+// the trading system itself opened (source <> 'sync'). It feeds the
+// AI prompt's "Recent Completed Trades" section, which must not
+// present the account owner's exchange-synced manual trades as the
+// system's own history (P38).
+func (s *PositionStore) GetRecentSystemTrades(traderID string, limit int) ([]RecentTrade, error) {
+	return s.getRecentTrades(traderID, limit, true)
+}
+
+func (s *PositionStore) getRecentTrades(traderID string, limit int, systemOnly bool) ([]RecentTrade, error) {
+	query := s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED")
+	if systemOnly {
+		query = query.Where("source <> ?", "sync")
+	}
 	var positions []TraderPosition
-	err := s.db.Where("trader_id = ? AND status = ?", traderID, "CLOSED").
+	err := query.
 		Order("exit_time DESC").
 		Limit(limit).
 		Find(&positions).Error

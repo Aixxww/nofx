@@ -39,6 +39,11 @@ func TestFetchOpenInterestData(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &http.Client{Transport: oiRoundTripper(func(req *http.Request) (*http.Response, error) {
+				// P38: fetchOpenInterestData also queries the OI
+				// history endpoint (best-effort change percentages).
+				if req.URL.Path == "/futures/data/openInterestHist" {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`[]`)), Header: make(http.Header)}, nil
+				}
 				if req.URL.Host != "fapi.binance.com" || req.URL.Path != "/fapi/v1/openInterest" || req.URL.Query().Get("symbol") != "BTCUSDT" {
 					t.Fatalf("unexpected OI request: %s", req.URL)
 				}

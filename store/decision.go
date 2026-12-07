@@ -78,6 +78,12 @@ type DecisionRecord struct {
 type CandidateMeta struct {
 	Tags []string `json:"tags,omitempty"`
 	Side string   `json:"side,omitempty"`
+	// P38: whether this candidate actually reached the AI prompt after
+	// the engine's market-data/OI filters, and if not, why it was
+	// dropped (oi_below_threshold | market_data_fetch_failed |
+	// no_market_data). Absent on records written before P38.
+	Prompt     bool   `json:"prompt,omitempty"`
+	DropReason string `json:"drop_reason,omitempty"`
 }
 
 // AccountSnapshot account state snapshot
