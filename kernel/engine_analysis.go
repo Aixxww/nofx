@@ -192,6 +192,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		decisionGateParams{
 			minRiskRewardRatio: riskConfig.MinRiskRewardRatio,
 			minPositionSize:    riskConfig.MinPositionSize,
+			minConfidence:      riskConfig.MinConfidence,
 			priceOf:            priceOf,
 		},
 	)

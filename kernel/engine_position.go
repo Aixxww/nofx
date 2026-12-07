@@ -21,6 +21,11 @@ type priceLookup func(symbol string) (price float64, ok bool)
 // (P32/#1/#29).
 type decisionGateParams struct {
 	minRiskRewardRatio float64
+	// minConfidence is the strategy's configured min_confidence
+	// (P41: until now it existed only as prompt text — the kernel
+	// never checked it, unlike the risk/reward gate below). A value
+	// of 0 disables the gate.
+	minConfidence int
 	// minPositionSize is the strategy's configured min_position_size —
 	// the floor for every open, all symbols (P32/#29: the hard-coded
 	// 12/60 constants are gone).
@@ -134,6 +139,16 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			if d.StopLoss <= d.TakeProfit {
 				return fmt.Errorf("for short positions, stop loss price must be greater than take profit price")
 			}
+		}
+
+		// The confidence gate is the strategy's configured
+		// min_confidence — the same value written into the AI prompt
+		// (P41). It was prompt-only until now: the model was told
+		// "confidence ≥ N required" but nothing enforced it, so a
+		// self-reported 40 could open under a minimum of 80. A
+		// configured value of 0 disables the gate.
+		if gates.minConfidence > 0 && d.Confidence < gates.minConfidence {
+			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
 		}
 
 		// The risk/reward gate is the strategy's configured

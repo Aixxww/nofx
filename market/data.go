@@ -32,6 +32,29 @@ func Get(symbol string) (*Data, error) {
 	return GetWithExchange(symbol, "binance")
 }
 
+// preferBinanceDirect reports whether klines for this request should
+// come from Binance's public API first (P41): for binance accounts
+// that is the execution venue itself — fresher, and it removes the
+// CoinAnk aggregator's restart-flattened candles from the path that
+// prices entries, exits and liquidation checks. CoinAnk remains the
+// fallback, and stays primary for other venues (its klines there are
+// exchange-specific).
+func preferBinanceDirect(exchange string) bool {
+	return strings.EqualFold(strings.TrimSpace(exchange), "binance")
+}
+
+// getKlinesPreferBinance fetches klines Binance-direct first for
+// binance requests, falling back to CoinAnk on any error or empty
+// result; other exchanges go straight to CoinAnk as before.
+func getKlinesPreferBinance(symbol, interval, exchange string, limit int) ([]Kline, error) {
+	if preferBinanceDirect(exchange) {
+		if klines, err := GetKlinesFromBinance(symbol, interval, limit); err == nil && len(klines) > 0 {
+			return klines, nil
+		}
+	}
+	return getKlinesFromCoinAnk(symbol, interval, exchange, limit)
+}
+
 // GetWithExchange retrieves market data for the specified token using exchange-specific data
 func GetWithExchange(symbol, exchange string) (*Data, error) {
 	var klines3m, klines4h []Kline
@@ -57,10 +80,11 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 			return nil, fmt.Errorf("Failed to get 5-minute K-line from Hyperliquid: %v", err)
 		}
 	} else {
-		// Use CoinAnk for regular crypto assets with exchange-specific data
-		klines3m, err = getKlinesFromCoinAnk(symbol, "3m", exchange, 100)
+		// Binance accounts: Binance-direct first, CoinAnk fallback
+		// (P41); other venues keep the exchange-specific CoinAnk path.
+		klines3m, err = getKlinesPreferBinance(symbol, intradayInterval, exchange, 100)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get 3-minute K-line from CoinAnk (%s): %v", exchange, err)
+			return nil, fmt.Errorf("Failed to get %s K-line (%s): %v", intradayInterval, exchange, err)
 		}
 	}
 
@@ -77,9 +101,9 @@ func GetWithExchange(symbol, exchange string) (*Data, error) {
 			return nil, fmt.Errorf("Failed to get 4-hour K-line from Hyperliquid: %v", err)
 		}
 	} else {
-		klines4h, err = getKlinesFromCoinAnk(symbol, "4h", exchange, 100)
+		klines4h, err = getKlinesPreferBinance(symbol, "4h", exchange, 100)
 		if err != nil {
-			return nil, fmt.Errorf("Failed to get 4-hour K-line from CoinAnk (%s): %v", exchange, err)
+			return nil, fmt.Errorf("Failed to get 4-hour K-line (%s): %v", exchange, err)
 		}
 	}
 
