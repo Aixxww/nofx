@@ -229,6 +229,11 @@ export interface RiskControlConfig {
   min_position_size: number;       // Min position size in USDT (CODE ENFORCED)
   min_risk_reward_ratio: number;   // Min take_profit / stop_loss ratio (AI guided)
   min_confidence: number;          // Min AI confidence to open position (AI guided)
+
+  // P42 execution guards (CODE ENFORCED, opt-in: 0/false = off)
+  max_risk_per_trade_pct?: number;    // Cap one open's stop-loss risk at this % of equity (size is trimmed)
+  min_stop_atr_multiple?: number;     // Reject stops closer than this × primary-timeframe ATR14
+  require_structural_stop?: boolean;  // Reject stops not beyond the computed swing point
 }
 
 // --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---

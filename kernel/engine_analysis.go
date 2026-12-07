@@ -182,6 +182,20 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 		return 0, false
 	}
+	// P42: the execution guards verify against the same computed
+	// checks the prompt printed for this cycle.
+	primaryTF := engine.GetConfig().Indicators.Klines.PrimaryTimeframe
+	checksOf := func(symbol string) *primaryChecks {
+		if data, ok := ctx.MarketDataMap[symbol]; ok && data != nil {
+			return computePrimaryChecks(data, primaryTF)
+		}
+		if normalized := market.Normalize(symbol); normalized != symbol {
+			if data, ok := ctx.MarketDataMap[normalized]; ok && data != nil {
+				return computePrimaryChecks(data, primaryTF)
+			}
+		}
+		return nil
+	}
 	decision, err := parseFullDecisionResponse(
 		aiResponse,
 		ctx.Account.TotalEquity,
@@ -190,10 +204,14 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		riskConfig.BTCETHMaxPositionValueRatio,
 		riskConfig.AltcoinMaxPositionValueRatio,
 		decisionGateParams{
-			minRiskRewardRatio: riskConfig.MinRiskRewardRatio,
-			minPositionSize:    riskConfig.MinPositionSize,
-			minConfidence:      riskConfig.MinConfidence,
-			priceOf:            priceOf,
+			minRiskRewardRatio:    riskConfig.MinRiskRewardRatio,
+			minPositionSize:       riskConfig.MinPositionSize,
+			minConfidence:         riskConfig.MinConfidence,
+			priceOf:               priceOf,
+			maxRiskPerTradePct:    riskConfig.MaxRiskPerTradePct,
+			minStopATRMultiple:    riskConfig.MinStopATRMultiple,
+			requireStructuralStop: riskConfig.RequireStructuralStop,
+			checksOf:              checksOf,
 		},
 	)
 
@@ -375,10 +393,12 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	// valid decisions proceed and invalid ones are dropped with their
 	// reasons logged.
 	kept := make([]Decision, 0, len(decisions))
+	var dropped []DroppedDecision
 	for i := range decisions {
 		d := decisions[i]
 		if err := validateDecision(&d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, gates); err != nil {
 			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
+			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error()})
 			continue
 		}
 		kept = append(kept, d)
@@ -388,8 +408,9 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	}
 
 	return &FullDecision{
-		CoTTrace:  cotTrace,
-		Decisions: kept,
+		CoTTrace:         cotTrace,
+		Decisions:        kept,
+		DroppedDecisions: dropped,
 	}, nil
 }
 

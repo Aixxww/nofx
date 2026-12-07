@@ -16,6 +16,11 @@ import (
 // trustworthy price exists for the symbol.
 type priceLookup func(symbol string) (price float64, ok bool)
 
+// checksLookup resolves the symbol's code-computed primary-timeframe
+// checks (P42: ATR, swing points) from the market-data context. A nil
+// or not-OK result means the checks could not be computed.
+type checksLookup func(symbol string) *primaryChecks
+
 // decisionGateParams carries the strategy-configured validation inputs
 // that used to be hard-coded or fabricated inside the validator
 // (P32/#1/#29).
@@ -32,6 +37,22 @@ type decisionGateParams struct {
 	minPositionSize float64
 	// priceOf supplies real market prices for the risk/reward gate.
 	priceOf priceLookup
+	// P42 execution guards (all opt-in from the strategy's risk
+	// control; zero/false = off, in which case none of this runs and
+	// validation behaves exactly as before P42).
+	// maxRiskPerTradePct caps one open's stop-loss risk at this
+	// percent of equity by trimming the position size.
+	maxRiskPerTradePct float64
+	// minStopATRMultiple rejects stops closer than this multiple of
+	// the primary timeframe's ATR14.
+	minStopATRMultiple float64
+	// requireStructuralStop rejects stops that are not beyond the
+	// computed swing point (below swing_low long / above swing_high
+	// short).
+	requireStructuralStop bool
+	// checksOf supplies the code-computed checks the ATR/structural
+	// guards verify against.
+	checksOf checksLookup
 }
 
 func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
@@ -134,6 +155,71 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		// saved strategy always has the gate on at 50–100.)
 		if gates.minConfidence > 0 && d.Confidence < gates.minConfidence {
 			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
+		}
+
+		// P42 execution guards. Like the confidence gate they do not
+		// depend on take-profit, so they sit BEFORE the
+		// signalManagedExit early return. All three are opt-in; with
+		// none configured this block never runs. When any guard IS
+		// configured, verification data (current price, computed
+		// checks) must exist — fail-closed, same doctrine as the
+		// risk/reward gate: an unverifiable guard must not pass on
+		// invented data.
+		if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop {
+			entryPrice, ok := 0.0, false
+			if gates.priceOf != nil {
+				entryPrice, ok = gates.priceOf(d.Symbol)
+			}
+			if !ok || entryPrice <= 0 {
+				return fmt.Errorf("cannot verify execution guards for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
+			}
+			var stopDist float64
+			if d.Action == "open_long" {
+				stopDist = entryPrice - d.StopLoss
+			} else {
+				stopDist = d.StopLoss - entryPrice
+			}
+			if stopDist <= 0 {
+				return fmt.Errorf("for %s, stop loss %.4f is not beyond the current price %.4f, rejecting open", d.Action, d.StopLoss, entryPrice)
+			}
+			if gates.minStopATRMultiple > 0 || gates.requireStructuralStop {
+				var checks *primaryChecks
+				if gates.checksOf != nil {
+					checks = gates.checksOf(d.Symbol)
+				}
+				if checks == nil || !checks.OK {
+					return fmt.Errorf("cannot verify execution guards for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed)", d.Symbol)
+				}
+				if gates.minStopATRMultiple > 0 && stopDist < gates.minStopATRMultiple*checks.ATR14 {
+					return fmt.Errorf("%s stop distance %.4f is tighter than %.1f×ATR14(%s) %.4f, rejecting open (min_stop_atr_multiple)",
+						d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
+				}
+				if gates.requireStructuralStop {
+					if d.Action == "open_long" && !(d.StopLoss < checks.SwingLow) {
+						return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
+							d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
+					}
+					if d.Action == "open_short" && !(d.StopLoss > checks.SwingHigh) {
+						return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
+							d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
+					}
+				}
+			}
+			if gates.maxRiskPerTradePct > 0 {
+				// Risk-anchored sizing: the widest stop the budget
+				// allows decides the size, not the other way round.
+				// maxNotional × (stopDist/entryPrice) = budget.
+				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (stopDist / entryPrice)
+				if d.PositionSizeUSD > maxNotional {
+					if maxNotional < minPositionSize {
+						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at this stop distance, below the minimum position size %.2f USDT, rejecting open (max_risk_per_trade_pct)",
+							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
+					}
+					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at stop distance %.2f%%, trimming to %.2f USDT",
+						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, stopDist/entryPrice*100, maxNotional)
+					d.PositionSizeUSD = maxNotional
+				}
+			}
 		}
 		if signalManagedExit {
 			if d.TakeProfit != 0 {

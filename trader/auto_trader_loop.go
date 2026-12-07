@@ -191,6 +191,16 @@ func (at *AutoTrader) runCycle() error {
 			"Cycle skipped: no candidates after market-data/OI filters and no open positions; AI call skipped")
 	}
 
+	// P42: kernel-validation drops land in the execution log so a
+	// rejected open (confidence gate, structural stop, ...) is
+	// visible in the cycle record, not only in the container log.
+	if aiDecision != nil {
+		for _, dropped := range aiDecision.DroppedDecisions {
+			record.ExecutionLog = append(record.ExecutionLog,
+				fmt.Sprintf("✗ Dropped by kernel validation: %s %s — %s", dropped.Action, dropped.Symbol, dropped.Reason))
+		}
+	}
+
 	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
 	if aiDecision != nil {
 		record.SystemPrompt = aiDecision.SystemPrompt // Save system prompt

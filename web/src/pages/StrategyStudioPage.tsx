@@ -529,6 +529,12 @@ function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
     min_position_size: risk?.min_position_size ?? 12,
     min_risk_reward_ratio: risk?.min_risk_reward_ratio ?? 3,
     min_confidence: risk?.min_confidence ?? 78,
+    // P42 execution guards: pass through untouched (0/false = off).
+    // defaultRisk is the chokepoint every load/save path uses —
+    // omitting a field here would silently drop it on any save.
+    max_risk_per_trade_pct: risk?.max_risk_per_trade_pct ?? 0,
+    min_stop_atr_multiple: risk?.min_stop_atr_multiple ?? 0,
+    require_structural_stop: risk?.require_structural_stop ?? false,
   }
 }
 
@@ -3796,6 +3802,92 @@ export function StrategyStudioPage() {
                           className={`w-full rounded-lg border bg-nofx-bg px-3 py-2 text-sm text-nofx-text ${warnBorderClass('risk_control.min_confidence')}`}
                         />
                         {renderFieldWarnings('risk_control.min_confidence')}
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '单笔风险预算 %（0=关）',
+                            'Risk budget % per trade (0=off)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          step={0.1}
+                          value={risk.max_risk_per_trade_pct ?? 0}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ max_risk_per_trade_pct: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                max_risk_per_trade_pct: Math.min(
+                                  10,
+                                  Math.max(0, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                      </label>
+                      <label className="space-y-2">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '最小止损距离 ×ATR（0=关）',
+                            'Min stop distance ×ATR (0=off)'
+                          )}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={5}
+                          step={0.1}
+                          value={risk.min_stop_atr_multiple ?? 0}
+                          onChange={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({ min_stop_atr_multiple: value })
+                            }
+                          }}
+                          onBlur={(event) => {
+                            const value = Number(event.target.value)
+                            if (Number.isFinite(value)) {
+                              patchRisk({
+                                min_stop_atr_multiple: Math.min(
+                                  5,
+                                  Math.max(0, value)
+                                ),
+                              })
+                            }
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={risk.require_structural_stop ?? false}
+                          onChange={(event) => {
+                            patchRisk({
+                              require_structural_stop: event.target.checked,
+                            })
+                          }}
+                        />
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            '结构止损（止损须越过摆动点）',
+                            'Structural stop (beyond swing point)'
+                          )}
+                        </span>
                       </label>
                     </div>
                   </div>

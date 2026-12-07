@@ -156,6 +156,29 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		sb.WriteString("3. Write chain of thought first, then output structured JSON\n\n")
 	}
 
+	// 6b. Decision discipline (P42). These meta-rules exist because a
+	// production cycle showed the failure mode they target: the model
+	// computed a playbook condition, judged it "marginal", and waived
+	// it anyway — and fitted a stop to the minimum distance so the
+	// R:R gate would pass instead of placing it at the structural
+	// invalidation point. The thresholds themselves are unchanged;
+	// what is removed is the discounting.
+	sb.WriteString("# 🧭 Decision Discipline\n\n")
+	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
+	sb.WriteString("2. \"Marginal\", \"close enough\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure). Do not talk yourself past a failed hard condition.\n")
+	sb.WriteString("3. A failed SOFT condition (volume confirmation) does not have to kill the trade: open at no more than 50% of the size you would otherwise use, and state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
+	sb.WriteString("4. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
+	if riskControl.MaxRiskPerTradePct > 0 {
+		sb.WriteString(fmt.Sprintf("5. Size from the risk budget: position_size_usd ≈ (%.1f%% of equity) / (stop distance as a fraction of entry). The kernel trims any size whose stop-loss risk exceeds %.1f%% of equity.\n", riskControl.MaxRiskPerTradePct, riskControl.MaxRiskPerTradePct))
+	}
+	if riskControl.MinStopATRMultiple > 0 {
+		sb.WriteString(fmt.Sprintf("6. Kernel-enforced: a stop closer than %.1f × primary-timeframe ATR14 to the entry price is rejected.\n", riskControl.MinStopATRMultiple))
+	}
+	if riskControl.RequireStructuralStop {
+		sb.WriteString("7. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n")
+	}
+	sb.WriteString("\n")
+
 	// 7. Output format — schema spec stays in English (this is a parser
 	//    contract; reasoning copy is localized below).
 	writeOutputFormat(&sb, accountEquity, btcEthPosValueRatio, riskControl, singleSymbol, primarySymbol, zh)
@@ -740,6 +763,12 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		}
 		sb.WriteString(fmt.Sprintf("### %d. %s%s%s\n\n", displayedCount, coin.Symbol, sourceTags, patternMeta))
 		sb.WriteString(e.formatMarketData(marketData))
+		// P42: code-computed primary-timeframe checks (dist to EMA20
+		// in ATR, swing points, volume ratio) — the model cites these
+		// instead of hand-computing them.
+		if line := formatComputedChecks(computePrimaryChecks(marketData, e.config.Indicators.Klines.PrimaryTimeframe)); line != "" {
+			sb.WriteString(line)
+		}
 
 		if ctx.QuantDataMap != nil {
 			if quantData, hasQuant := ctx.QuantDataMap[coin.Symbol]; hasQuant {

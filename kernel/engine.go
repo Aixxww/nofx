@@ -169,6 +169,19 @@ type FullDecision struct {
 	// the cycle counts as a success.
 	Skipped    bool   `json:"-"`
 	SkipReason string `json:"-"`
+	// P42: decisions dropped by kernel validation, with reasons. The
+	// trader loop copies them into the cycle's execution log so a
+	// rejection (confidence gate, structural stop, ...) is visible
+	// in the record instead of only in the container log.
+	DroppedDecisions []DroppedDecision `json:"-"`
+}
+
+// DroppedDecision records one AI decision the kernel validation
+// rejected, with the gate's reason (P42).
+type DroppedDecision struct {
+	Action string
+	Symbol string
+	Reason string
 }
 
 // QuantData quantitative data structure (fund flow, position changes, price changes)

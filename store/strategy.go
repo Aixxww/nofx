@@ -237,6 +237,21 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.MinConfidence > MaxConfidence {
 		c.RiskControl.MinConfidence = MaxConfidence
 	}
+	// P42 execution guards: ceiling-clamped only. Zero means OFF and
+	// must stay reachable (the P41 audit showed a floor would
+	// silently re-enable a guard the user turned off).
+	if c.RiskControl.MaxRiskPerTradePct < 0 {
+		c.RiskControl.MaxRiskPerTradePct = 0
+	}
+	if c.RiskControl.MaxRiskPerTradePct > 10 {
+		c.RiskControl.MaxRiskPerTradePct = 10
+	}
+	if c.RiskControl.MinStopATRMultiple < 0 {
+		c.RiskControl.MinStopATRMultiple = 0
+	}
+	if c.RiskControl.MinStopATRMultiple > 5 {
+		c.RiskControl.MinStopATRMultiple = 5
+	}
 
 	// Clamp grid trading parameters (P32/#22). ClampLimits previously
 	// never looked at GridConfig at all: leverage, grid count,
@@ -1203,6 +1218,20 @@ type RiskControlConfig struct {
 	MinRiskRewardRatio float64 `json:"min_risk_reward_ratio"`
 	// Min AI confidence to open position (AI guided)
 	MinConfidence int `json:"min_confidence"`
+
+	// P42 execution guards (CODE ENFORCED, all opt-in: zero/false =
+	// off, and ClampLimits deliberately never floors them on — a
+	// strategy that does not set them trades exactly as before).
+	// MaxRiskPerTradePct caps one open's stop-loss risk at this
+	// percent of equity; the kernel trims the position size to fit.
+	MaxRiskPerTradePct float64 `json:"max_risk_per_trade_pct"`
+	// MinStopATRMultiple rejects opens whose stop is closer than
+	// this multiple of the primary timeframe's ATR14.
+	MinStopATRMultiple float64 `json:"min_stop_atr_multiple"`
+	// RequireStructuralStop rejects opens whose stop is not beyond
+	// the computed primary-timeframe swing point (below swing_low
+	// for longs, above swing_high for shorts).
+	RequireStructuralStop bool `json:"require_structural_stop"`
 }
 
 // NewStrategyStore creates a new StrategyStore
