@@ -40,16 +40,26 @@ func Get(symbol string) (*Data, error) {
 // fallback, and stays primary for other venues (its klines there are
 // exchange-specific).
 func preferBinanceDirect(exchange string) bool {
-	return strings.EqualFold(strings.TrimSpace(exchange), "binance")
+	exchange = strings.TrimSpace(exchange)
+	// "" defaults to binance, matching getKlinesFromCoinAnk and Get.
+	return exchange == "" || strings.EqualFold(exchange, "binance")
 }
 
 // getKlinesPreferBinance fetches klines Binance-direct first for
 // binance requests, falling back to CoinAnk on any error or empty
-// result; other exchanges go straight to CoinAnk as before.
+// result; other exchanges go straight to CoinAnk as before. The
+// fallback is logged (mirroring the P38 prompt path) so production
+// logs show which source actually served the execution path.
 func getKlinesPreferBinance(symbol, interval, exchange string, limit int) ([]Kline, error) {
 	if preferBinanceDirect(exchange) {
-		if klines, err := GetKlinesFromBinance(symbol, interval, limit); err == nil && len(klines) > 0 {
+		klines, err := GetKlinesFromBinance(symbol, interval, limit)
+		if err == nil && len(klines) > 0 {
 			return klines, nil
+		}
+		if err != nil {
+			logger.Infof("⚠️ Failed to get %s %s K-line from Binance: %v — falling back to CoinAnk", symbol, interval, err)
+		} else {
+			logger.Infof("⚠️ Empty %s %s K-line from Binance — falling back to CoinAnk", symbol, interval)
 		}
 	}
 	return getKlinesFromCoinAnk(symbol, interval, exchange, limit)

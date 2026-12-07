@@ -12,7 +12,7 @@ func TestP41PreferBinanceDirect(t *testing.T) {
 		" binance ":   true,
 		"okx":         false,
 		"hyperliquid": false,
-		"":            false,
+		"":            true, // defaults to binance, like Get / getKlinesFromCoinAnk
 	}
 	for in, want := range cases {
 		if got := preferBinanceDirect(in); got != want {

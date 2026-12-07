@@ -121,6 +121,20 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		if d.StopLoss <= 0 {
 			return fmt.Errorf("stop loss must be greater than 0")
 		}
+
+		// The confidence gate is the strategy's configured
+		// min_confidence — the same value written into the AI prompt
+		// (P41). It was prompt-only until now: the model was told
+		// "confidence ≥ N required" but nothing enforced it, so a
+		// self-reported 40 could open under a minimum of 80. The
+		// check sits BEFORE the signalManagedExit early return: it
+		// does not depend on take-profit, so signal-managed opens
+		// must not bypass it. (The kernel honors 0 = disabled, but
+		// strategy normalization floors min_confidence at 50, so a
+		// saved strategy always has the gate on at 50–100.)
+		if gates.minConfidence > 0 && d.Confidence < gates.minConfidence {
+			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
+		}
 		if signalManagedExit {
 			if d.TakeProfit != 0 {
 				return fmt.Errorf("take profit must be 0 when exits are signal-managed")
@@ -139,16 +153,6 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			if d.StopLoss <= d.TakeProfit {
 				return fmt.Errorf("for short positions, stop loss price must be greater than take profit price")
 			}
-		}
-
-		// The confidence gate is the strategy's configured
-		// min_confidence — the same value written into the AI prompt
-		// (P41). It was prompt-only until now: the model was told
-		// "confidence ≥ N required" but nothing enforced it, so a
-		// self-reported 40 could open under a minimum of 80. A
-		// configured value of 0 disables the gate.
-		if gates.minConfidence > 0 && d.Confidence < gates.minConfidence {
-			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
 		}
 
 		// The risk/reward gate is the strategy's configured

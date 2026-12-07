@@ -49,6 +49,23 @@ func TestP41ConfidenceGateDisabledAtZero(t *testing.T) {
 	}
 }
 
+// The gate must also fire for signal-managed opens: the validator's
+// signalManagedExit early return sits before the SL/TP checks, and
+// the confidence check must not be trapped behind it (audit fix).
+func TestP41ConfidenceGateAppliesToSignalManagedOpens(t *testing.T) {
+	d := p41OpenDecision(40)
+	d.TakeProfit = 0 // signal-managed opens carry no TP
+	gates := decisionGateParams{minConfidence: 80, minPositionSize: 12}
+	err := validateDecisionForMode(&d, 1000, 10, 10, 3, 3, true, gates)
+	if err == nil || !strings.Contains(err.Error(), "min_confidence") {
+		t.Fatalf("signal-managed conf 40 under min 80: err = %v, want min_confidence rejection", err)
+	}
+	d.Confidence = 90
+	if err := validateDecisionForMode(&d, 1000, 10, 10, 3, 3, true, gates); err != nil {
+		t.Fatalf("signal-managed conf 90: err = %v, want pass", err)
+	}
+}
+
 func TestP41ConfidenceGateOnlyAppliesToOpens(t *testing.T) {
 	d := Decision{Symbol: "SOLUSDT", Action: "close_long", Confidence: 0}
 	gates := decisionGateParams{minConfidence: 80, minPositionSize: 12}
