@@ -219,10 +219,17 @@ func (at *AutoTrader) runCycle() error {
 				record.CandidateMeta = make(map[string]store.CandidateMeta)
 			}
 			meta := record.CandidateMeta[sym]
-			if promptSet[sym] {
-				meta.Prompt = true
-			} else if reason := ctx.CandidateDrops[sym]; reason != "" {
+			// P40: a recorded drop reason wins over prompt membership,
+			// and Prompt requires actual market data — on a failed or
+			// 0-survivor cycle ctx.CandidateCoins may still list coins
+			// that never reached the prompt, and marking them
+			// prompt:true would invert the record's truth.
+			if reason := ctx.CandidateDrops[sym]; reason != "" {
 				meta.DropReason = reason
+			} else if promptSet[sym] {
+				if _, hasData := ctx.MarketDataMap[sym]; hasData {
+					meta.Prompt = true
+				}
 			}
 			record.CandidateMeta[sym] = meta
 		}
@@ -271,14 +278,19 @@ func (at *AutoTrader) runCycle() error {
 		return fmt.Errorf("failed to get AI decision: %w", err)
 	}
 
-	// AI succeeded — reset failure counter and deactivate safe mode
-	if at.consecutiveAIFailures > 0 {
-		at.logInfof("✅ AI recovered after %d consecutive failures", at.consecutiveAIFailures)
-	}
-	at.consecutiveAIFailures = 0
-	if at.isSafeMode() {
-		at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
-		at.setSafeMode(false, "")
+	// AI succeeded — reset failure counter and deactivate safe mode.
+	// P40: a Skipped cycle never contacted the AI endpoint, so it must
+	// not count as an AI recovery (it would mask a genuinely dead
+	// provider behind a stream of no-candidate cycles).
+	if aiDecision == nil || !aiDecision.Skipped {
+		if at.consecutiveAIFailures > 0 {
+			at.logInfof("✅ AI recovered after %d consecutive failures", at.consecutiveAIFailures)
+		}
+		at.consecutiveAIFailures = 0
+		if at.isSafeMode() {
+			at.logInfof("🛡️ SAFE MODE DEACTIVATED — AI is working again. Resuming normal trading.")
+			at.setSafeMode(false, "")
+		}
 	}
 
 	// // 5. Print system prompt

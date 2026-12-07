@@ -6,6 +6,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/mcp"
+	"nofx/provider/localdata"
 	"nofx/store"
 	"regexp"
 	"strings"
@@ -261,6 +262,12 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 		positionSymbols[pos.Symbol] = true
 	}
 
+	// P39: fetch-stage backstop for the OI value floor. The ai500
+	// selection screen already applied it before the limit; this net
+	// covers candidates from every other source, at the same
+	// strategy-configured value (default $5M).
+	oiFloorUSD := localdata.ResolveMinOIValueUSD(ai500SelectionParams(config.CoinSource).MinOIValueUSD)
+
 	for _, coin := range ctx.CandidateCoins {
 		if _, exists := ctx.MarketDataMap[coin.Symbol]; exists {
 			continue
@@ -273,7 +280,7 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 			continue
 		}
 
-		if skipLowOpenInterest(coin.Symbol, data, positionSymbols[coin.Symbol]) {
+		if skipLowOpenInterest(coin.Symbol, data, positionSymbols[coin.Symbol], oiFloorUSD) {
 			recordCandidateDrop(ctx, coin.Symbol, "oi_below_threshold")
 			continue
 		}
@@ -287,20 +294,21 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 
 // Missing OI must not empty the candidate list; a measured zero remains low OI.
 // Existing positions and xyz assets retain their existing exemptions.
-func skipLowOpenInterest(symbol string, data *market.Data, existingPosition bool) bool {
-	if existingPosition || market.IsXyzDexAsset(symbol) {
+// floorUSD is the strategy's resolved OI value floor (P39; <= 0 disables
+// the check). Before P39 the threshold was a hard-coded $15M here.
+func skipLowOpenInterest(symbol string, data *market.Data, existingPosition bool, floorUSD float64) bool {
+	if floorUSD <= 0 || existingPosition || market.IsXyzDexAsset(symbol) {
 		return false
 	}
 	if data.OpenInterest == nil {
 		logger.Infof("%s open interest unavailable; OI liquidity filter not evaluated", symbol)
 		return false
 	}
-	const minOIThresholdMillions = 15.0
 	if data.CurrentPrice > 0 {
 		oiValueInMillions := data.OpenInterest.Latest * data.CurrentPrice / 1_000_000
-		if oiValueInMillions < minOIThresholdMillions {
+		if oiValueInMillions < floorUSD/1_000_000 {
 			logger.Infof("%s OI value too low (%.2fM USD < %.1fM), skipping coin",
-				symbol, oiValueInMillions, minOIThresholdMillions)
+				symbol, oiValueInMillions, floorUSD/1_000_000)
 			return true
 		}
 	}
@@ -323,7 +331,14 @@ func recordCandidateDrop(ctx *Context, symbol, reason string) {
 }
 
 func pruneCandidateCoinsWithoutMarketData(ctx *Context) {
-	if ctx == nil || len(ctx.CandidateCoins) == 0 || len(ctx.MarketDataMap) == 0 {
+	// P40: the guard must be a nil check, not a length check.
+	// fetchMarketDataWithStrategy always allocates the map before
+	// filling it, so an EMPTY but non-nil map is precisely the
+	// 0-survivor case (every candidate dropped by the fetch/OI
+	// filters): pruning must still run so CandidateCoins empties,
+	// the P38 skip can fire, and drop reasons get recorded. The old
+	// length guard short-circuited exactly that case.
+	if ctx == nil || len(ctx.CandidateCoins) == 0 || ctx.MarketDataMap == nil {
 		return
 	}
 	kept := make([]CandidateCoin, 0, len(ctx.CandidateCoins))
@@ -413,24 +428,12 @@ func extractDecisions(response string) ([]Decision, error) {
 
 	jsonPart = fixMissingQuotes(jsonPart)
 
-	// P38: a fenced well-formed empty array is an explicit "no
-	// action" — checked separately because reJSONFence only matches
-	// arrays holding at least one object, so a fenced [] would
-	// otherwise fall through to the "no JSON array found" failure.
-	if reJSONFenceEmpty.MatchString(jsonPart) {
-		return []Decision{}, nil
-	}
-
+	// P40: the non-empty fence is checked FIRST. The P38 order let a
+	// fenced [] appearing anywhere in the reasoning prose (e.g. an
+	// example) shadow a real decision block later in the response
+	// when no <decision> tag was present.
 	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
 		jsonContent := strings.TrimSpace(m[1])
-		// P38: a well-formed empty array is an explicit "no action"
-		// answer, not a parse failure. Production cycles failed with
-		// "no JSON array found" when the model correctly returned []
-		// for a cycle with nothing to decide. (A MISSING or malformed
-		// array still fails below — see the P32/#51 note.)
-		if jsonContent == "[]" {
-			return []Decision{}, nil
-		}
 		jsonContent = compactArrayOpen(jsonContent)
 		jsonContent = fixMissingQuotes(jsonContent)
 		if err := validateJSONFormat(jsonContent); err != nil {
@@ -443,9 +446,18 @@ func extractDecisions(response string) ([]Decision, error) {
 		return decisions, nil
 	}
 
-	// P38: bare (unfenced) well-formed empty array — same explicit
-	// "no action" as the fenced case above.
-	if strings.TrimSpace(jsonPart) == "[]" {
+	// P38/P40: a fenced well-formed empty array is an explicit "no
+	// action" — checked only after the non-empty fence above, because
+	// reJSONFence requires at least one object and a fenced [] would
+	// otherwise fall through to the "no JSON array found" failure.
+	if reJSONFenceEmpty.MatchString(jsonPart) {
+		return []Decision{}, nil
+	}
+
+	// P38/P40: bare (unfenced) well-formed empty array — same explicit
+	// "no action". Whitespace-insensitive: "[ ]" and "[\n]" count,
+	// but only when they are the entire content.
+	if compact := strings.Join(strings.Fields(jsonPart), ""); compact == "[]" {
 		return []Decision{}, nil
 	}
 
@@ -552,6 +564,7 @@ func validateJSONFormat(jsonStr string) error {
 	}
 
 	if !reArrayHead.MatchString(trimmed) {
+
 		if strings.HasPrefix(trimmed, "[") && !strings.Contains(trimmed[:min(20, len(trimmed))], "{") {
 			return fmt.Errorf("not a valid decision array (must contain objects {}), actual content: %s", trimmed[:min(50, len(trimmed))])
 		}

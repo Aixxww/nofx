@@ -105,6 +105,10 @@ func (s *SignalScoreStore) initTables() error {
 			for _, stmt := range []string{
 				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS pattern_tags TEXT NOT NULL DEFAULT ''`,
 				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS board_side TEXT NOT NULL DEFAULT ''`,
+				// P40: P38's matured column was missed here; without it
+				// every SaveProgress on a pre-existing Postgres table
+				// fails (SQLite takes the AutoMigrate path below).
+				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS matured BOOLEAN NOT NULL DEFAULT FALSE`,
 			} {
 				if err := s.db.Exec(stmt).Error; err != nil {
 					return err
