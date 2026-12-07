@@ -69,11 +69,21 @@ func (s *Server) handleKlines(c *gin.Context) {
 			return
 		}
 	default:
-		// Crypto exchanges via CoinAnk
+		// Crypto exchanges. Binance is served straight from Binance's own
+		// public futures API (authoritative, no aggregator in between);
+		// CoinAnk remains as its fallback and still serves other exchanges.
 		symbol = market.Normalize(symbol)
-		klines, err = s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+		if exchangeLower == "binance" {
+			klines, err = market.GetKlinesFromBinance(symbol, interval, limit)
+			if err != nil || len(klines) == 0 {
+				logger.Warnf("⚠️ Direct Binance klines unavailable for %s (err=%v, bars=%d); falling back to CoinAnk", symbol, err, len(klines))
+				klines, err = s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+			}
+		} else {
+			klines, err = s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+		}
 		if err != nil {
-			SafeInternalError(c, "Get klines from CoinAnk", err)
+			SafeInternalError(c, "Get klines", err)
 			return
 		}
 	}

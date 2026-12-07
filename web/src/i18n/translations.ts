@@ -1341,6 +1341,7 @@ export const translations = {
         unavailableDot: '○ unavailable',
         liveDot: '● live',
         syncDot: '○ sync',
+        fallbackDot: '○ Binance · 1m refresh',
         unavailableFor:
           'Cost map unavailable for {symbol}. {error} No automatic retry.',
         noDerivatives:
@@ -3853,6 +3854,7 @@ export const translations = {
         unavailableDot: '○ 不可用',
         liveDot: '● 实时',
         syncDot: '○ 同步中',
+        fallbackDot: '○ 币安 · 每分钟刷新',
         unavailableFor: '{symbol} 的成本图不可用。{error} 不会自动重试。',
         noDerivatives:
           '{symbol} 无衍生品市场——成本/强平图仅覆盖币安 USDT 永续合约。',
@@ -6307,6 +6309,7 @@ export const translations = {
         unavailableDot: '○ unavailable',
         liveDot: '● live',
         syncDot: '○ sync',
+        fallbackDot: '○ Binance · 1m refresh',
         unavailableFor:
           'Peta biaya tidak tersedia untuk {symbol}. {error} Tidak ada percobaan ulang otomatis.',
         noDerivatives:

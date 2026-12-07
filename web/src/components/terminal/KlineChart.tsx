@@ -16,6 +16,10 @@ const drnd = (a: number, b: number) => a + Math.random() * (b - a)
  * interval). Resolves crypto majors to the main dex and synthetic markets to
  * the `xyz:` builder dex, matching the order book.
  *
+ * Coins Binance lists but Hyperliquid does not (e.g. BULLA) fall back to
+ * Binance klines: no WS bar, the seed resyncs every 60s and the status dot
+ * says so.
+ *
  * Real OHLC only — no synthetic data.
  */
 
@@ -48,13 +52,32 @@ function KlineChartSession({ symbol, height = 360, fill = false, demo = false }:
     t(`p14.kline.${key}`, language, params)
   const base = baseSymbol(symbol || '')
   const coin = /^xyz:/i.test(symbol) ? `xyz:${base}` : base
+  const isXyz = /^xyz:/i.test(symbol)
 
   // history seed (resynced occasionally; the WS carries the live bar)
-  const { data: seed, isLoading, error } = useSWR(
-    coin && !demo ? ['kline', coin, INTERVAL] : null,
+  const { data: hlSeed, isLoading: hlLoading, error: hlError } = useSWR(
+    coin && !demo ? ['kline', 'hyperliquid', coin, INTERVAL] : null,
     () => api.getKlines(coin, INTERVAL, 'hyperliquid', MAX_BARS, true),
     { refreshInterval: 60000, revalidateOnFocus: false, shouldRetryOnError: false, keepPreviousData: false },
   )
+
+  // Binance fallback: many coins trade on Binance but are not listed on
+  // Hyperliquid at all (e.g. BULLA), so the HL seed errors out or comes
+  // back empty. Serve those from Binance klines instead — the seed then
+  // resyncs every 60s and there is no per-second WS bar, which the header
+  // status dot states honestly. xyz synthetics exist only on Hyperliquid,
+  // so they never fall back.
+  const hlMissing =
+    !demo && !isXyz && !!coin && (hlError != null || (hlSeed != null && hlSeed.length === 0))
+  const { data: bnSeed, isLoading: bnLoading, error: bnError } = useSWR(
+    hlMissing ? ['kline', 'binance', base, INTERVAL] : null,
+    () => api.getKlines(`${base}USDT`, INTERVAL, 'binance', MAX_BARS, true),
+    { refreshInterval: 60000, revalidateOnFocus: false, shouldRetryOnError: false, keepPreviousData: false },
+  )
+  const fallbackActive = !!bnSeed?.length
+  const seed = fallbackActive ? bnSeed : hlSeed
+  const error = fallbackActive ? null : hlMissing ? (bnError ?? null) : hlError
+  const isLoading = fallbackActive ? false : hlMissing ? bnLoading : hlLoading
 
   // synthetic showcase candles — a fast, gently rising series
   const [demoCandles, setDemoCandles] = useState<Kline[]>([])
@@ -128,7 +151,7 @@ function KlineChartSession({ symbol, height = 360, fill = false, demo = false }:
   const [wsLive, setWsLive] = useState(false)
   const pending = useRef<Kline | null>(null)
   useEffect(() => {
-    if (!coin || demo) return
+    if (!coin || demo || fallbackActive) return
     setLiveBar(null)
     setWsLive(false)
     pending.current = null
@@ -181,7 +204,7 @@ function KlineChartSession({ symbol, height = 360, fill = false, demo = false }:
       }
       ws?.close()
     }
-  }, [coin, demo])
+  }, [coin, demo, fallbackActive])
 
   // merge the live bar into the seeded history
   const realCandles = useMemo(() => {
@@ -207,7 +230,7 @@ function KlineChartSession({ symbol, height = 360, fill = false, demo = false }:
         <span className="tm-px" style={{ fontSize: 11 }}>{base || tk('market')}</span>
         <span className="tm-sc">{tk('liveCandles', { interval: INTERVAL })}</span>
         <span className="tm-sc" style={{ marginLeft: 'auto', color: live ? 'var(--tm-up)' : 'var(--tm-muted)' }}>
-          {error && !demo ? t('p14.cost.unavailableDot', language) : live ? t('p14.cost.liveDot', language) : isLoading || candles.length ? t('p14.cost.syncDot', language) : '○ —'}
+          {error && !demo ? t('p14.cost.unavailableDot', language) : fallbackActive ? t('p14.cost.fallbackDot', language) : live ? t('p14.cost.liveDot', language) : isLoading || candles.length ? t('p14.cost.syncDot', language) : '○ —'}
         </span>
       </div>
       {last > 0 && (

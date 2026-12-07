@@ -104,6 +104,14 @@ func getKlinesFromCoinAnk(symbol, interval, exchange string, limit int) ([]Kline
 	return klines, nil
 }
 
+// GetKlinesFromBinance fetches recent klines directly from the Binance
+// USD-M futures public API — no third-party aggregator involved. It backs
+// the REST /klines endpoint for exchange=binance so symbols Binance lists
+// are served from the authoritative source.
+func GetKlinesFromBinance(symbol, interval string, limit int) ([]Kline, error) {
+	return NewAPIClient().GetKlines(Normalize(symbol), interval, limit)
+}
+
 // getKlinesFromHyperliquid fetches kline data from Hyperliquid API for xyz dex assets
 func getKlinesFromHyperliquid(symbol, interval string, limit int) ([]Kline, error) {
 	// Pass the symbol AS-IS to GetCandles. It internally calls FormatCoinForAPI
