@@ -536,6 +536,7 @@ function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
     min_stop_atr_multiple: risk?.min_stop_atr_multiple ?? 0,
     require_structural_stop: risk?.require_structural_stop ?? false,
     guard_pricing_mode: risk?.guard_pricing_mode ?? false,
+    p43_hard_gates: risk?.p43_hard_gates ?? false,
   }
 }
 
@@ -3905,6 +3906,24 @@ export function StrategyStudioPage() {
                             language,
                             '计价模式（结构/RR 不达标时按结构风险距离压仓位，不拒单）',
                             'Pricing mode (size by structural risk distance instead of rejecting)'
+                          )}
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={risk.p43_hard_gates ?? false}
+                          onChange={(event) => {
+                            patchRisk({
+                              p43_hard_gates: event.target.checked,
+                            })
+                          }}
+                        />
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(
+                            language,
+                            'P43 硬门（H1-H8 入场规则由内核强制校验，多头开仓）',
+                            'P43 hard gates (kernel enforces the H1-H8 entry rules, long opens)'
                           )}
                         </span>
                       </label>

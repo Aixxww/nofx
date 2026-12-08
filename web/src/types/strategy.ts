@@ -235,6 +235,7 @@ export interface RiskControlConfig {
   min_stop_atr_multiple?: number;     // Reject stops closer than this × primary-timeframe ATR14
   require_structural_stop?: boolean;  // Reject stops not beyond the computed swing point
   guard_pricing_mode?: boolean;       // P42.3: price structural/R:R breaches by size instead of rejecting
+  p43_hard_gates?: boolean;           // P43: kernel-enforce the H1-H8 entry rules for long opens
 }
 
 // --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---

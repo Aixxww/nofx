@@ -197,6 +197,16 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 		return nil
 	}
+	// P43: screener metadata (board side, pattern tags) for the H1
+	// gate, from the same candidate list the prompt rendered.
+	candidateMetaOf := func(symbol string) (candidateMeta, bool) {
+		for _, coin := range ctx.CandidateCoins {
+			if coin.Symbol == symbol || market.Normalize(coin.Symbol) == market.Normalize(symbol) {
+				return candidateMeta{BoardSide: coin.BoardSide, PatternTags: coin.PatternTags}, true
+			}
+		}
+		return candidateMeta{}, false
+	}
 	decision, err := parseFullDecisionResponse(
 		aiResponse,
 		ctx.Account.TotalEquity,
@@ -214,6 +224,8 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			requireStructuralStop: riskConfig.RequireStructuralStop,
 			guardPricingMode:      riskConfig.GuardPricingMode,
 			checksOf:              checksOf,
+			p43HardGates:          riskConfig.P43HardGates,
+			candidateMetaOf:       candidateMetaOf,
 		},
 	)
 

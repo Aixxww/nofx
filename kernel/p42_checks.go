@@ -29,6 +29,21 @@ type primaryChecks struct {
 	VolRatio   float64 // last completed bar volume / mean of prior bars
 	VolBars    int     // how many prior bars the volume mean covers
 	OK         bool
+
+	// P43: higher-timeframe facts the H-gates enforce and the prompt
+	// cites. HTFOK=false means the 4h or 1h series was too short to
+	// judge alignment; the P43 gates fail closed on it. Alignment is
+	// defined exactly as the prompt states it: current price above
+	// the timeframe's EMA20 AND that EMA20 above its EMA50.
+	HTFOK        bool
+	Aligned4h    bool
+	Aligned1h    bool
+	Dist1hATR    float64  // (price − 1h EMA20) / 1h ATR14, signed
+	RSI1h        float64  // tail of the 1h RSI14 series; 0 = unknown
+	OIChange1h   *float64 // percent; nil when OI history unavailable
+	OIChange4h   *float64
+	FundingRate  float64
+	FundingKnown bool
 }
 
 // resolvePrimaryTimeframe returns the effective primary timeframe for a
@@ -86,7 +101,52 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 		VolBars:   volBars,
 	}
 	c.OK = c.SwingLow > 0 && c.SwingHigh > 0
+
+	// P43 higher-timeframe block. Independent of the primary series:
+	// a missing/short 4h or 1h series leaves HTFOK=false rather than
+	// failing the whole checks struct (pre-P43 consumers only need
+	// the primary fields).
+	if s4, ok4 := data.TimeframeData["4h"]; ok4 && s4 != nil {
+		if s1, ok1 := data.TimeframeData["1h"]; ok1 && s1 != nil {
+			a4, okA := tfAlignment(data.CurrentPrice, s4)
+			a1, okB := tfAlignment(data.CurrentPrice, s1)
+			if okA && okB && s1.ATR14 > 0 {
+				c.HTFOK = true
+				c.Aligned4h = a4
+				c.Aligned1h = a1
+				e20 := s1.EMA20Values[len(s1.EMA20Values)-1]
+				c.Dist1hATR = (data.CurrentPrice - e20) / s1.ATR14
+				if n := len(s1.RSI14Values); n > 0 {
+					c.RSI1h = s1.RSI14Values[n-1]
+				}
+			}
+		}
+	}
+	if data.OpenInterest != nil {
+		c.OIChange1h = data.OpenInterest.ChangePct1h
+		c.OIChange4h = data.OpenInterest.ChangePct4h
+	}
+	c.FundingRate = data.FundingRate
+	c.FundingKnown = data.FundingRateKnown
 	return c
+}
+
+// tfAlignment reports whether price sits above the series' EMA20
+// and that EMA20 sits above its EMA50 (both tail values). ok=false
+// when either EMA series is missing or degenerate.
+func tfAlignment(price float64, s *market.TimeframeSeriesData) (aligned bool, ok bool) {
+	if s == nil || price <= 0 {
+		return false, false
+	}
+	n20, n50 := len(s.EMA20Values), len(s.EMA50Values)
+	if n20 == 0 || n50 == 0 {
+		return false, false
+	}
+	e20, e50 := s.EMA20Values[n20-1], s.EMA50Values[n50-1]
+	if e20 <= 0 || e50 <= 0 {
+		return false, false
+	}
+	return price > e20 && e20 > e50, true
 }
 
 // recentPivotLow returns the most recent pivot low (a bar whose low
@@ -170,7 +230,18 @@ func formatComputedChecks(c *primaryChecks) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Computed checks (%s, code-calculated — cite these, do not recompute): dist_to_ema20 = %+.2f ATR | swing_low = %s | swing_high = %s | last_completed_bar volume ratio = %.2f (vs %d-bar mean) | atr14 = %s\n",
+	sb.WriteString(fmt.Sprintf("Computed checks (%s, code-calculated — cite these, do not recompute): dist_to_ema20 = %+.2f ATR | swing_low = %s | swing_high = %s | last_completed_bar volume ratio = %.2f (vs %d-bar mean) | atr14 = %s",
 		c.Timeframe, c.DistATR, formatCompactPrice(c.SwingLow), formatCompactPrice(c.SwingHigh), c.VolRatio, c.VolBars, formatCompactPrice(c.ATR14)))
+	if c.HTFOK {
+		yn := func(b bool) string {
+			if b {
+				return "yes"
+			}
+			return "no"
+		}
+		sb.WriteString(fmt.Sprintf(" | 4h_aligned = %s | 1h_aligned = %s | 1h dist_to_ema20 = %+.2f ATR | 1h RSI14 = %.1f",
+			yn(c.Aligned4h), yn(c.Aligned1h), c.Dist1hATR, c.RSI1h))
+	}
+	sb.WriteString("\n")
 	return sb.String()
 }

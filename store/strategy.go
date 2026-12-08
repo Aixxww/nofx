@@ -1246,6 +1246,14 @@ type RiskControlConfig struct {
 	// must justify sub-threshold geometry in its reasoning; the
 	// kernel records an audit note for every priced admission.
 	GuardPricingMode bool `json:"guard_pricing_mode"`
+	// P43HardGates (P43) turns the prompt's H1-H8 entry rules into
+	// kernel rejections for long opens: board/pattern hygiene,
+	// higher-timeframe (4h/1h) EMA alignment, primary-timeframe
+	// extension bounds, 1h extension and RSI ceilings, OI
+	// participation, the volume-chasing block, a structural stop
+	// (hard even under GuardPricingMode) and an extreme-funding cap.
+	// Opt-in like the other guards; off = pre-P43 behavior.
+	P43HardGates bool `json:"p43_hard_gates"`
 }
 
 // NewStrategyStore creates a new StrategyStore

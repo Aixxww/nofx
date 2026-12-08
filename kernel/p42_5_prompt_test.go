@@ -24,10 +24,10 @@ func TestP425VolumeDoctrineInPrompt(t *testing.T) {
 		"is CONTEXT, not a grade",
 		"healthy shape of a pullback",
 		"distribution, not a dip",
-		"a breakout on a quiet bar (ratio < 0.6) is unconfirmed",
+		"on a quiet bar (ratio < 0.6) is unconfirmed",
 		"Chasing guard",
 		"worst forward record of any volume regime",
-		"(a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / expanding >= 1.0)",
+		"(a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5)",
 		"An open whose reasoning lacks (a)-(c) is an audit failure",
 	} {
 		if !strings.Contains(prompt, want) {

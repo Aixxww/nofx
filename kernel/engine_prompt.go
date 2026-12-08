@@ -165,9 +165,9 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	// what is removed is the discounting.
 	sb.WriteString("# 🧭 Decision Discipline\n\n")
 	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
-	sb.WriteString("2. \"Marginal\", \"close enough\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure). Do not talk yourself past a failed hard condition.\n")
-	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its 14-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries: a quiet bar (ratio < 1.0) while price pulls back toward EMA20 is the healthy shape of a pullback — do NOT treat it as a failed condition and do NOT halve size for it. A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries: the breakout bar must show expansion (ratio ≥ 1.0); a breakout on a quiet bar (ratio < 0.6) is unconfirmed — soft fail. A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
-	sb.WriteString("4. Chasing guard: if the volume ratio is between 1.0 and 1.5 AND price is actively pushing AWAY from EMA20 (rising extension, not a pullback toward it), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime. Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / expanding >= 1.0), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n")
+	sb.WriteString("2. \"Marginal\", \"close enough\", \"early recovery\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure, timeframe alignment, OI). Do not talk yourself past a failed hard condition, and never trade around one by cutting size.\n")
+	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its 14-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries: a quiet bar (ratio < 1.0) while price pulls back toward EMA20 is the healthy shape of a pullback — do NOT treat it as a failed condition and do NOT halve size for it. A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries: a tight post-breakout consolidation holding above the breakout level on quiet/normal volume (ratio < 1.0) is healthy — no penalty; a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5); a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail; a bar in the 1.0-1.5 band is NOT breakout confirmation (see rule 4). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
+	sb.WriteString("4. Chasing guard (HARD): if the volume ratio is between 1.0 and 1.5 AND price is extended above EMA20 (dist_to_ema20 > +0.5 ATR, or the last completed bar closed green pushing farther away from EMA20), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime (31% positive at both 1h and 4h). The kernel rejects such opens outright; do not submit them. Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n")
 	sb.WriteString("5. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
 	// P42.1: the conditional items use a running counter (enabling
 	// only one guard must not print a gapped list like 1,2,3,4,7)
@@ -194,7 +194,12 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		disciplineNo++
 	}
 	if riskControl.RequireStructuralStop {
-		if riskControl.GuardPricingMode {
+		if riskControl.P43HardGates {
+			// P43: the structural stop is kernel-rejected again
+			// (H7) — the pricing wording below would contradict
+			// the gate.
+			sb.WriteString(fmt.Sprintf("%d. Kernel-enforced (P43 H7): a long stop must sit strictly below the printed swing_low and a short stop above the printed swing_high — rejected outright, NOT priced, even under pricing mode.\n", disciplineNo))
+		} else if riskControl.GuardPricingMode {
 			// P42.4: pricing mode supersedes the structural veto (see
 			// the PRICING MODE rule below); printing the veto text
 			// here contradicted it.
@@ -204,7 +209,17 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		}
 		disciplineNo++
 	}
-	if riskControl.GuardPricingMode {
+	if riskControl.GuardPricingMode && riskControl.P43HardGates {
+		// P43: pricing mode survives only as the ATR-floor /
+		// risk-budget sizing mechanism; the H-gates reject in code
+		// and a sub-threshold R:R is a hard rejection again (H7).
+		if riskControl.MinRiskRewardRatio > 0 {
+			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. PRICING MODE now governs only position sizing: the kernel prices size by the risk distance floored at the ATR distance when configured, and trims to the risk budget. An R:R below %s is rejected outright (P43 H7). Rule 5 applies in full: place the stop at the structural point.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio)))
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. PRICING MODE now governs only position sizing (ATR floor and risk-budget clamp). Rule 5 applies in full: place the stop at the structural point.\n", disciplineNo))
+		}
+		disciplineNo++
+	} else if riskControl.GuardPricingMode {
 		// P42.3: pricing mode replaces the structural/R:R vetoes with
 		// risk pricing. The model must know fitting a stop inward no
 		// longer buys a passing grade — it buys a smaller position —
@@ -214,6 +229,10 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		} else {
 			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. Rule 5 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(rrPricingHardFloor)))
 		}
+		disciplineNo++
+	}
+	if riskControl.P43HardGates && !riskControl.GuardPricingMode {
+		sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED. Do not submit opens that fail any H-rule.\n", disciplineNo))
 		disciplineNo++
 	}
 	sb.WriteString("\n")
@@ -446,7 +465,13 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	// A configured ratio of 0 disables the risk/reward gate (kernel
 	// validation skips it too) — don't print a meaningless "≥1:0.0" line.
 	if riskControl.MinRiskRewardRatio > 0 {
-		if riskControl.GuardPricingMode {
+		if riskControl.GuardPricingMode && riskControl.P43HardGates {
+			// P43: with the hard gates on, pricing mode no longer
+			// admits a sub-threshold R:R (H7) — the configured ratio
+			// is a hard gate again, and the structural stop is
+			// kernel-rejected rather than priced.
+			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f hard (P43: pricing mode does NOT admit sub-threshold R:R; structural stop is kernel-enforced)\n", riskControl.MinRiskRewardRatio))
+		} else if riskControl.GuardPricingMode {
 			// P42.4: under pricing mode the configured ratio is a
 			// pricing threshold, not a hard gate — printing it as
 			// code-enforced contradicted the PRICING MODE rule.
@@ -454,6 +479,9 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		} else {
 			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f (take_profit / stop_loss)\n", riskControl.MinRiskRewardRatio))
 		}
+	}
+	if riskControl.P43HardGates {
+		sb.WriteString("- P43 Entry Gates (long opens, kernel-validated against the printed Computed checks): board/pattern hygiene (H1), 4h+1h EMA alignment (H2), primary-timeframe extension bounds (H3), 1h extension/RSI ceilings (H4), OI participation (H5), volume-chasing block (H6), structural stop (H7), extreme-funding cap (H8)\n")
 	}
 	if zh {
 		sb.WriteString(fmt.Sprintf("- Min Confidence: ≥%d to open position\n\n", riskControl.MinConfidence))
@@ -480,14 +508,14 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
 		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. higher-timeframe misalignment, an unconfirmed quiet-bar breakout), halve the size you would otherwise take.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	} else {
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
 		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. higher-timeframe misalignment, an unconfirmed quiet-bar breakout), halve the size you would otherwise take.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	}
@@ -1028,7 +1056,7 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 
 		if indicators.EnableFundingRate {
 			if data.FundingRateKnown {
-				sb.WriteString(fmt.Sprintf("Funding Rate: %.2e\n\n", data.FundingRate))
+				sb.WriteString(fmt.Sprintf("Funding Rate: %.4f%% per 8h (%.2e)\n\n", data.FundingRate*100, data.FundingRate))
 			} else {
 				sb.WriteString("Funding Rate: unavailable (not a measured zero)\n\n")
 			}

@@ -21,6 +21,19 @@ type priceLookup func(symbol string) (price float64, ok bool)
 // or not-OK result means the checks could not be computed.
 type checksLookup func(symbol string) *primaryChecks
 
+// candidateMeta carries the screener metadata (AI500 board side and
+// pattern tags) the prompt prints for a candidate; the P43 H1 gate
+// verifies long opens against it.
+type candidateMeta struct {
+	BoardSide   string
+	PatternTags []string
+}
+
+// candidateMetaLookup resolves screener metadata by symbol. ok=false
+// means the symbol was not among this cycle's candidates (the H1
+// gate then has nothing to check and does not block on metadata).
+type candidateMetaLookup func(symbol string) (candidateMeta, bool)
+
 // decisionGateParams carries the strategy-configured validation inputs
 // that used to be hard-coded or fabricated inside the validator
 // (P32/#1/#29).
@@ -60,12 +73,126 @@ type decisionGateParams struct {
 	// checksOf supplies the code-computed checks the ATR/structural
 	// guards verify against.
 	checksOf checksLookup
+	// p43HardGates (P43) enforces the prompt's H1-H8 entry rules in
+	// the kernel for long opens (see validateP43LongGates). Opt-in
+	// from the strategy's risk control; false = no P43 block runs.
+	p43HardGates bool
+	// candidateMetaOf supplies screener board/pattern metadata for
+	// the H1 gate.
+	candidateMetaOf candidateMetaLookup
 }
 
 // rrPricingHardFloor is the R:R below which even guard pricing mode
 // rejects an open outright: the take-profit cannot repay even 1.2x
 // the stop risk, so there is no geometry worth pricing.
 const rrPricingHardFloor = 1.2
+
+// P43 hard-gate thresholds. These mirror the prompt's H-rules
+// (entry standards) at their Playbook-B bounds; see the P43 block in
+// validateDecisionForMode for why the kernel uses the looser bound.
+const (
+	p43DistATRMin      = -0.8 // H3: below this a "pullback" is a breakdown
+	p43DistATRMax      = 1.8  // H3: Playbook-B extension ceiling (primary TF)
+	p43Dist1hATRMax    = 2.5  // H4: Playbook-B 1h extension ceiling
+	p43RSI1hMax        = 78.0 // H4: Playbook-B 1h RSI ceiling
+	p43OI1hHardDropPct = -1.0 // H5: 1h OI falling faster than this rejects
+	p43ChaseVolMin     = 1.0  // H6: chasing band lower edge (inclusive)
+	p43ChaseVolMax     = 1.5  // H6: chasing band upper edge (exclusive)
+	p43ChaseDistMin    = 0.5  // H6: ...while price is extended beyond this
+	p43FundingMax      = 0.0005
+)
+
+// validateP43LongGates enforces the H1-H8 entry rules for one long
+// open. Verification data (current price, computed checks) must
+// exist — fail-closed, the same doctrine as the P42 guards: a gate
+// that cannot be verified must not pass on invented data. (H7's R:R
+// half is enforced by the configured min_risk_reward_ratio gate
+// below; H8's soft-fail cap and the confidence rubric are
+// reasoning-side duties the kernel cannot observe, so they stay
+// prompt-only.)
+func validateP43LongGates(d *Decision, gates decisionGateParams) error {
+	// H1: board & pattern hygiene, from the screener metadata the
+	// prompt printed. A symbol that was not a candidate this cycle
+	// has no metadata; H1 then does not block (the remaining gates
+	// still apply).
+	if gates.candidateMetaOf != nil {
+		if meta, ok := gates.candidateMetaOf(d.Symbol); ok {
+			if meta.BoardSide == "short" {
+				return fmt.Errorf("%s is a short-board candidate, rejecting long open (P43 H1 board gate)", d.Symbol)
+			}
+			for _, tag := range meta.PatternTags {
+				if tag == "overheated" {
+					return fmt.Errorf("%s carries the overheated pattern tag, rejecting open (P43 H1 pattern gate)", d.Symbol)
+				}
+			}
+		}
+	}
+	entryPrice, ok := 0.0, false
+	if gates.priceOf != nil {
+		entryPrice, ok = gates.priceOf(d.Symbol)
+	}
+	if !ok || entryPrice <= 0 {
+		return fmt.Errorf("cannot verify P43 gates for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
+	}
+	var checks *primaryChecks
+	if gates.checksOf != nil {
+		checks = gates.checksOf(d.Symbol)
+	}
+	if checks == nil || !checks.OK {
+		return fmt.Errorf("cannot verify P43 gates for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed, H3)", d.Symbol)
+	}
+	// H2: higher-timeframe alignment (4h and 1h: price above EMA20,
+	// EMA20 above EMA50). "Early recovery" is a hard fail — the
+	// pre-P43 prompt waived it at half size and that waiver produced
+	// the system's core loser signature.
+	if !checks.HTFOK {
+		return fmt.Errorf("cannot verify P43 gates for %s: 4h/1h series unavailable for alignment check, rejecting open (fail-closed, H2)", d.Symbol)
+	}
+	if !checks.Aligned4h || !checks.Aligned1h {
+		return fmt.Errorf("%s higher-timeframe misalignment (4h_aligned=%v, 1h_aligned=%v), rejecting open (P43 H2)", d.Symbol, checks.Aligned4h, checks.Aligned1h)
+	}
+	// H3: primary-timeframe extension bounds.
+	if checks.DistATR < p43DistATRMin || checks.DistATR > p43DistATRMax {
+		return fmt.Errorf("%s dist_to_ema20 %+.2f ATR outside the P43 H3 bounds [%.1f, +%.1f], rejecting open", d.Symbol, checks.DistATR, p43DistATRMin, p43DistATRMax)
+	}
+	// H4: 1h extension and RSI ceilings.
+	if checks.Dist1hATR > p43Dist1hATRMax {
+		return fmt.Errorf("%s 1h dist_to_ema20 %+.2f ATR exceeds the P43 H4 ceiling +%.1f, rejecting open", d.Symbol, checks.Dist1hATR, p43Dist1hATRMax)
+	}
+	if checks.RSI1h > p43RSI1hMax {
+		return fmt.Errorf("%s 1h RSI14 %.1f exceeds the P43 H4 ceiling %.0f, rejecting open", d.Symbol, checks.RSI1h, p43RSI1hMax)
+	}
+	// H5: OI participation. Unavailable OI history (nil) does not
+	// block here — the prompt treats it as a soft fail; what the
+	// kernel blocks is measured OI bleeding into the entry.
+	if checks.OIChange1h != nil {
+		oi1 := *checks.OIChange1h
+		if oi1 <= p43OI1hHardDropPct {
+			return fmt.Errorf("%s 1h OI change %.2f%% is a hard bleed, rejecting open (P43 H5)", d.Symbol, oi1)
+		}
+		if oi1 <= 0 && checks.OIChange4h != nil && *checks.OIChange4h <= 0 {
+			return fmt.Errorf("%s OI falling on both horizons (1h %.2f%%, 4h %.2f%%), rejecting open (P43 H5)", d.Symbol, oi1, *checks.OIChange4h)
+		}
+	}
+	// H6: volume-chasing block — the 1.0-1.5 ratio band while price
+	// is extended above EMA20 was the worst forward bucket in the
+	// system's own matured-candidate study.
+	if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR > p43ChaseDistMin {
+		return fmt.Errorf("%s volume ratio %.2f in the chasing band [%.1f, %.1f) with dist_to_ema20 %+.2f ATR, rejecting open (P43 H6)", d.Symbol, checks.VolRatio, p43ChaseVolMin, p43ChaseVolMax, checks.DistATR)
+	}
+	// H7: structural stop — hard even under guard pricing mode.
+	// (Pricing still applies to the ATR floor and the risk-budget
+	// clamp; what P43 removes is the license to fit a stop inside
+	// the swing point.)
+	if !(d.StopLoss < checks.SwingLow) {
+		return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (P43 H7 structural stop)", d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
+	}
+	// H8: extreme positive funding against longs.
+	if checks.FundingKnown && checks.FundingRate >= p43FundingMax {
+		return fmt.Errorf("%s funding rate %.4f%% is extreme against longs, rejecting open (P43 H8)", d.Symbol, checks.FundingRate*100)
+	}
+	return nil
+}
 
 func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
 	for i := range decisions {
@@ -167,6 +294,20 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		// saved strategy always has the gate on at 50–100.)
 		if gates.minConfidence > 0 && d.Confidence < gates.minConfidence {
 			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
+		}
+
+		// P43 hard gates (H1-H8). Like the confidence gate they do
+		// not depend on take-profit, so they run BEFORE the
+		// signalManagedExit early return. Long opens only: the
+		// H-rules encode the long playbooks' entry geometry (the
+		// short side has no playbook yet). All thresholds are the
+		// prompt's Playbook-B (looser) bounds where the playbooks
+		// differ — the kernel cannot tell which playbook the model
+		// claims, so the tighter Playbook-A bounds stay prompt-side.
+		if gates.p43HardGates && d.Action == "open_long" {
+			if err := validateP43LongGates(d, gates); err != nil {
+				return err
+			}
 		}
 
 		// P42 execution guards. Like the confidence gate they do not
@@ -342,7 +483,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					riskRewardRatio, rrPricingHardFloor, entryPrice, d.StopLoss, d.TakeProfit)
 			}
 			if riskRewardRatio < gates.minRiskRewardRatio {
-				if gates.guardPricingMode {
+				if gates.guardPricingMode && !gates.p43HardGates {
 					// P42.3 pricing mode: a sub-threshold R:R is
 					// admitted (the guard block above already priced
 					// the size by the structural risk distance); the
@@ -351,6 +492,9 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					// configured ratio.
 					d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with R:R %.2f below the configured %.2f — size priced by structural risk distance", d.Action, d.Symbol, riskRewardRatio, gates.minRiskRewardRatio))
 				} else {
+					// P43: with the hard gates on, pricing mode no
+					// longer admits a sub-threshold R:R (H7) — the
+					// configured ratio is a hard floor again.
 					return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
 						riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
 				}
