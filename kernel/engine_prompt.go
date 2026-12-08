@@ -166,8 +166,9 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	sb.WriteString("# 🧭 Decision Discipline\n\n")
 	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
 	sb.WriteString("2. \"Marginal\", \"close enough\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure). Do not talk yourself past a failed hard condition.\n")
-	sb.WriteString("3. A failed SOFT condition (volume confirmation) does not have to kill the trade: open at no more than 50% of the size you would otherwise use, and state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
-	sb.WriteString("4. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
+	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its 14-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries: a quiet bar (ratio < 1.0) while price pulls back toward EMA20 is the healthy shape of a pullback — do NOT treat it as a failed condition and do NOT halve size for it. A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries: the breakout bar must show expansion (ratio ≥ 1.0); a breakout on a quiet bar (ratio < 0.6) is unconfirmed — soft fail. A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
+	sb.WriteString("4. Chasing guard: if the volume ratio is between 1.0 and 1.5 AND price is actively pushing AWAY from EMA20 (rising extension, not a pullback toward it), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime. Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / expanding >= 1.0), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n")
+	sb.WriteString("5. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
 	// P42.1: the conditional items use a running counter (enabling
 	// only one guard must not print a gapped list like 1,2,3,4,7)
 	// and print thresholds with full float precision — the kernel
@@ -176,7 +177,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	trimFloat := func(v float64) string {
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	}
-	disciplineNo := 5
+	disciplineNo := 6
 	if riskControl.MaxRiskPerTradePct > 0 {
 		sb.WriteString(fmt.Sprintf("%d. Size from the risk budget: position_size_usd ≈ (%s%% of equity) / (stop distance as a fraction of entry). The kernel trims any size whose stop-loss risk exceeds %s%% of equity.\n", disciplineNo, trimFloat(riskControl.MaxRiskPerTradePct), trimFloat(riskControl.MaxRiskPerTradePct)))
 		disciplineNo++
@@ -209,9 +210,9 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		// longer buys a passing grade — it buys a smaller position —
 		// and that sub-threshold R:R opens carry a justification duty.
 		if riskControl.MinRiskRewardRatio > 0 {
-			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point and an R:R below %s are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. If your R:R is below %s, your <reasoning> MUST state why this trade is still worth taking at that geometry; a sub-threshold open without that justification is an audit failure. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor), trimFloat(riskControl.MinRiskRewardRatio)))
+			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point and an R:R below %s are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. If your R:R is below %s, your <reasoning> MUST state why this trade is still worth taking at that geometry; a sub-threshold open without that justification is an audit failure. Rule 5 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor), trimFloat(riskControl.MinRiskRewardRatio)))
 		} else {
-			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(rrPricingHardFloor)))
+			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. Rule 5 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(rrPricingHardFloor)))
 		}
 		disciplineNo++
 	}
@@ -479,14 +480,14 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
 		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. volume below its mean, higher-timeframe misalignment), halve the size you would otherwise take.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. higher-timeframe misalignment, an unconfirmed quiet-bar breakout), halve the size you would otherwise take.\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	} else {
 		sb.WriteString("## Position Sizing Guidance\n")
 		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
 		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. volume below its mean, higher-timeframe misalignment), halve the size you would otherwise take.\n")
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. higher-timeframe misalignment, an unconfirmed quiet-bar breakout), halve the size you would otherwise take.\n")
 		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
 		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 	}
