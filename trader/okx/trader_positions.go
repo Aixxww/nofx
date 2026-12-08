@@ -49,7 +49,7 @@ func (t *OKXTrader) GetPositions() ([]map[string]interface{}, error) {
 	}
 
 	logger.Infof("🔍 OKX raw positions response: %d positions", len(positions))
-	var result []map[string]interface{}
+	result := make([]map[string]interface{}, 0) // P42.4: non-nil on flat accounts — syncLifecycles treats nil as "unknown", empty as "flat"
 	for _, pos := range positions {
 		logger.Infof("🔍 OKX raw position: instId=%s, posSide=%s, pos=%s, mgnMode=%s", pos.InstId, pos.PosSide, pos.Pos, pos.MgnMode)
 		contractCount, _ := strconv.ParseFloat(pos.Pos, 64)

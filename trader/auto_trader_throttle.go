@@ -224,7 +224,10 @@ func recordHasCloseAttempt(rec *store.DecisionRecord, symbol, side string) bool 
 // previousCycleCloseAttempt reports whether the trader's most recent
 // saved decision cycle (within the last 30 minutes — older records
 // are stale restarts, not persistence) also tried to close the same
-// symbol/side.
+// symbol/side. P42.4: the attempt must also postdate the current
+// position's first-seen time — a close aimed at a PREVIOUS trade in
+// the same symbol must not arm the persistence release for a freshly
+// reopened position.
 func (at *AutoTrader) previousCycleCloseAttempt(symbol, side string) bool {
 	if at == nil || at.store == nil {
 		return false
@@ -234,6 +237,10 @@ func (at *AutoTrader) previousCycleCloseAttempt(symbol, side string) bool {
 		return false
 	}
 	if time.Since(records[0].Timestamp) > 30*time.Minute {
+		return false
+	}
+	if firstSeen, ok := at.positionFirstSeenTime[symbol+"_"+side]; ok && firstSeen > 0 &&
+		records[0].Timestamp.UnixMilli() < firstSeen {
 		return false
 	}
 	return recordHasCloseAttempt(records[0], symbol, side)

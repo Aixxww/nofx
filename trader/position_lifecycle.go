@@ -158,9 +158,25 @@ func (at *AutoTrader) clearLifecycleMissing(id int64) {
 	delete(at.lifecycleMissingSince, id)
 }
 
+// resetLifecycleMissing drops every first-miss marker (the live set
+// was unavailable this tick, voiding all absence evidence).
+func (at *AutoTrader) resetLifecycleMissing() {
+	at.lifecycleMissingMutex.Lock()
+	defer at.lifecycleMissingMutex.Unlock()
+	at.lifecycleMissingSince = nil
+}
+
 func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 	if at.store == nil {
 		return
+	}
+	// P42.4: a nil live set means the positions fetch failed — the
+	// absence evidence for the missing-grace is void, so reset all
+	// first-miss markers. The grace must measure ~10 minutes of
+	// OBSERVED absence; two glitches separated by an outage must not
+	// add up to a fake close.
+	if live == nil {
+		at.resetLifecycleMissing()
 	}
 	ls := at.store.Lifecycle()
 	ps := at.store.Position()
@@ -356,6 +372,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					if err := ls.MarkClosed(lc.ID, exitPrice, now.UnixMilli(), "", "closed_external", pnl, 0); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close external lifecycle %d: %v", lc.ID, err)
 					} else {
+						at.clearLifecycleMissing(lc.ID)
 						// Trade-close notification (P24b): external close
 						// (exchange SL/TP or manual close outside the book);
 						// pnl is the gross price-difference estimate computed

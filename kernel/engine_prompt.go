@@ -182,11 +182,25 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		disciplineNo++
 	}
 	if riskControl.MinStopATRMultiple > 0 {
-		sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a stop closer than %s × primary-timeframe ATR14 to the entry price is rejected.\n", disciplineNo, trimFloat(riskControl.MinStopATRMultiple)))
+		if riskControl.GuardPricingMode {
+			// P42.4: in pricing mode the ATR distance is a sizing
+			// floor, not a veto — the pre-P42.4 text said "rejected",
+			// contradicting the PRICING MODE rule below.
+			sb.WriteString(fmt.Sprintf("%d. Kernel pricing input: position size is priced with the stop distance floored at %s × primary-timeframe ATR14 — a closer stop is NOT rejected, it is sized as if the stop sat at the floor distance.\n", disciplineNo, trimFloat(riskControl.MinStopATRMultiple)))
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a stop closer than %s × primary-timeframe ATR14 to the entry price is rejected.\n", disciplineNo, trimFloat(riskControl.MinStopATRMultiple)))
+		}
 		disciplineNo++
 	}
 	if riskControl.RequireStructuralStop {
-		sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n", disciplineNo))
+		if riskControl.GuardPricingMode {
+			// P42.4: pricing mode supersedes the structural veto (see
+			// the PRICING MODE rule below); printing the veto text
+			// here contradicted it.
+			sb.WriteString(fmt.Sprintf("%d. Kernel pricing input: when your stop sits inside the printed swing point, position size is priced by the full distance to that swing point instead of rejecting the trade.\n", disciplineNo))
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. Kernel-enforced: a long stop must sit below the printed swing_low and a short stop above the printed swing_high.\n", disciplineNo))
+		}
 		disciplineNo++
 	}
 	if riskControl.GuardPricingMode {
@@ -197,7 +211,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		if riskControl.MinRiskRewardRatio > 0 {
 			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point and an R:R below %s are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. If your R:R is below %s, your <reasoning> MUST state why this trade is still worth taking at that geometry; a sub-threshold open without that justification is an audit failure. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor), trimFloat(riskControl.MinRiskRewardRatio)))
 		} else {
-			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo))
+			sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. Rule 4 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(rrPricingHardFloor)))
 		}
 		disciplineNo++
 	}
@@ -431,7 +445,14 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	// A configured ratio of 0 disables the risk/reward gate (kernel
 	// validation skips it too) — don't print a meaningless "≥1:0.0" line.
 	if riskControl.MinRiskRewardRatio > 0 {
-		sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f (take_profit / stop_loss)\n", riskControl.MinRiskRewardRatio))
+		if riskControl.GuardPricingMode {
+			// P42.4: under pricing mode the configured ratio is a
+			// pricing threshold, not a hard gate — printing it as
+			// code-enforced contradicted the PRICING MODE rule.
+			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: hard floor 1:%.1f (below is rejected); below 1:%.1f the trade is admitted but its size is priced by the structural risk distance (PRICING MODE)\n", rrPricingHardFloor, riskControl.MinRiskRewardRatio))
+		} else {
+			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f (take_profit / stop_loss)\n", riskControl.MinRiskRewardRatio))
+		}
 	}
 	if zh {
 		sb.WriteString(fmt.Sprintf("- Min Confidence: ≥%d to open position\n\n", riskControl.MinConfidence))

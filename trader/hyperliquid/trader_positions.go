@@ -15,7 +15,7 @@ func (t *HyperliquidTrader) GetPositions() ([]map[string]interface{}, error) {
 		return nil, fmt.Errorf("failed to get positions: %w", err)
 	}
 
-	var result []map[string]interface{}
+	result := make([]map[string]interface{}, 0) // P42.4: non-nil on flat accounts — syncLifecycles treats nil as "unknown", empty as "flat"
 
 	// Iterate through all perp positions
 	for _, assetPos := range accountState.AssetPositions {

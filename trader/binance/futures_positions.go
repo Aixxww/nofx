@@ -37,7 +37,7 @@ func (t *FuturesTrader) GetPositions() ([]map[string]interface{}, error) {
 		return nil, fmt.Errorf("failed to get positions: %w", err)
 	}
 
-	var result []map[string]interface{}
+	result := make([]map[string]interface{}, 0) // P42.4: non-nil on flat accounts — syncLifecycles treats nil as "unknown", empty as "flat"
 	for _, pos := range positions {
 		posAmt, _ := strconv.ParseFloat(pos.PositionAmt, 64)
 		if posAmt == 0 {
@@ -292,8 +292,37 @@ func (t *FuturesTrader) GetSymbolPricePrecision(symbol string) (int, error) {
 		}
 	}
 
-	// Default to 2 decimal places for price
-	return 2, nil
+	// P42.4: an unknown symbol is an error, not a silent 2-decimal
+	// default — callers that price protective orders must be able to
+	// tell "precision 2" apart from "no information".
+	return 0, fmt.Errorf("price precision not found for symbol %s", symbol)
+}
+
+// GetSymbolTickSize returns the symbol's PRICE_FILTER tick size and
+// its decimal precision (P42.4). Any failure — transport error,
+// unknown symbol, missing or unparsable filter — is an error.
+func (t *FuturesTrader) GetSymbolTickSize(symbol string) (float64, int, error) {
+	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to get trading rules: %w", err)
+	}
+
+	for _, s := range exchangeInfo.Symbols {
+		if s.Symbol == symbol {
+			for _, filter := range s.Filters {
+				if filter["filterType"] == "PRICE_FILTER" {
+					tickText, _ := filter["tickSize"].(string)
+					tick, perr := strconv.ParseFloat(tickText, 64)
+					if perr != nil || tick <= 0 {
+						return 0, 0, fmt.Errorf("invalid tick size %q for symbol %s", tickText, symbol)
+					}
+					return tick, calculatePrecision(tickText), nil
+				}
+			}
+		}
+	}
+
+	return 0, 0, fmt.Errorf("tick size not found for symbol %s", symbol)
 }
 
 // FormatPrice formats price to correct precision

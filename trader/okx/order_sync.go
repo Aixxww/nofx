@@ -251,12 +251,18 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 			logger.Infof("  ⚠️ Failed to sync fill for trade %s: %v", trade.TradeID, err)
 		}
 
-		// Create/update position record using PositionBuilder
+		// Create/update position record using PositionBuilder.
+		// P42.4: prefer the exchange order ID over the trade ID so the
+		// system_order_ids classification can match (Binance parity).
+		syncOrderID := trade.OrderID
+		if syncOrderID == "" {
+			syncOrderID = trade.TradeID
+		}
 		if err := posBuilder.ProcessTrade(
 			traderID, exchangeID, exchangeType,
 			symbol, positionSide, trade.OrderAction,
 			trade.FillQtyBase, trade.FillPrice, trade.Fee, 0, // No per-trade PnL from OKX
-			execTimeMs, trade.TradeID,
+			execTimeMs, syncOrderID,
 		); err != nil {
 			logger.Infof("  ⚠️ Failed to sync position for trade %s: %v", trade.TradeID, err)
 		} else {

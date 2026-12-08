@@ -3,6 +3,7 @@ package binance
 import (
 	"context"
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/trader/execution"
 	"nofx/trader/types"
@@ -639,16 +640,42 @@ func chooseTriggerPriceText(formatted string, price float64) string {
 	return fmt.Sprintf("%.8f", price)
 }
 
-// formatTriggerPrice formats an algo-order trigger price with the symbol's
-// own price precision (P42.2). The previous fixed "%.8f" formatting could
-// exceed the symbol's tick precision, making Binance reject the stop /
-// take-profit with -1111 after the entry had already filled.
-func (t *FuturesTrader) formatTriggerPrice(symbol string, price float64) string {
-	formatted, err := t.FormatPrice(symbol, price)
-	if err != nil {
-		return fmt.Sprintf("%.8f", price)
+// triggerTickSize resolves the symbol's tick size for trigger-price
+// quantization; a variable so tests can stub the exchange lookup.
+var triggerTickSize = func(t *FuturesTrader, symbol string) (float64, int, error) {
+	return t.GetSymbolTickSize(symbol)
+}
+
+// quantizeTriggerPrice rounds a price to the nearest tick multiple
+// and formats it with the tick's decimal precision (P42.4). Decimal
+// formatting alone is not enough: ticks like 0.05 or 0.0005 are not
+// powers of ten, and an off-tick trigger price is rejected (-4014).
+// Returns "" when the inputs cannot produce a usable price.
+func quantizeTriggerPrice(price, tick float64, precision int) string {
+	if tick <= 0 || price <= 0 {
+		return ""
 	}
-	return chooseTriggerPriceText(formatted, price)
+	q := math.Round(price/tick) * tick
+	if q <= 0 {
+		return ""
+	}
+	return strconv.FormatFloat(q, 'f', precision, 64)
+}
+
+// formatTriggerPrice formats an algo-order trigger price on the
+// symbol's tick grid (P42.2, fixed P42.4). The P42.2 version trusted
+// FormatPrice, which silently falls back to "%.2f" when the symbol's
+// precision cannot be resolved — for a sub-dollar coin that mangles
+// the trigger price (0.0267 → "0.03"), and the mangled value passed
+// the old validity check. Now the tick lookup is explicit: any
+// failure falls back to the legacy 8-decimal format, never to a
+// coarse rounding.
+func (t *FuturesTrader) formatTriggerPrice(symbol string, price float64) string {
+	tick, precision, err := triggerTickSize(t, symbol)
+	if err != nil {
+		return chooseTriggerPriceText("", price)
+	}
+	return chooseTriggerPriceText(quantizeTriggerPrice(price, tick, precision), price)
 }
 
 // SetStopLoss sets stop-loss order using new Algo Order API

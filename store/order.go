@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // TraderOrder order record
@@ -176,28 +177,29 @@ func (s *OrderStore) InitTables() error {
 
 // RecordSystemOrderID registers an exchange order ID the system
 // itself placed (P42.3). Idempotent: re-recording the same
-// (exchange, order) pair is a no-op.
+// (exchange, order) pair is a no-op (P42.4: single INSERT with
+// ON CONFLICT DO NOTHING instead of a racy count-then-create).
+// It also retro-stamps a synced position row that was built from
+// this order before the registration landed (P42.4): OrderSync polls
+// in the background and can process the fill during the placement
+// HTTP round-trip, permanently stamping the position "sync"
+// otherwise.
 func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, symbol, action string) error {
 	if exchangeOrderID == "" {
 		return nil
 	}
-	var count int64
-	if err := s.db.Model(&SystemOrderID{}).
-		Where("exchange_id = ? AND exchange_order_id = ?", exchangeID, exchangeOrderID).
-		Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	return s.db.Create(&SystemOrderID{
+	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&SystemOrderID{
 		TraderID:        traderID,
 		ExchangeID:      exchangeID,
 		ExchangeOrderID: exchangeOrderID,
 		Symbol:          symbol,
 		Action:          action,
 		CreatedAt:       time.Now().UTC().UnixMilli(),
-	}).Error
+	}).Error; err != nil {
+		return err
+	}
+	return s.db.Exec("UPDATE trader_positions SET source = 'system' WHERE trader_id = ? AND entry_order_id = ? AND source = 'sync'",
+		traderID, exchangeOrderID).Error
 }
 
 // CreateOrder creates order record

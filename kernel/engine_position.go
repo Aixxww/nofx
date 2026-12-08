@@ -207,8 +207,18 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					checks = gates.checksOf(d.Symbol)
 				}
 				if gates.guardPricingMode {
+					// P42.4: pricing notes must not claim the size was
+					// priced when no risk budget is configured — with
+					// maxRiskPerTradePct == 0 the clamp below never
+					// runs and the admission is unpriced.
+					priced := gates.maxRiskPerTradePct > 0
+					if !priced {
+						d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with NO risk budget configured (max_risk_per_trade_pct=0) — size not priced", d.Action, d.Symbol))
+					}
 					if checks == nil || !checks.OK {
-						d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with computed checks unavailable — size priced on the model's stop distance", d.Action, d.Symbol))
+						if priced {
+							d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with computed checks unavailable — size priced on the model's stop distance", d.Action, d.Symbol))
+						}
 					} else {
 						var structuralDist float64
 						if d.Action == "open_long" {
@@ -224,7 +234,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 								riskDist = atrDist
 							}
 						}
-						if riskDist > stopDist {
+						if riskDist > stopDist && priced {
 							d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s priced on a risk distance of %.4f (%.2f%% of entry) instead of the model stop distance %.4f — structural/ATR pricing under guard pricing mode", d.Action, d.Symbol, riskDist, riskDist/entryPrice*100, stopDist))
 						}
 					}
@@ -296,7 +306,11 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		// gate in (4,10] rejected everything. When no trustworthy price
 		// exists for the symbol the open is rejected (fail-closed):
 		// an unverifiable risk/reward must never pass on invented data.
-		if gates.minRiskRewardRatio > 0 {
+		// P42.4: pricing mode keeps an R:R hard floor even when the
+		// configured ratio is 0, so the gate also runs when only
+		// pricing mode is on (the prompt states the floor
+		// unconditionally under PRICING MODE).
+		if gates.minRiskRewardRatio > 0 || gates.guardPricingMode {
 			entryPrice, ok := 0.0, false
 			if gates.priceOf != nil {
 				entryPrice, ok = gates.priceOf(d.Symbol)
@@ -319,18 +333,22 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 				reward = entryPrice - d.TakeProfit
 			}
 			riskRewardRatio := reward / risk
+			// P42.4: the pricing-mode hard floor is checked BEFORE the
+			// configured-ratio comparison, so it holds even when
+			// 0 < minRiskRewardRatio < floor (previously an R:R in
+			// [minRR, 1.2) slipped past the floor).
+			if gates.guardPricingMode && riskRewardRatio < rrPricingHardFloor {
+				return fmt.Errorf("risk/reward ratio too low (%.2f:1), below the pricing-mode hard floor %.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
+					riskRewardRatio, rrPricingHardFloor, entryPrice, d.StopLoss, d.TakeProfit)
+			}
 			if riskRewardRatio < gates.minRiskRewardRatio {
 				if gates.guardPricingMode {
 					// P42.3 pricing mode: a sub-threshold R:R is
 					// admitted (the guard block above already priced
-					// the size by the structural risk distance); only
-					// the hard floor still rejects. The admission is
-					// recorded so the cycle log shows the trade was
-					// taken knowingly below the configured ratio.
-					if riskRewardRatio < rrPricingHardFloor {
-						return fmt.Errorf("risk/reward ratio too low (%.2f:1), below the pricing-mode hard floor %.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
-							riskRewardRatio, rrPricingHardFloor, entryPrice, d.StopLoss, d.TakeProfit)
-					}
+					// the size by the structural risk distance); the
+					// admission is recorded so the cycle log shows
+					// the trade was taken knowingly below the
+					// configured ratio.
 					d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with R:R %.2f below the configured %.2f — size priced by structural risk distance", d.Action, d.Symbol, riskRewardRatio, gates.minRiskRewardRatio))
 				} else {
 					return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
