@@ -163,40 +163,40 @@ func TestP43H6ChasingBlock(t *testing.T) {
 	}
 }
 
-func TestP43H7StructuralStopHardUnderPricing(t *testing.T) {
-	// Stop 96 sits inside swing low 95: pricing mode alone would
-	// price it; P43 rejects it outright.
+func TestP43H7StructuralStopPricedAfterRevert(t *testing.T) {
+	// H7 reverted (user, 2026-12-09): a stop inside the swing low
+	// is no longer hard-rejected by the P43 block — the P42 pricing
+	// block prices the size by the structural distance instead.
 	gates := p43Gates(p43Checks())
 	d := p43Open()
 	d.StopLoss = 96
-	d.TakeProfit = 118 // keep R:R ≥ 1.8 so only H7 can reject
-	err := validateDecision(&d, 1000, 10, 10, 3, 3, gates)
-	if err == nil || !strings.Contains(err.Error(), "H7") {
-		t.Fatalf("inside-structure stop under pricing+P43: err = %v, want H7 rejection", err)
+	d.TakeProfit = 118 // keep R:R ≥ 1.8 so the R:R gate stays out of the way
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("inside-structure stop under pricing+P43 after H7 revert: err = %v, want priced admission", err)
 	}
 }
 
-func TestP43H7RRHardUnderPricing(t *testing.T) {
-	// R:R 1.5 (stop 94 dist 6, TP 109): with P43 on, pricing mode
-	// must NOT admit it below the configured 1.8.
+func TestP43H7RRPricedAfterRevert(t *testing.T) {
+	// H7 reverted (user, 2026-12-09): R:R 1.5 (stop 94 dist 6,
+	// TP 109) under pricing+P43 is admitted at a priced size, the
+	// same as with P43 off — only the 1.2 hard floor still rejects.
 	gates := p43Gates(p43Checks())
 	d := p43Open()
 	d.TakeProfit = 109
-	err := validateDecision(&d, 1000, 10, 10, 3, 3, gates)
-	if err == nil || !strings.Contains(err.Error(), "risk/reward ratio too low") {
-		t.Fatalf("sub-threshold R:R under pricing+P43: err = %v, want rejection", err)
+	if err := validateDecision(&d, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("sub-threshold R:R under pricing+P43 after H7 revert: err = %v, want priced admission", err)
+	}
+	if len(d.PricingNotes) == 0 {
+		t.Fatal("priced admission should carry a pricing note")
 	}
 
-	// Same geometry with P43 off: pricing mode still admits it
-	// (pre-P43 behavior preserved).
-	gates.p43HardGates = false
+	// R:R 1.0 (TP 106) is below the pricing hard floor: rejected
+	// even after the revert.
 	d2 := p43Open()
-	d2.TakeProfit = 109
-	if err := validateDecision(&d2, 1000, 10, 10, 3, 3, gates); err != nil {
-		t.Fatalf("sub-threshold R:R under pricing without P43: err = %v, want priced admission", err)
-	}
-	if len(d2.PricingNotes) == 0 {
-		t.Fatal("priced admission should carry a pricing note")
+	d2.TakeProfit = 106
+	err := validateDecision(&d2, 1000, 10, 10, 3, 3, gates)
+	if err == nil || !strings.Contains(err.Error(), "hard floor") {
+		t.Fatalf("R:R below the pricing hard floor: err = %v, want hard-floor rejection", err)
 	}
 }
 
@@ -249,7 +249,7 @@ func TestP43PromptCoherence(t *testing.T) {
 		"P43 Entry Gates",
 		"confirmed only by true expansion (ratio ≥ 1.5)",
 		"chasing 1.0-1.5 / expanding >= 1.5",
-		"Kernel-enforced (P43 H7)",
+		"H7 is NOT kernel-gated",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("P43 prompt missing %q", want)
@@ -258,10 +258,10 @@ func TestP43PromptCoherence(t *testing.T) {
 	for _, gone := range []string{
 		"must show expansion (ratio ≥ 1.0)",
 		"are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance",
-		"when your stop sits inside the printed swing point, position size is priced by the full distance",
+		"Kernel-enforced (P43 H7)",
 	} {
 		if strings.Contains(prompt, gone) {
-			t.Errorf("P43 prompt still contains pricing-superseded wording %q", gone)
+			t.Errorf("P43 prompt still contains superseded wording %q", gone)
 		}
 	}
 }

@@ -73,9 +73,11 @@ type decisionGateParams struct {
 	// checksOf supplies the code-computed checks the ATR/structural
 	// guards verify against.
 	checksOf checksLookup
-	// p43HardGates (P43) enforces the prompt's H1-H8 entry rules in
-	// the kernel for long opens (see validateP43LongGates). Opt-in
-	// from the strategy's risk control; false = no P43 block runs.
+	// p43HardGates (P43) enforces the prompt's H1-H6 and H8 entry
+	// rules in the kernel for long opens (see validateP43LongGates).
+	// Opt-in from the strategy's risk control; false = no P43 block
+	// runs. (H7 was part of the original P43 landing and was
+	// reverted by the user on 2026-12-09.)
 	p43HardGates bool
 	// candidateMetaOf supplies screener board/pattern metadata for
 	// the H1 gate.
@@ -102,14 +104,15 @@ const (
 	p43FundingMax      = 0.0005
 )
 
-// validateP43LongGates enforces the H1-H8 entry rules for one long
-// open. Verification data (current price, computed checks) must
-// exist — fail-closed, the same doctrine as the P42 guards: a gate
-// that cannot be verified must not pass on invented data. (H7's R:R
-// half is enforced by the configured min_risk_reward_ratio gate
-// below; H8's soft-fail cap and the confidence rubric are
-// reasoning-side duties the kernel cannot observe, so they stay
-// prompt-only.)
+// validateP43LongGates enforces the H1-H6 and H8 entry rules for
+// one long open. Verification data (current price, computed checks)
+// must exist — fail-closed, the same doctrine as the P42 guards: a
+// gate that cannot be verified must not pass on invented data.
+// (H7 — structural stop and R:R — is deliberately NOT enforced
+// here: the user reverted it on 2026-12-09, so both halves stay
+// with the P42 guard block, priced under guard pricing mode. H8's
+// soft-fail cap and the confidence rubric are reasoning-side
+// duties the kernel cannot observe, so they stay prompt-only.)
 func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 	// H1: board & pattern hygiene, from the screener metadata the
 	// prompt printed. A symbol that was not a candidate this cycle
@@ -180,13 +183,12 @@ func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 	if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR > p43ChaseDistMin {
 		return fmt.Errorf("%s volume ratio %.2f in the chasing band [%.1f, %.1f) with dist_to_ema20 %+.2f ATR, rejecting open (P43 H6)", d.Symbol, checks.VolRatio, p43ChaseVolMin, p43ChaseVolMax, checks.DistATR)
 	}
-	// H7: structural stop — hard even under guard pricing mode.
-	// (Pricing still applies to the ATR floor and the risk-budget
-	// clamp; what P43 removes is the license to fit a stop inside
-	// the swing point.)
-	if !(d.StopLoss < checks.SwingLow) {
-		return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (P43 H7 structural stop)", d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
-	}
+	// H7 (structural stop / R:R) is NOT kernel-enforced here: the
+	// user reverted it on 2026-12-09 after the P43 replay showed it
+	// was the binding constraint that zeroed the open rate. The
+	// structural stop and the R:R stay with the P42 guard block —
+	// priced under guard pricing mode, hard only when pricing is
+	// off and the structural-stop switch is on.
 	// H8: extreme positive funding against longs.
 	if checks.FundingKnown && checks.FundingRate >= p43FundingMax {
 		return fmt.Errorf("%s funding rate %.4f%% is extreme against longs, rejecting open (P43 H8)", d.Symbol, checks.FundingRate*100)
@@ -483,18 +485,17 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					riskRewardRatio, rrPricingHardFloor, entryPrice, d.StopLoss, d.TakeProfit)
 			}
 			if riskRewardRatio < gates.minRiskRewardRatio {
-				if gates.guardPricingMode && !gates.p43HardGates {
+				if gates.guardPricingMode {
 					// P42.3 pricing mode: a sub-threshold R:R is
 					// admitted (the guard block above already priced
 					// the size by the structural risk distance); the
 					// admission is recorded so the cycle log shows
 					// the trade was taken knowingly below the
-					// configured ratio.
+					// configured ratio. (P43 briefly made this a
+					// hard rejection when the H-gates were on — H7;
+					// reverted by the user on 2026-12-09.)
 					d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with R:R %.2f below the configured %.2f — size priced by structural risk distance", d.Action, d.Symbol, riskRewardRatio, gates.minRiskRewardRatio))
 				} else {
-					// P43: with the hard gates on, pricing mode no
-					// longer admits a sub-threshold R:R (H7) — the
-					// configured ratio is a hard floor again.
 					return fmt.Errorf("risk/reward ratio too low (%.2f:1), must be ≥%.1f:1 [entry: %.4f stop loss: %.4f take profit: %.4f]",
 						riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
 				}

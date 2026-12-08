@@ -194,12 +194,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		disciplineNo++
 	}
 	if riskControl.RequireStructuralStop {
-		if riskControl.P43HardGates {
-			// P43: the structural stop is kernel-rejected again
-			// (H7) — the pricing wording below would contradict
-			// the gate.
-			sb.WriteString(fmt.Sprintf("%d. Kernel-enforced (P43 H7): a long stop must sit strictly below the printed swing_low and a short stop above the printed swing_high — rejected outright, NOT priced, even under pricing mode.\n", disciplineNo))
-		} else if riskControl.GuardPricingMode {
+		if riskControl.GuardPricingMode {
 			// P42.4: pricing mode supersedes the structural veto (see
 			// the PRICING MODE rule below); printing the veto text
 			// here contradicted it.
@@ -210,13 +205,13 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		disciplineNo++
 	}
 	if riskControl.GuardPricingMode && riskControl.P43HardGates {
-		// P43: pricing mode survives only as the ATR-floor /
-		// risk-budget sizing mechanism; the H-gates reject in code
-		// and a sub-threshold R:R is a hard rejection again (H7).
+		// P43 (H7 reverted 2026-12-09): the H-gates H1-H6 and H8
+		// reject in code; H7 (structural stop / R:R) is NOT a hard
+		// gate — pricing mode governs it exactly as in P42.3.
 		if riskControl.MinRiskRewardRatio > 0 {
-			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. PRICING MODE now governs only position sizing: the kernel prices size by the risk distance floored at the ATR distance when configured, and trims to the risk budget. An R:R below %s is rejected outright (P43 H7). Rule 5 applies in full: place the stop at the structural point.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio)))
+			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. H7 is NOT kernel-gated: PRICING MODE governs the structural stop and the R:R — the kernel prices size by the risk distance floored at the ATR distance when configured, trims to the risk budget, and admits an R:R below %s at that priced size; an R:R below %s is rejected outright. Rule 5 applies in spirit: place the stop at the structural point when you can.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor)))
 		} else {
-			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. PRICING MODE now governs only position sizing (ATR floor and risk-budget clamp). Rule 5 applies in full: place the stop at the structural point.\n", disciplineNo))
+			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. H7 is NOT kernel-gated: PRICING MODE governs the structural stop (size priced by the structural risk distance, floored at the ATR distance when configured, trimmed to the risk budget). Rule 5 applies in spirit: place the stop at the structural point when you can.\n", disciplineNo))
 		}
 		disciplineNo++
 	} else if riskControl.GuardPricingMode {
@@ -232,7 +227,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		disciplineNo++
 	}
 	if riskControl.P43HardGates && !riskControl.GuardPricingMode {
-		sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED. Do not submit opens that fail any H-rule.\n", disciplineNo))
+		sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED. (H7 — structural stop and R:R — follows the structural-stop and R:R rules above, not the P43 gates.) Do not submit opens that fail any gated H-rule.\n", disciplineNo))
 		disciplineNo++
 	}
 	sb.WriteString("\n")
@@ -465,13 +460,7 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	// A configured ratio of 0 disables the risk/reward gate (kernel
 	// validation skips it too) — don't print a meaningless "≥1:0.0" line.
 	if riskControl.MinRiskRewardRatio > 0 {
-		if riskControl.GuardPricingMode && riskControl.P43HardGates {
-			// P43: with the hard gates on, pricing mode no longer
-			// admits a sub-threshold R:R (H7) — the configured ratio
-			// is a hard gate again, and the structural stop is
-			// kernel-rejected rather than priced.
-			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f hard (P43: pricing mode does NOT admit sub-threshold R:R; structural stop is kernel-enforced)\n", riskControl.MinRiskRewardRatio))
-		} else if riskControl.GuardPricingMode {
+		if riskControl.GuardPricingMode {
 			// P42.4: under pricing mode the configured ratio is a
 			// pricing threshold, not a hard gate — printing it as
 			// code-enforced contradicted the PRICING MODE rule.
@@ -481,7 +470,7 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		}
 	}
 	if riskControl.P43HardGates {
-		sb.WriteString("- P43 Entry Gates (long opens, kernel-validated against the printed Computed checks): board/pattern hygiene (H1), 4h+1h EMA alignment (H2), primary-timeframe extension bounds (H3), 1h extension/RSI ceilings (H4), OI participation (H5), volume-chasing block (H6), structural stop (H7), extreme-funding cap (H8)\n")
+		sb.WriteString("- P43 Entry Gates (long opens, kernel-validated against the printed Computed checks): board/pattern hygiene (H1), 4h+1h EMA alignment (H2), primary-timeframe extension bounds (H3), 1h extension/RSI ceilings (H4), OI participation (H5), volume-chasing block (H6), extreme-funding cap (H8). H7 (structural stop / R:R) is NOT kernel-gated — it is priced under PRICING MODE above.\n")
 	}
 	if zh {
 		sb.WriteString(fmt.Sprintf("- Min Confidence: ≥%d to open position\n\n", riskControl.MinConfidence))
