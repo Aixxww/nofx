@@ -123,6 +123,11 @@ type DecisionAction struct {
 	Timestamp  time.Time `json:"timestamp"`
 	Success    bool      `json:"success"`
 	Error      string    `json:"error"`
+	// Blocked (P44) marks an action that a deterministic gate
+	// (trade throttle, daily-loss breaker) refused before execution.
+	// Blocked actions are policy outcomes, not execution failures:
+	// the cycle summary does not count them as failed.
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 // Statistics statistics information

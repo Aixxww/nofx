@@ -236,6 +236,14 @@ export interface RiskControlConfig {
   require_structural_stop?: boolean;  // Reject stops not beyond the computed swing point
   guard_pricing_mode?: boolean;       // P42.3: price structural/R:R breaches by size instead of rejecting
   p43_hard_gates?: boolean;           // P43: kernel-enforce the H1-H8 entry rules for long opens
+
+  // P44 profit protector (CODE ENFORCED, opt-in via mode)
+  protector_mode?: string;            // "" / "off" = disabled, "shadow" = log-only, "live" = execute
+  protector_trigger_r?: number;       // Peak R that arms the partial + breakeven (0 = default 1.0)
+  protector_partial_ratio?: number;   // Fraction banked at the trigger (0 = breakeven-only)
+  protector_be_buffer_r?: number;     // Breakeven stop offset in R (0 = default 0.05)
+  protector_trail_start_r?: number;   // Peak R where trailing starts (0 = default 1.2)
+  protector_trail_offset_r?: number;  // Trail distance behind the peak in R (0 = default 0.5)
 }
 
 // --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---

@@ -61,6 +61,15 @@ type PositionLifecycle struct {
 	PeakPrice       float64   `gorm:"column:peak_price;default:0" json:"peak_price"`
 	PeakUpdatedAt   time.Time `gorm:"column:peak_updated_at" json:"peak_updated_at"`
 
+	// P44 protector state, persisted so a restart resumes mid-plan:
+	// stage 0 = untouched, 1 = partial banked / breakeven armed,
+	// 2 = trailing. ProtectorStopPrice is the last stop the protector
+	// placed (0 = the planned stop still stands); ProtectorPeakR is
+	// the highest R multiple observed (peak price vs planned stop).
+	ProtectorStage     int     `gorm:"column:protector_stage;default:0" json:"protector_stage"`
+	ProtectorStopPrice float64 `gorm:"column:protector_stop_price;default:0" json:"protector_stop_price"`
+	ProtectorPeakR     float64 `gorm:"column:protector_peak_r;default:0" json:"protector_peak_r"`
+
 	// Close, mirrored from the matched trader_positions row when it closes
 	// (or marked closed_external when the position vanishes from the live
 	// book without a book row — exit price is then the last observed mark
@@ -247,6 +256,16 @@ func (s *PositionLifecycleStore) MarkFailed(id int64, reason string) error {
 	return s.update(id, map[string]interface{}{
 		"state":       LifecycleStateFailed,
 		"fail_reason": reason,
+	})
+}
+
+// UpdateProtector persists the P44 protector's stage, active stop and
+// peak R for an open row.
+func (s *PositionLifecycleStore) UpdateProtector(id int64, stage int, stopPrice, peakR float64) error {
+	return s.update(id, map[string]interface{}{
+		"protector_stage":      stage,
+		"protector_stop_price": stopPrice,
+		"protector_peak_r":     peakR,
 	})
 }
 

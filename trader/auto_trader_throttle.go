@@ -159,6 +159,18 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 	if heldFor < 0 {
 		heldFor = 0
 	}
+
+	// P44 fade exemption (review P0-2): a position that already
+	// banked real progress (peak >= +0.35R against its planned stop)
+	// and has since faded back to <= +0.10R is not noise — it is a
+	// winner round-tripping. The LLM may close it immediately,
+	// without waiting out the min-hold or the noise band. (ENA,
+	// 2026-12-09: peak +0.89R, close attempt at +0.11% blocked,
+	// later stopped out at -0.85R.)
+	if at.positionFadedFromPeak(symbol, side, pos) {
+		return ""
+	}
+
 	if heldFor >= autopilotMinHoldDuration {
 		if heldFor >= autopilotNoiseCloseHoldDuration ||
 			pnlPct <= noiseCloseLossFloorPct ||
@@ -205,6 +217,47 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		earlyCloseStopLossBypassPct,
 		earlyCloseTakeProfitBypassPct,
 	) + fmt.Sprintf("; wait about %s", roundDuration(remaining))
+}
+
+const (
+	// P44 fade-exemption bounds, in R against the position's planned
+	// stop (from its lifecycle row).
+	fadeExemptPeakR = 0.35
+	fadeExemptCurR  = 0.10
+)
+
+// positionFadedFromPeak reports whether the position's lifecycle
+// shows a peak of at least fadeExemptPeakR that has since faded to
+// at most fadeExemptCurR. Needs a planned stop (intent-origin
+// lifecycle); anything else is not exempt.
+func (at *AutoTrader) positionFadedFromPeak(symbol, side string, pos *kernel.PositionInfo) bool {
+	if at == nil || at.store == nil || pos == nil || pos.EntryPrice <= 0 || pos.MarkPrice <= 0 {
+		return false
+	}
+	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side))
+	if err != nil || lc == nil || lc.StopLoss <= 0 {
+		return false
+	}
+	var dist, curR, peakR float64
+	if strings.EqualFold(side, "long") {
+		dist = pos.EntryPrice - lc.StopLoss
+		curR = (pos.MarkPrice - pos.EntryPrice) / dist
+		peakR = (lc.PeakPrice - pos.EntryPrice) / dist
+	} else {
+		dist = lc.StopLoss - pos.EntryPrice
+		curR = (pos.EntryPrice - pos.MarkPrice) / dist
+		peakR = (pos.EntryPrice - lc.PeakPrice) / dist
+	}
+	if dist <= 0 {
+		return false
+	}
+	// The lifecycle's price peak is tracked by the drawdown monitor
+	// for every position; ProtectorPeakR (P44) is the same quantity
+	// in R — take whichever is larger.
+	if lc.ProtectorPeakR > peakR {
+		peakR = lc.ProtectorPeakR
+	}
+	return peakR >= fadeExemptPeakR && curR <= fadeExemptCurR
 }
 
 // recordHasCloseAttempt reports whether a saved decision record
@@ -322,8 +375,12 @@ func isCanceledOrder(order *store.TraderOrder) bool {
 }
 
 func roundDuration(d time.Duration) string {
-	if d < time.Minute {
-		return "0m"
+	// P44: sub-hour durations print with second precision. The old
+	// minute rounding made a 29m31s hold read as "30m0s" in the log,
+	// which the 2026-12-09 review misread as a strict-> boundary bug
+	// at exactly 30m0s (the comparison was already >=).
+	if d < time.Hour {
+		return d.Round(time.Second).String()
 	}
 	return d.Round(time.Minute).String()
 }

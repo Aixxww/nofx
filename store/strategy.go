@@ -252,6 +252,39 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.MinStopATRMultiple > 5 {
 		c.RiskControl.MinStopATRMultiple = 5
 	}
+	// P44 protector: ceiling clamps only — the mode string is the
+	// on/off switch, so zero numeric values must stay reachable (they
+	// select the code defaults when the protector is enabled).
+	if c.RiskControl.ProtectorTriggerR < 0 {
+		c.RiskControl.ProtectorTriggerR = 0
+	}
+	if c.RiskControl.ProtectorTriggerR > 3 {
+		c.RiskControl.ProtectorTriggerR = 3
+	}
+	if c.RiskControl.ProtectorPartialRatio < 0 {
+		c.RiskControl.ProtectorPartialRatio = 0
+	}
+	if c.RiskControl.ProtectorPartialRatio > 0.9 {
+		c.RiskControl.ProtectorPartialRatio = 0.9
+	}
+	if c.RiskControl.ProtectorBEBufferR < 0 {
+		c.RiskControl.ProtectorBEBufferR = 0
+	}
+	if c.RiskControl.ProtectorBEBufferR > 0.5 {
+		c.RiskControl.ProtectorBEBufferR = 0.5
+	}
+	if c.RiskControl.ProtectorTrailStartR < 0 {
+		c.RiskControl.ProtectorTrailStartR = 0
+	}
+	if c.RiskControl.ProtectorTrailStartR > 5 {
+		c.RiskControl.ProtectorTrailStartR = 5
+	}
+	if c.RiskControl.ProtectorTrailOffsetR < 0 {
+		c.RiskControl.ProtectorTrailOffsetR = 0
+	}
+	if c.RiskControl.ProtectorTrailOffsetR > 2 {
+		c.RiskControl.ProtectorTrailOffsetR = 2
+	}
 
 	// Clamp grid trading parameters (P32/#22). ClampLimits previously
 	// never looked at GridConfig at all: leverage, grid count,
@@ -1254,6 +1287,27 @@ type RiskControlConfig struct {
 	// (hard even under GuardPricingMode) and an extreme-funding cap.
 	// Opt-in like the other guards; off = pre-P43 behavior.
 	P43HardGates bool `json:"p43_hard_gates"`
+
+	// P44 profit protector (CODE ENFORCED, opt-in via mode). The
+	// 1-minute position monitor evaluates open system positions in
+	// R units (planned stop distance from the position lifecycle):
+	// at ProtectorTriggerR it banks ProtectorPartialRatio of the
+	// position and moves the stop to breakeven + ProtectorBEBufferR;
+	// past ProtectorTrailStartR the stop trails the peak price by
+	// ProtectorTrailOffsetR. Mode "" or "off" disables the protector
+	// entirely (pre-P44 behavior); "shadow" evaluates and logs the
+	// actions it WOULD take without executing them; "live" executes.
+	// Zero numeric fields fall back to the replay-validated defaults
+	// (trigger 1.0R, BE buffer 0.05R, trail start 1.2R, trail offset
+	// 0.5R); ProtectorPartialRatio is the exception — 0 is a real
+	// choice (breakeven-only, no partial close) — see
+	// trader/protector.go.
+	ProtectorMode        string  `json:"protector_mode"`
+	ProtectorTriggerR    float64 `json:"protector_trigger_r"`
+	ProtectorPartialRatio float64 `json:"protector_partial_ratio"`
+	ProtectorBEBufferR   float64 `json:"protector_be_buffer_r"`
+	ProtectorTrailStartR float64 `json:"protector_trail_start_r"`
+	ProtectorTrailOffsetR float64 `json:"protector_trail_offset_r"`
 }
 
 // NewStrategyStore creates a new StrategyStore

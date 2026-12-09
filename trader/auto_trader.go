@@ -165,6 +165,9 @@ type AutoTrader struct {
 	// on purpose: a restart only delays reconciliation.
 	lifecycleMissingSince map[int64]time.Time
 	lifecycleMissingMutex sync.Mutex
+	// P44: dedup keys for shadow-mode protector logs (one line per
+	// distinct would-be action per position, not one per tick).
+	protectorShadowSeen map[string]bool
 	lastBalanceSyncTime   time.Time          // Last balance sync time
 	userID                string             // User ID
 	gridState             *GridState   // Grid trading state (only used when StrategyType == "grid_trading")

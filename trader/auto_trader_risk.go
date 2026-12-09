@@ -39,6 +39,10 @@ func (at *AutoTrader) startDrawdownMonitor() {
 		defer ticker.Stop()
 
 		logger.Info("📊 Started position drawdown monitoring (check every minute)")
+		if pp, ok := at.protectorConfig(); ok {
+			logger.Infof("🛡️ [P44] Profit protector active: mode=%s trigger=%.2fR partial=%.2f BE=+%.2fR trail=%.2fR/%.2fR",
+				pp.Mode, pp.TriggerR, pp.PartialRatio, pp.BEBufferR, pp.TrailStartR, pp.TrailOffsetR)
+		}
 
 		for {
 			select {
@@ -143,6 +147,13 @@ func (at *AutoTrader) checkPositionDrawdown() {
 			// Record situations close to close position condition (for debugging)
 			logger.Infof("📊 Drawdown monitoring: %s %s | Price move: %.2f%% | Profit: %.2f%% | Peak: %.2f%% | Drawdown: %.2f%%",
 				symbol, side, pricePnLPct, currentPnLPct, peakPnLPct, drawdownPct)
+		}
+
+		// P44 profit protector (R-denominated partial + breakeven +
+		// trail). Runs on this monitor's tick, outside the LLM
+		// throttle; disabled unless the strategy opts in.
+		if pp, ok := at.protectorConfig(); ok {
+			at.checkProtector(pos, pp)
 		}
 	}
 

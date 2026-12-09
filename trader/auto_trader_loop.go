@@ -408,6 +408,7 @@ func (at *AutoTrader) runCycle() error {
 				dlStatus.LossPct, dlStatus.LimitPct, dlStatus.DayStartEquity)
 			at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)
 			actionRecord.Error = reason
+			actionRecord.Blocked = true
 			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
 			record.Decisions = append(record.Decisions, actionRecord)
 			continue
@@ -415,6 +416,7 @@ func (at *AutoTrader) runCycle() error {
 		if reason := at.tradeThrottleReason(d, ctx); reason != "" {
 			at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
 			actionRecord.Error = reason
+			actionRecord.Blocked = true
 			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason))
 			record.Decisions = append(record.Decisions, actionRecord)
 			continue

@@ -63,6 +63,13 @@ func summarizeDecisionExecution(record *store.DecisionRecord) {
 		if action.Action == "hold" || action.Action == "wait" {
 			continue
 		}
+		// P44: gate-blocked actions (throttle, daily-loss breaker)
+		// are policy outcomes, not execution failures — counting
+		// them as FAILED cycles (21 of 21 failures in cycles
+		// 220-411) polluted the failure signal the monitors use.
+		if action.Blocked {
+			continue
+		}
 		attempted++
 		if !action.Success {
 			failed++

@@ -537,6 +537,13 @@ function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
     require_structural_stop: risk?.require_structural_stop ?? false,
     guard_pricing_mode: risk?.guard_pricing_mode ?? false,
     p43_hard_gates: risk?.p43_hard_gates ?? false,
+    // P44 protector: pass through untouched (mode "" = off).
+    protector_mode: risk?.protector_mode ?? '',
+    protector_trigger_r: risk?.protector_trigger_r ?? 0,
+    protector_partial_ratio: risk?.protector_partial_ratio ?? 0,
+    protector_be_buffer_r: risk?.protector_be_buffer_r ?? 0,
+    protector_trail_start_r: risk?.protector_trail_start_r ?? 0,
+    protector_trail_offset_r: risk?.protector_trail_offset_r ?? 0,
   }
 }
 
@@ -3927,6 +3934,134 @@ export function StrategyStudioPage() {
                           )}
                         </span>
                       </label>
+                    </div>
+                    <div className="mt-4 space-y-3">
+                      <span className="text-xs font-medium text-nofx-text-muted">
+                        {text(
+                          language,
+                          'P44 利润保护器（R 口径：到触发 R 平一部分仓位并把止损移到保本，之后移动止损跟随峰值）',
+                          'P44 profit protector (R-based: bank a partial and move the stop to breakeven at the trigger, then trail the peak)'
+                        )}
+                      </span>
+                      <label className="space-y-2 block">
+                        <span className="text-xs text-nofx-text-muted">
+                          {text(language, '模式', 'Mode')}
+                        </span>
+                        <select
+                          value={risk.protector_mode ?? ''}
+                          onChange={(event) => {
+                            patchRisk({ protector_mode: event.target.value })
+                          }}
+                          className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                        >
+                          <option value="">
+                            {text(language, '关闭', 'Off')}
+                          </option>
+                          <option value="shadow">
+                            {text(language, '影子（只记录不执行）', 'Shadow (log only)')}
+                          </option>
+                          <option value="live">
+                            {text(language, '实盘执行', 'Live')}
+                          </option>
+                        </select>
+                      </label>
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="space-y-2">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, '触发 R（0=默认 1.0）', 'Trigger R (0 = default 1.0)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3}
+                            step={0.1}
+                            value={risk.protector_trigger_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ protector_trigger_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="space-y-2">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, '触发时平仓比例（0=只移保本）', 'Partial ratio at trigger (0 = breakeven only)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={0.9}
+                            step={0.05}
+                            value={risk.protector_partial_ratio ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ protector_partial_ratio: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="space-y-2">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, '保本偏移 R（0=默认 0.05）', 'Breakeven offset R (0 = default 0.05)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={0.5}
+                            step={0.01}
+                            value={risk.protector_be_buffer_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ protector_be_buffer_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="space-y-2">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, '移动止损起始 R（0=默认 1.2）', 'Trail start R (0 = default 1.2)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={5}
+                            step={0.1}
+                            value={risk.protector_trail_start_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ protector_trail_start_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="space-y-2">
+                          <span className="text-xs text-nofx-text-muted">
+                            {text(language, '移动止损回撤 R（0=默认 0.5）', 'Trail offset R (0 = default 0.5)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={2}
+                            step={0.1}
+                            value={risk.protector_trail_offset_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ protector_trail_offset_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                      </div>
                     </div>
                   </div>
                 </div>
