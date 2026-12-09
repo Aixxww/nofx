@@ -1,0 +1,147 @@
+package kernel
+
+import (
+	"nofx/logger"
+)
+
+// P45 / P1-1: deterministic confidence scoring. The P43 prompt
+// rubric asks a small LLM to do arithmetic over the Computed
+// checks and report the sum as its confidence; the reviewed book
+// showed the self-reported numbers carry no information (every
+// open self-reported 80–88, winners and losers alike, and at least
+// one trade's stated risk_usd did not match its own size × stop).
+// This file computes the SAME rubric in code from the SAME inputs
+// and records it on the decision (code_confidence) next to the
+// model's self-report, so the two can be calibrated against
+// forward returns offline.
+//
+// Per agy's prescription the code score is RECORDED ONLY for now:
+// it gates nothing and sizes nothing (additional rejection rate
+// 0%) until the offline calibration over the recorded cycles shows
+// whether it discriminates. The kernel min_confidence gate keeps
+// running on the model's self-report, unchanged.
+//
+// Rubric mapping (prompt text → code), with the interpretation
+// choices made explicit:
+//   - Base 70 requires the hard-rule context: HTF alignment from
+//     the checks (H2) and a playbook pattern tag (trend_continuation
+//     = Playbook A pullback, strong_breakout = Playbook B breakout).
+//     Without pattern metadata the rubric is undefined → not scored.
+//   - +6 strong_breakout tag.
+//   - Volume points are playbook-conditional (P42.5): breakout
+//     wants expansion (>= 1.5 → +5); pullback wants quiet (< 0.6 →
+//     +5) or normal (0.6–1.0 → +3). A chase-band ratio (1.0–1.5) on
+//     a pullback, or a sub-1.0 ratio on a breakout, is a soft fail.
+//   - +4 when 1h and 4h OI changes are both > 0 (unknown OI scores
+//     nothing, either way).
+//   - +3 when dist_to_ema20 sits in the playbook's home band
+//     (A: [-0.5, +1.2] ATR; B: [0.0, +1.2] ATR). Dist in the
+//     extension band (+1.2, +1.8] is a soft fail.
+//   - +3 when structural R:R >= 2.0, defined as (swing high −
+//     entry) / (entry − swing low) on the primary timeframe — the
+//     only R:R the kernel can compute without trusting the model's
+//     own target.
+//   - −5 when exactly ONE soft condition fails (the rubric's H8
+//     arithmetic; two or more soft fails are a prompt-side wait,
+//     the code score simply doesn't subtract further).
+
+func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64) (int, bool) {
+	if checks == nil || !checks.OK || meta == nil || entryPrice <= 0 {
+		return 0, false
+	}
+	breakout := false
+	pullback := false
+	for _, tag := range meta.PatternTags {
+		switch tag {
+		case "strong_breakout":
+			breakout = true
+		case "trend_continuation":
+			pullback = true
+		}
+	}
+	if !breakout && !pullback {
+		return 0, false
+	}
+	if !checks.Aligned4h || !checks.Aligned1h {
+		return 0, true // base condition fails: rubric score is 0
+	}
+	score := 70
+	if breakout {
+		score += 6
+	}
+	softFails := 0
+	vol := checks.VolRatio
+	switch {
+	case breakout && vol >= 1.5:
+		score += 5
+	case !breakout && vol < 0.6:
+		score += 5
+	case !breakout && vol >= 0.6 && vol < 1.0:
+		score += 3
+	case breakout && vol < 1.0:
+		softFails++ // breakout without expansion
+	case !breakout && vol >= 1.0 && vol < 1.5:
+		softFails++ // chase-band volume on a pullback
+	}
+	if checks.OIChange1h != nil && checks.OIChange4h != nil && *checks.OIChange1h > 0 && *checks.OIChange4h > 0 {
+		score += 4
+	}
+	dist := checks.DistATR
+	homeLow := -0.5
+	if breakout {
+		homeLow = 0.0
+	}
+	switch {
+	case dist >= homeLow && dist <= 1.2:
+		score += 3
+	case dist > 1.2 && dist <= 1.8:
+		softFails++ // extension band
+	}
+	if checks.SwingLow > 0 && checks.SwingHigh > entryPrice && entryPrice > checks.SwingLow {
+		structuralRR := (checks.SwingHigh - entryPrice) / (entryPrice - checks.SwingLow)
+		if structuralRR >= 2.0 {
+			score += 3
+		}
+	}
+	if softFails == 1 {
+		score -= 5
+	}
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	return score, true
+}
+
+// scoreDecisionConfidence computes and records the P1-1 code score
+// on an admitted long open. Called from validation after the P43
+// hard gates; never rejects, never resizes.
+func scoreDecisionConfidence(d *Decision, gates decisionGateParams) {
+	if gates.checksOf == nil || gates.priceOf == nil {
+		return
+	}
+	checks := gates.checksOf(d.Symbol)
+	if checks == nil || !checks.OK {
+		return
+	}
+	entryPrice, ok := gates.priceOf(d.Symbol)
+	if !ok || entryPrice <= 0 {
+		return
+	}
+	var meta *candidateMeta
+	if gates.candidateMetaOf != nil {
+		if m, found := gates.candidateMetaOf(d.Symbol); found {
+			meta = &m
+		}
+	}
+	score, scored := computeCodeConfidence(checks, meta, entryPrice)
+	if !scored {
+		return
+	}
+	d.CodeConfidence = &score
+	if diff := score - d.Confidence; diff >= 10 || diff <= -10 {
+		logger.Infof("📐 [P45] %s code confidence %d vs model self-report %d (Δ%+d) — recorded only, no gate change", d.Symbol, score, d.Confidence, diff)
+	}
+}
