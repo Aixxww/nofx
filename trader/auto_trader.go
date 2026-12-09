@@ -168,6 +168,24 @@ type AutoTrader struct {
 	// P44: dedup keys for shadow-mode protector logs (one line per
 	// distinct would-be action per position, not one per tick).
 	protectorShadowSeen map[string]bool
+	// P44 audit fixes (F-11): shadow mode simulates the protector
+	// state machine in memory (keyed by symbol|side) instead of
+	// writing lifecycle rows; entries are pruned each monitor tick
+	// for positions that have left the book.
+	protectorShadowState map[string]*protectorShadowSim
+	// P44 audit fix (F-03): lifecycle IDs whose partial close has
+	// already filled in this process — a DB persistence failure must
+	// never re-fire a partial close on the next tick.
+	protectorPartialDone map[int64]bool
+	// P44 audit fix (F-05): serializes exchange-mutating execution
+	// between the 5-minute decision cycle and the 1-minute monitor
+	// (protector + drawdown closes). Held only around order
+	// execution, never around AI calls.
+	orderMu sync.Mutex
+	// P44 audit fix (F-05): guards StrategyConfig swaps performed by
+	// reloadStrategyConfigIfChanged against concurrent readers
+	// (protectorConfig runs on the monitor goroutine).
+	configMu sync.RWMutex
 	lastBalanceSyncTime   time.Time          // Last balance sync time
 	userID                string             // User ID
 	gridState             *GridState   // Grid trading state (only used when StrategyType == "grid_trading")
@@ -404,8 +422,10 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	// ClampLimits above bounds it (ratio 0.5–10, leverage caps), and the
 	// margin auto-reduce at order time keeps the book solvent.
 
+	at.configMu.Lock()
 	at.config.StrategyConfig = strategyConfig
 	at.config.StrategyConfigRaw = strategy.Config
+	at.configMu.Unlock()
 	at.strategyEngine = kernel.NewStrategyEngine(strategyConfig)
 	at.pushTraderPromptToEngine()
 	at.logInfof("🔄 Strategy config refreshed from DB: %s", strategy.Name)

@@ -3950,7 +3950,33 @@ export function StrategyStudioPage() {
                         <select
                           value={risk.protector_mode ?? ''}
                           onChange={(event) => {
-                            patchRisk({ protector_mode: event.target.value })
+                            const mode = event.target.value
+                            // Audit F-10: switching the protector on
+                            // with all five numeric fields still 0
+                            // would silently mean breakeven-only
+                            // (partial_ratio 0 is a real choice, not
+                            // "default"). Pre-fill the shipped
+                            // defaults so the panel does what its
+                            // heading says; the user can edit after.
+                            if (
+                              mode !== '' &&
+                              !risk.protector_trigger_r &&
+                              !risk.protector_partial_ratio &&
+                              !risk.protector_be_buffer_r &&
+                              !risk.protector_trail_start_r &&
+                              !risk.protector_trail_offset_r
+                            ) {
+                              patchRisk({
+                                protector_mode: mode,
+                                protector_trigger_r: 1.0,
+                                protector_partial_ratio: 0.5,
+                                protector_be_buffer_r: 0.05,
+                                protector_trail_start_r: 1.2,
+                                protector_trail_offset_r: 0.5,
+                              })
+                            } else {
+                              patchRisk({ protector_mode: mode })
+                            }
                           }}
                           className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
                         >

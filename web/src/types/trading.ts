@@ -68,6 +68,7 @@ export interface DecisionAction {
   order_id: number
   timestamp: string
   success: boolean
+  blocked?: boolean // P44: gate-blocked (throttle/daily-loss) — not an execution failure
   error?: string
 }
 

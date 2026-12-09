@@ -26,6 +26,10 @@ const (
 
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
+	// Serialize order execution against the 1-minute monitor's
+	// protector / drawdown closes (audit F-05).
+	at.orderMu.Lock()
+	defer at.orderMu.Unlock()
 	var err error
 	switch decision.Action {
 	case "open_long":

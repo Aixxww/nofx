@@ -104,7 +104,14 @@ func (s *PositionLifecycleStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'position_lifecycles'`).Scan(&tableExists)
 		if tableExists > 0 {
-			return nil
+			// P44 audit F-14: an existing Postgres table predating
+			// P44 never gained the protector columns (the early
+			// return skipped every later column). Add them
+			// idempotently, mirroring the decision_records pattern.
+			return s.db.Exec(`ALTER TABLE position_lifecycles
+				ADD COLUMN IF NOT EXISTS protector_stage INTEGER NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS protector_stop_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS protector_peak_r DOUBLE PRECISION NOT NULL DEFAULT 0`).Error
 		}
 	}
 	return s.db.AutoMigrate(&PositionLifecycle{})

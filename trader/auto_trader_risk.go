@@ -65,6 +65,20 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		return
 	}
 
+	// P44 shadow housekeeping (audit F-11): drop simulation state
+	// for positions that have left the book.
+	if len(at.protectorShadowState) > 0 {
+		liveKeys := make(map[string]bool, len(positions))
+		for _, pos := range positions {
+			if s, _ := pos["symbol"].(string); s != "" {
+				if sd, _ := pos["side"].(string); sd != "" {
+					liveKeys[s+"|"+strings.ToLower(sd)] = true
+				}
+			}
+		}
+		at.pruneProtectorShadow(liveKeys)
+	}
+
 	for _, pos := range positions {
 		symbol := pos["symbol"].(string)
 		side := pos["side"].(string)
@@ -135,13 +149,20 @@ func (at *AutoTrader) checkPositionDrawdown() {
 			logger.Infof("🚨 Drawdown close position condition triggered: %s %s | Price move: %.2f%% | Current profit: %.2f%% | Peak profit: %.2f%% | Drawdown: %.2f%%",
 				symbol, side, pricePnLPct, currentPnLPct, peakPnLPct, drawdownPct)
 
-			// Execute close position
-			if err := at.emergencyClosePosition(symbol, side); err != nil {
+			// Execute close position (serialized against the
+			// decision cycle's order execution, audit F-05)
+			at.orderMu.Lock()
+			err := at.emergencyClosePosition(symbol, side)
+			at.orderMu.Unlock()
+			if err != nil {
 				logger.Infof("❌ Drawdown close position failed (%s %s): %v", symbol, side, err)
 			} else {
 				logger.Infof("✅ Drawdown close position succeeded: %s %s", symbol, side)
 				// Clear cache for this position after closing
 				at.ClearPeakPnLCache(symbol, side)
+				// Audit F-04: the position is flat — do not fall
+				// through to the protector with the stale book row.
+				continue
 			}
 		} else if pricePnLPct > drawdownClosePriceGainPct {
 			// Record situations close to close position condition (for debugging)

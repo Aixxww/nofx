@@ -92,7 +92,7 @@ function ActionCard({ action, language, onSymbolClick }: { action: DecisionActio
           )}
           <div
             className="w-2 h-2 rounded-full"
-            style={{ background: action.success ? '#2E8B57' : '#D6433A' }}
+            style={{ background: action.success ? '#2E8B57' : action.blocked ? '#B7791F' : '#D6433A' }}
           />
         </div>
       </div>

@@ -78,7 +78,7 @@ func summarizeDecisionExecution(record *store.DecisionRecord) {
 	if failed > 0 {
 		record.Success = false
 		if record.ErrorMessage == "" {
-			record.ErrorMessage = fmt.Sprintf("%d of %d trade actions failed or were blocked", failed, attempted)
+			record.ErrorMessage = fmt.Sprintf("%d of %d trade actions failed", failed, attempted)
 		}
 	}
 }

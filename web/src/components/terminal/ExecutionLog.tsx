@@ -190,7 +190,9 @@ function Cycle({ record }: CycleProps) {
   const logs = record.execution_log ?? []
   const count = actions.length
   const trades = actions.filter((a) => a.action !== 'hold' && a.action !== 'wait')
-  const failed = trades.filter((a) => !a.success).length
+  // P44 audit F-13: gate-blocked actions are policy outcomes, not
+  // execution failures — don't paint the cycle FAULT for them.
+  const failed = trades.filter((a) => !a.success && !a.blocked).length
   // Also correct the display of older records whose aggregate flag was wrong.
   const fault = !record.success || failed > 0
   // AI call cost segment (AiT-style): duration like 2.7s, then token usage.

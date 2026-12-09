@@ -2,7 +2,9 @@ package trader
 
 import (
 	"testing"
+	"time"
 
+	"nofx/kernel"
 	"nofx/store"
 )
 
@@ -128,5 +130,103 @@ func TestSummarizeSkipsBlockedActions(t *testing.T) {
 	summarizeDecisionExecution(record)
 	if record.Success {
 		t.Fatal("a real execution failure must still mark the cycle failed")
+	}
+}
+
+// --- P44 audit-fix regressions (agy audit 2026-12-10, NO-GO fixes) ---
+
+func TestProtectorStalePeakDoesNotArm(t *testing.T) {
+	// F-02: peak 1.05R was printed earlier; the price has since
+	// faded to -0.25R. Arming now would market-close a partial at a
+	// loss and place the breakeven stop above the market (-2021 →
+	// emergency close). The protector must wait for a live trigger.
+	ev := protectorEval{Side: "long", EntryPrice: 100, MarkPrice: 99.5, PeakPrice: 102.1, StopLoss: 98, TakeProfit: 110, Quantity: 10, Stage: 0}
+	dec := evaluateProtector(ev, p44Params())
+	if dec.Triggered {
+		t.Fatalf("stale peak must not arm, got %+v", dec)
+	}
+	// And when the price carries the trigger again, it arms.
+	ev.MarkPrice = 102.4 // curR 1.2R
+	dec = evaluateProtector(ev, p44Params())
+	if !dec.Triggered || dec.PartialQty != 5 {
+		t.Fatalf("live trigger should arm with partial 5, got %+v", dec)
+	}
+}
+
+func TestProtectorGapThroughTrailSkipsPlacement(t *testing.T) {
+	// F-02 (stage >= 1): peak 2.0R implies a trail stop at 103, but
+	// the mark has already gapped to 101 — placing 103 would -2021.
+	// The active breakeven stop (100.1) must remain in force.
+	ev := protectorEval{Side: "long", EntryPrice: 100, MarkPrice: 101, PeakPrice: 104, StopLoss: 98, TakeProfit: 110, Quantity: 5, Stage: 1, ActiveStop: 100.1}
+	dec := evaluateProtector(ev, p44Params())
+	if dec.Triggered {
+		t.Fatalf("gap-through must skip placement, got %+v", dec)
+	}
+	// Control: mark above the trailed level → ratchet proceeds.
+	ev.MarkPrice = 103.5
+	dec = evaluateProtector(ev, p44Params())
+	if !dec.Triggered || dec.NewStop != 103 {
+		t.Fatalf("ratchet should place 103, got %+v", dec)
+	}
+}
+
+func TestProtectorConfigSafetyFloors(t *testing.T) {
+	// F-09: hostile-but-clampable config values must be floored to
+	// safe ones: trigger 0.05 → 0.2, BE buffer 0.5 → trigger-0.05,
+	// trail offset 0.01 → 0.1.
+	cfg := store.StrategyConfig{}
+	cfg.RiskControl.ProtectorMode = "live"
+	cfg.RiskControl.ProtectorTriggerR = 0.05
+	cfg.RiskControl.ProtectorBEBufferR = 0.5
+	cfg.RiskControl.ProtectorTrailOffsetR = 0.01
+	at := &AutoTrader{config: AutoTraderConfig{StrategyConfig: &cfg}}
+	p, ok := at.protectorConfig()
+	if !ok {
+		t.Fatal("protector should be enabled")
+	}
+	if p.TriggerR != 0.2 || p.TrailOffsetR != 0.1 || p.BEBufferR > p.TriggerR-0.05+1e-9 {
+		t.Fatalf("floors not applied: %+v", p)
+	}
+}
+
+func fadeTestLifecycle(t *testing.T, at *AutoTrader, symbol, side string, entry, stop, peak float64) {
+	t.Helper()
+	lc := &store.PositionLifecycle{TraderID: "trader-1", Symbol: symbol, Side: side, StopLoss: stop, TakeProfit: 1}
+	if err := at.store.Lifecycle().CreateIntent(lc); err != nil {
+		t.Fatalf("create intent: %v", err)
+	}
+	if err := at.store.Lifecycle().MarkFilled(lc.ID, 1, entry, 1, 1, "ord-1"); err != nil {
+		t.Fatalf("mark filled: %v", err)
+	}
+	if peak != 0 {
+		if err := at.store.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", lc.ID).Update("peak_price", peak).Error; err != nil {
+			t.Fatalf("set peak: %v", err)
+		}
+	}
+}
+
+func TestFadeExemptionShortWithoutPeakStaysThrottled(t *testing.T) {
+	// F-06: a fresh underwater short has PeakPrice = 0; the old
+	// code fabricated peakR = (100-0)/2 = +50R and exempted it from
+	// minute zero. Must stay throttled now.
+	at := newLifecycleTestTrader(t)
+	fadeTestLifecycle(t, at, "BTCUSDT", "SHORT", 100, 102, 0)
+	pos := &kernel.PositionInfo{Symbol: "BTCUSDT", EntryPrice: 100, MarkPrice: 101}
+	if at.positionFadedFromPeak("BTCUSDT", "short", pos, 20*time.Minute) {
+		t.Fatal("short with no recorded peak must not be fade-exempt")
+	}
+}
+
+func TestFadeExemptionLongPeakAndHoldFloor(t *testing.T) {
+	// Positive control + F-12 hold floor: peak +0.6R faded to
+	// +0.05R is exempt at 20m held, but not at 10m (wick guard).
+	at := newLifecycleTestTrader(t)
+	fadeTestLifecycle(t, at, "ETHUSDT", "LONG", 100, 98, 101.2)
+	pos := &kernel.PositionInfo{Symbol: "ETHUSDT", EntryPrice: 100, MarkPrice: 100.1}
+	if !at.positionFadedFromPeak("ETHUSDT", "long", pos, 20*time.Minute) {
+		t.Fatal("faded winner at 20m should be exempt")
+	}
+	if at.positionFadedFromPeak("ETHUSDT", "long", pos, 10*time.Minute) {
+		t.Fatal("fade exemption must respect the 15m hold floor")
 	}
 }

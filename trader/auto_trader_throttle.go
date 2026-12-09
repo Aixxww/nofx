@@ -167,7 +167,7 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 	// without waiting out the min-hold or the noise band. (ENA,
 	// 2026-12-09: peak +0.89R, close attempt at +0.11% blocked,
 	// later stopped out at -0.85R.)
-	if at.positionFadedFromPeak(symbol, side, pos) {
+	if at.positionFadedFromPeak(symbol, side, pos, heldFor) {
 		return ""
 	}
 
@@ -224,38 +224,55 @@ const (
 	// stop (from its lifecycle row).
 	fadeExemptPeakR = 0.35
 	fadeExemptCurR  = 0.10
+	// Audit F-12: on tight altcoin stops +0.35R is a +0.4–0.6% price
+	// move — a single 1-minute wick can set the peak. The exemption
+	// therefore only applies once the position has been held at
+	// least this long (the ENA case it was built for was at ~55m;
+	// the plain min-hold remains 30m for everything else).
+	fadeExemptMinHold = 15 * time.Minute
 )
 
 // positionFadedFromPeak reports whether the position's lifecycle
 // shows a peak of at least fadeExemptPeakR that has since faded to
 // at most fadeExemptCurR. Needs a planned stop (intent-origin
 // lifecycle); anything else is not exempt.
-func (at *AutoTrader) positionFadedFromPeak(symbol, side string, pos *kernel.PositionInfo) bool {
+func (at *AutoTrader) positionFadedFromPeak(symbol, side string, pos *kernel.PositionInfo, heldFor time.Duration) bool {
 	if at == nil || at.store == nil || pos == nil || pos.EntryPrice <= 0 || pos.MarkPrice <= 0 {
 		return false
 	}
-	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side))
-	if err != nil || lc == nil || lc.StopLoss <= 0 {
+	if heldFor < fadeExemptMinHold {
 		return false
 	}
-	var dist, curR, peakR float64
+	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side))
+	if err != nil || lc == nil || lc.StopLoss <= 0 || lc.Origin != store.LifecycleOriginIntent {
+		return false
+	}
+	var dist, curR float64
 	if strings.EqualFold(side, "long") {
 		dist = pos.EntryPrice - lc.StopLoss
 		curR = (pos.MarkPrice - pos.EntryPrice) / dist
-		peakR = (lc.PeakPrice - pos.EntryPrice) / dist
 	} else {
 		dist = lc.StopLoss - pos.EntryPrice
 		curR = (pos.EntryPrice - pos.MarkPrice) / dist
-		peakR = (pos.EntryPrice - lc.PeakPrice) / dist
 	}
 	if dist <= 0 {
 		return false
 	}
-	// The lifecycle's price peak is tracked by the drawdown monitor
-	// for every position; ProtectorPeakR (P44) is the same quantity
-	// in R — take whichever is larger.
-	if lc.ProtectorPeakR > peakR {
-		peakR = lc.ProtectorPeakR
+	// Audit F-06: lc.PeakPrice is 0 until the monitor observes a
+	// favorable tick — for a short, (Entry − 0)/dist fabricates an
+	// enormous peakR and would exempt every underwater short from
+	// minute zero. Only convert a real, positive peak.
+	peakR := lc.ProtectorPeakR
+	if lc.PeakPrice > 0 {
+		var pricePeakR float64
+		if strings.EqualFold(side, "long") {
+			pricePeakR = (lc.PeakPrice - pos.EntryPrice) / dist
+		} else {
+			pricePeakR = (pos.EntryPrice - lc.PeakPrice) / dist
+		}
+		if pricePeakR > peakR {
+			peakR = pricePeakR
+		}
 	}
 	return peakR >= fadeExemptPeakR && curR <= fadeExemptCurR
 }
