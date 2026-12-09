@@ -244,6 +244,12 @@ export interface RiskControlConfig {
   protector_be_buffer_r?: number;     // Breakeven stop offset in R (0 = default 0.05)
   protector_trail_start_r?: number;   // Peak R where trailing starts (0 = default 1.2)
   protector_trail_offset_r?: number;  // Trail distance behind the peak in R (0 = default 0.5)
+  // P45/P1-2 stagnation exit (CODE ENFORCED, opt-in via mode)
+  stagnation_mode?: string;           // "" = disabled, "shadow" = log-only, "live" = execute
+  stagnation_hold_minutes?: number;   // Hold time before the guard can fire (0 = default 90)
+  stagnation_peak_max_r?: number;     // Peak R ceiling for "never developed" (0 = default 0.8)
+  stagnation_cur_max_r?: number;      // Current R ceiling at fire time (0 = default 0.25)
+  stagnation_floor_r?: number;        // Stop floor in R once stagnated (0 = default -0.4)
 }
 
 // --- Strategy validation tools (preview-prompt / test-run / estimate-tokens) ---

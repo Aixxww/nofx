@@ -544,6 +544,12 @@ function defaultRisk(risk?: Partial<RiskControlConfig>): RiskControlConfig {
     protector_be_buffer_r: risk?.protector_be_buffer_r ?? 0,
     protector_trail_start_r: risk?.protector_trail_start_r ?? 0,
     protector_trail_offset_r: risk?.protector_trail_offset_r ?? 0,
+    // P45/P1-2 stagnation guard: pass through untouched (mode "" = off).
+    stagnation_mode: risk?.stagnation_mode ?? '',
+    stagnation_hold_minutes: risk?.stagnation_hold_minutes ?? 0,
+    stagnation_peak_max_r: risk?.stagnation_peak_max_r ?? 0,
+    stagnation_cur_max_r: risk?.stagnation_cur_max_r ?? 0,
+    stagnation_floor_r: risk?.stagnation_floor_r ?? 0,
   }
 }
 
@@ -4082,6 +4088,127 @@ export function StrategyStudioPage() {
                               const value = Number(event.target.value)
                               if (Number.isFinite(value)) {
                                 patchRisk({ protector_trail_offset_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 rounded-xl border border-[rgba(25,36,52,0.10)] p-3">
+                      <div className="text-xs font-semibold text-nofx-text">
+                        {text(
+                          language,
+                          'P45 停滞退出（持仓超时且从未走出行情时，把止损收紧到地板 R；已穿地板则市价退出）',
+                          'P45 stagnation exit (a position held too long that never developed gets its stop tightened to a floor R; market exit when already through the floor)',
+                        )}
+                      </div>
+                      <div className="mt-3 grid gap-3 md:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-1 block text-xs text-nofx-muted">
+                            {text(language, '停滞退出模式', 'Stagnation mode')}
+                          </span>
+                          <select
+                            value={risk.stagnation_mode ?? ''}
+                            onChange={(event) => {
+                              const mode = event.target.value
+                              if (
+                                mode !== '' &&
+                                !risk.stagnation_hold_minutes &&
+                                !risk.stagnation_peak_max_r &&
+                                !risk.stagnation_cur_max_r &&
+                                !risk.stagnation_floor_r
+                              ) {
+                                patchRisk({
+                                  stagnation_mode: mode,
+                                  stagnation_hold_minutes: 90,
+                                  stagnation_peak_max_r: 0.8,
+                                  stagnation_cur_max_r: 0.25,
+                                  stagnation_floor_r: -0.4,
+                                })
+                              } else {
+                                patchRisk({ stagnation_mode: mode })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          >
+                            <option value="">{text(language, '关闭', 'Off')}</option>
+                            <option value="shadow">{text(language, '影子（只记日志）', 'Shadow (log only)')}</option>
+                            <option value="live">{text(language, '实盘执行', 'Live')}</option>
+                          </select>
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-xs text-nofx-muted">
+                            {text(language, '最短持仓（分钟，0=默认 90）', 'Min hold minutes (0 = default 90)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={1440}
+                            step={5}
+                            value={risk.stagnation_hold_minutes ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ stagnation_hold_minutes: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-xs text-nofx-muted">
+                            {text(language, '峰值上限 R（0=默认 0.8）', 'Peak max R (0 = default 0.8)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3}
+                            step={0.1}
+                            value={risk.stagnation_peak_max_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ stagnation_peak_max_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-xs text-nofx-muted">
+                            {text(language, '当前 R 上限（0=默认 0.25）', 'Current max R (0 = default 0.25)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={3}
+                            step={0.05}
+                            value={risk.stagnation_cur_max_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ stagnation_cur_max_r: value })
+                              }
+                            }}
+                            className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-xs text-nofx-muted">
+                            {text(language, '止损地板 R（0=默认 -0.4）', 'Stop floor R (0 = default -0.4)')}
+                          </span>
+                          <input
+                            type="number"
+                            min={-2}
+                            max={0}
+                            step={0.1}
+                            value={risk.stagnation_floor_r ?? 0}
+                            onChange={(event) => {
+                              const value = Number(event.target.value)
+                              if (Number.isFinite(value)) {
+                                patchRisk({ stagnation_floor_r: value })
                               }
                             }}
                             className="w-full rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"

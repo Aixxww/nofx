@@ -667,6 +667,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			UnrealizedPnL:    unrealizedPnl,
 			UnrealizedPnLPct: pnlPct,
 			PeakPnLPct:       peakPnlPct,
+			Stalled:          at.positionStalled(symbol, side, entryPrice, markPrice),
 			LiquidationPrice: liquidationPrice,
 			MarginUsed:       marginUsed,
 			UpdateTime:       updateTime,

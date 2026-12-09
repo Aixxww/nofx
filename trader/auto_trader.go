@@ -173,6 +173,8 @@ type AutoTrader struct {
 	// writing lifecycle rows; entries are pruned each monitor tick
 	// for positions that have left the book.
 	protectorShadowState map[string]*protectorShadowSim
+	// P45/P1-2: dedup keys for shadow-mode stagnation-guard logs.
+	stagnationShadowSeen map[string]bool
 	// P44 audit fix (F-03): lifecycle IDs whose partial close has
 	// already filled in this process — a DB persistence failure must
 	// never re-fire a partial close on the next tick.

@@ -176,6 +176,13 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		if pp, ok := at.protectorConfig(); ok {
 			at.checkProtector(pos, pp)
 		}
+
+		// P45/P1-2 stagnation exit: positions that never developed
+		// get their stop tightened to a floor (or a market exit when
+		// already through it). Same tick, after the protector.
+		if sp, ok := at.stagnationConfig(); ok {
+			at.checkStagnation(pos, sp)
+		}
 	}
 
 	// Reconcile lifecycle rows against the book and the live positions we

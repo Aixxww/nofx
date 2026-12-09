@@ -285,6 +285,33 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.ProtectorTrailOffsetR > 2 {
 		c.RiskControl.ProtectorTrailOffsetR = 2
 	}
+	// P45/P1-2 stagnation: ceiling clamps only, same rationale as
+	// the protector (zero selects the code defaults once enabled).
+	// The floor is an R loss bound, so its valid range is [-2, 0].
+	if c.RiskControl.StagnationHoldMinutes < 0 {
+		c.RiskControl.StagnationHoldMinutes = 0
+	}
+	if c.RiskControl.StagnationHoldMinutes > 1440 {
+		c.RiskControl.StagnationHoldMinutes = 1440
+	}
+	if c.RiskControl.StagnationPeakMaxR < 0 {
+		c.RiskControl.StagnationPeakMaxR = 0
+	}
+	if c.RiskControl.StagnationPeakMaxR > 3 {
+		c.RiskControl.StagnationPeakMaxR = 3
+	}
+	if c.RiskControl.StagnationCurMaxR < 0 {
+		c.RiskControl.StagnationCurMaxR = 0
+	}
+	if c.RiskControl.StagnationCurMaxR > 3 {
+		c.RiskControl.StagnationCurMaxR = 3
+	}
+	if c.RiskControl.StagnationFloorR < -2 {
+		c.RiskControl.StagnationFloorR = -2
+	}
+	if c.RiskControl.StagnationFloorR > 0 {
+		c.RiskControl.StagnationFloorR = 0
+	}
 
 	// Clamp grid trading parameters (P32/#22). ClampLimits previously
 	// never looked at GridConfig at all: leverage, grid count,
@@ -1308,6 +1335,20 @@ type RiskControlConfig struct {
 	ProtectorBEBufferR   float64 `json:"protector_be_buffer_r"`
 	ProtectorTrailStartR float64 `json:"protector_trail_start_r"`
 	ProtectorTrailOffsetR float64 `json:"protector_trail_offset_r"`
+
+	// P45/P1-2 stagnation exit (CODE ENFORCED, opt-in via mode). A
+	// position held at least StagnationHoldMinutes whose peak never
+	// reached StagnationPeakMaxR and whose current R is below
+	// StagnationCurMaxR is going nowhere: the monitor tightens its
+	// stop to StagnationFloorR (or closes at market when the price
+	// is already through the floor). Mode "" disables; "shadow"
+	// logs only; "live" executes. Zero numerics select the defaults
+	// (90m / 0.8R / 0.25R / -0.4R) — see trader/stagnation.go.
+	StagnationMode         string  `json:"stagnation_mode"`
+	StagnationHoldMinutes int     `json:"stagnation_hold_minutes"`
+	StagnationPeakMaxR     float64 `json:"stagnation_peak_max_r"`
+	StagnationCurMaxR      float64 `json:"stagnation_cur_max_r"`
+	StagnationFloorR       float64 `json:"stagnation_floor_r"`
 }
 
 // NewStrategyStore creates a new StrategyStore

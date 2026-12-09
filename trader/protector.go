@@ -499,6 +499,9 @@ func (at *AutoTrader) pruneProtectorShadow(liveKeys map[string]bool) {
 	if len(at.protectorShadowSeen) > 512 {
 		at.protectorShadowSeen = make(map[string]bool)
 	}
+	if len(at.stagnationShadowSeen) > 512 {
+		at.stagnationShadowSeen = make(map[string]bool)
+	}
 }
 
 // quantizePartialDown floors a partial-close quantity to the
