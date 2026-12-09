@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -24,13 +25,15 @@ func TestP423PricingAdmitsInsideStructureStopAndPricesByStructuralDistance(t *te
 	// (104.8-100)/(100-97) = 1.6 < 2.0. Legacy guards would reject
 	// twice over. Pricing mode admits, sized by the structural
 	// distance (5) rather than the model stop distance (3):
-	// maxNotional = 1000 * 2.5% / (5/100) = 500.
+	// maxNotional = 1000 * 2.5% / (5/100 + 0.15% fee buffer) = 485.44
+	// (P45/P1-3 folded the fee/slip buffer into the denominator; the
+	// pre-P45 value was exactly 500).
 	d := p42Open("open_long", 666, 97, 104.8)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
 		t.Fatalf("pricing mode: err = %v, want admission", err)
 	}
-	if d.PositionSizeUSD != 500 {
-		t.Fatalf("pricing mode: size = %v, want 500 (structural-distance pricing)", d.PositionSizeUSD)
+	if math.Abs(d.PositionSizeUSD-485.4369) > 0.01 {
+		t.Fatalf("pricing mode: size = %v, want ~485.44 (structural-distance pricing incl. fee buffer)", d.PositionSizeUSD)
 	}
 	joined := strings.Join(d.PricingNotes, " | ")
 	if !strings.Contains(joined, "structural/ATR pricing") || !strings.Contains(joined, "R:R 1.60 below the configured 2.00") {
@@ -80,13 +83,14 @@ func TestP423PricingFallsBackToModelDistanceWithoutChecks(t *testing.T) {
 func TestP423PricingShortSide(t *testing.T) {
 	// Short: stop 103 inside the swing high (110) → structural
 	// distance 10 dominates the model distance 3:
-	// maxNotional = 25 / (10/100) = 250. R:R = (100-95.2)/(103-100)
-	// = 1.6, admitted with a note.
+	// maxNotional = 25 / (10/100 + 0.15% fee buffer) = 246.31
+	// (P45/P1-3; pre-P45 value was exactly 250). R:R =
+	// (100-95.2)/(103-100) = 1.6, admitted with a note.
 	d := p42Open("open_short", 666, 103, 95.2)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
 		t.Fatalf("pricing short: err = %v, want admission", err)
 	}
-	if d.PositionSizeUSD != 250 {
-		t.Fatalf("pricing short: size = %v, want 250", d.PositionSizeUSD)
+	if math.Abs(d.PositionSizeUSD-246.3054) > 0.01 {
+		t.Fatalf("pricing short: size = %v, want ~246.31", d.PositionSizeUSD)
 	}
 }

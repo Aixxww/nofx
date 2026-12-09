@@ -89,6 +89,14 @@ type decisionGateParams struct {
 // the stop risk, so there is no geometry worth pricing.
 const rrPricingHardFloor = 1.2
 
+// riskFeeSlipBuffer is the round-trip cost allowance folded into the
+// risk-budget sizing denominator (P45/P1-3): estimated taker fees plus
+// slippage as a fraction of notional (0.15%). A stop-out loses the stop
+// distance PLUS these costs, so sizing on the bare stop distance
+// systematically overshoots the budget — the reviewed book showed
+// -1.10R..-1.27R post-fee stop-outs against a -1.00R plan.
+const riskFeeSlipBuffer = 0.0015
+
 // P43 hard-gate thresholds. These mirror the prompt's H-rules
 // (entry standards) at their Playbook-B bounds; see the P43 block in
 // validateDecisionForMode for why the kernel uses the looser bound.
@@ -404,15 +412,17 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			if gates.maxRiskPerTradePct > 0 {
 				// Risk-anchored sizing: the widest stop the budget
 				// allows decides the size, not the other way round.
-				// maxNotional × (riskDist/entryPrice) = budget.
-				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (riskDist / entryPrice)
+				// maxNotional × (riskDist/entryPrice + fee/slip buffer)
+				// = budget, so a stop-out's all-in loss (price + fees)
+				// fits the budget instead of just the price leg (P1-3).
+				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (riskDist/entryPrice + riskFeeSlipBuffer)
 				if d.PositionSizeUSD > maxNotional {
 					if maxNotional < minPositionSize {
 						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at this stop distance, below the minimum position size %.2f USDT, rejecting open (max_risk_per_trade_pct)",
 							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
 					}
-					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at risk distance %.2f%%, trimming to %.2f USDT",
-						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, riskDist/entryPrice*100, maxNotional)
+					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at effective risk distance %.2f%% (stop %.2f%% + fee/slip buffer %.2f%%), trimming to %.2f USDT",
+						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, (riskDist/entryPrice+riskFeeSlipBuffer)*100, riskDist/entryPrice*100, riskFeeSlipBuffer*100, maxNotional)
 					d.PositionSizeUSD = maxNotional
 				}
 			}

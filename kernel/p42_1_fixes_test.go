@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -12,16 +13,16 @@ import (
 func TestP421TrimProducesValidationNote(t *testing.T) {
 	resp := `<reasoning>test</reasoning><decision>[{"symbol":"SOLUSDT","action":"open_long","leverage":5,"position_size_usd":2000,"stop_loss":98,"take_profit":130,"confidence":90,"reasoning":"x"}]</decision>`
 	gates := p42Gates()
-	gates.maxRiskPerTradePct = 2.5 // trims 2000 → 1250 at price 100, stop 98
+	gates.maxRiskPerTradePct = 2.5 // trims 2000 → 1162.79 at price 100, stop 98 (P45/P1-3: 25/(2% + 0.15% fee buffer); pre-P45 it was 1250)
 	fd, err := parseFullDecisionResponse(resp, 1000, 10, 10, 5, 5, gates)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if len(fd.Decisions) != 1 || fd.Decisions[0].PositionSizeUSD != 1250 {
-		t.Fatalf("kept = %+v, want one decision trimmed to 1250", fd.Decisions)
+	if len(fd.Decisions) != 1 || math.Abs(fd.Decisions[0].PositionSizeUSD-1162.7907) > 0.01 {
+		t.Fatalf("kept = %+v, want one decision trimmed to ~1162.79", fd.Decisions)
 	}
-	if len(fd.ValidationNotes) != 1 || !strings.Contains(fd.ValidationNotes[0], "2000.00 → 1250.00") {
-		t.Fatalf("notes = %v, want one trim note 2000 → 1250", fd.ValidationNotes)
+	if len(fd.ValidationNotes) != 1 || !strings.Contains(fd.ValidationNotes[0], "2000.00 → 1162.79") {
+		t.Fatalf("notes = %v, want one trim note 2000 → 1162.79", fd.ValidationNotes)
 	}
 }
 

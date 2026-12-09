@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -100,13 +101,14 @@ func TestP42StructuralStopLongAndShort(t *testing.T) {
 func TestP42RiskBudgetTrimsSize(t *testing.T) {
 	gates := p42Gates()
 	gates.maxRiskPerTradePct = 2.5 // budget $25 on 1000 equity
-	// Price 100, stop 98 → 2% distance → max notional 25/0.02 = 1250.
+	// Price 100, stop 98 → 2% distance → max notional
+	// 25/(0.02 + 0.0015 fee buffer) = 1162.79 (P45/P1-3; pre-P45 1250).
 	d := p42Open("open_long", 2000, 98, 130)
 	if err := validateDecision(&d, 1000, 10, 10, 5, 5, gates); err != nil {
 		t.Fatalf("trim case: err = %v, want pass after trim", err)
 	}
-	if d.PositionSizeUSD != 1250 {
-		t.Fatalf("trimmed size = %v, want 1250", d.PositionSizeUSD)
+	if math.Abs(d.PositionSizeUSD-1162.7907) > 0.01 {
+		t.Fatalf("trimmed size = %v, want ~1162.79", d.PositionSizeUSD)
 	}
 	// A size already within budget is untouched.
 	d2 := p42Open("open_long", 1000, 98, 130)
