@@ -232,7 +232,10 @@ func TestApplyP46Stage2FunnelFiltersRanksAndPrunesMarketData(t *testing.T) {
 	good3 := makeBullishMarketData("GOOD3USDT", 101.8, 100.0, 2.0, 107.0, 0.9)
 	lowRoom := makeBullishMarketData("LOWROOMUSDT", 100.4, 100.0, 2.0, 102.8, 0.7)
 	extended := makeBullishMarketData("EXTUSDT", 103.0, 100.0, 2.0, 112.0, 0.7)
-	chasing := makeBullishMarketData("CHASEUSDT", 101.4, 100.0, 2.0, 110.0, 1.2)
+	// Round 2: VolRatio in [1.0, 1.5) with DistATR=+0.70 (inside [0.60, 1.10] plateau)
+	// and high room (4.30 ATR / 2.87R) is healthy advance, NOT dropped as p46_chasing_vol,
+	// and ranks #1 ahead of GOOD1USDT (DistATR=+0.20, room 4.00 ATR).
+	advancing := makeBullishMarketData("CHASEUSDT", 101.4, 100.0, 2.0, 110.0, 1.2)
 	btc := makeBullishMarketData("BTCUSDT", 90000, 89900, 300, 92000, 0.8)
 
 	ctx := &Context{
@@ -250,7 +253,7 @@ func TestApplyP46Stage2FunnelFiltersRanksAndPrunesMarketData(t *testing.T) {
 			"GOOD3USDT":   good3,
 			"LOWROOMUSDT": lowRoom,
 			"EXTUSDT":     extended,
-			"CHASEUSDT":   chasing,
+			"CHASEUSDT":   advancing,
 			"BTCUSDT":     btc,
 		},
 	}
@@ -260,8 +263,11 @@ func TestApplyP46Stage2FunnelFiltersRanksAndPrunesMarketData(t *testing.T) {
 	if len(ctx.CandidateCoins) != 2 {
 		t.Fatalf("expected 2 survivors, got %d (%+v)", len(ctx.CandidateCoins), ctx.CandidateCoins)
 	}
-	if ctx.CandidateCoins[0].Symbol != "GOOD1USDT" {
-		t.Fatalf("expected GOOD1USDT ranked #1, got %s", ctx.CandidateCoins[0].Symbol)
+	if ctx.CandidateCoins[0].Symbol != "CHASEUSDT" {
+		t.Fatalf("expected CHASEUSDT (healthy [1.0,1.5) vol + [0.6,1.1] ATR plateau + 4.3 ATR room) ranked #1, got %s", ctx.CandidateCoins[0].Symbol)
+	}
+	if ctx.CandidateCoins[1].Symbol != "GOOD1USDT" {
+		t.Fatalf("expected GOOD1USDT ranked #2, got %s", ctx.CandidateCoins[1].Symbol)
 	}
 	if ctx.CandidateDrops["LOWROOMUSDT"] != "p46_low_room_atr" {
 		t.Fatalf("LOWROOMUSDT drop = %q, want p46_low_room_atr", ctx.CandidateDrops["LOWROOMUSDT"])
@@ -269,8 +275,8 @@ func TestApplyP46Stage2FunnelFiltersRanksAndPrunesMarketData(t *testing.T) {
 	if ctx.CandidateDrops["EXTUSDT"] != "p46_extension" {
 		t.Fatalf("EXTUSDT drop = %q, want p46_extension", ctx.CandidateDrops["EXTUSDT"])
 	}
-	if ctx.CandidateDrops["CHASEUSDT"] != "p46_chasing_vol" {
-		t.Fatalf("CHASEUSDT drop = %q, want p46_chasing_vol", ctx.CandidateDrops["CHASEUSDT"])
+	if ctx.CandidateDrops["GOOD2USDT"] != "p46_rank_cutoff" {
+		t.Fatalf("GOOD2USDT drop = %q, want p46_rank_cutoff", ctx.CandidateDrops["GOOD2USDT"])
 	}
 	if ctx.CandidateDrops["GOOD3USDT"] != "p46_rank_cutoff" {
 		t.Fatalf("GOOD3USDT drop = %q, want p46_rank_cutoff", ctx.CandidateDrops["GOOD3USDT"])
@@ -279,7 +285,7 @@ func TestApplyP46Stage2FunnelFiltersRanksAndPrunesMarketData(t *testing.T) {
 	// F-08: dropped candidates must be pruned from MarketDataMap while BTCUSDT
 	// remains for the top BTC market line, and "## Candidate Coins (2 coins)"
 	// must match the 2 listed coins.
-	for _, dropped := range []string{"GOOD3USDT", "LOWROOMUSDT", "EXTUSDT", "CHASEUSDT"} {
+	for _, dropped := range []string{"GOOD2USDT", "GOOD3USDT", "LOWROOMUSDT", "EXTUSDT"} {
 		if _, exists := ctx.MarketDataMap[dropped]; exists {
 			t.Fatalf("expected dropped candidate %s pruned from MarketDataMap", dropped)
 		}
@@ -361,46 +367,48 @@ func TestRegressionRoomATRNearestPivotContinuityAndShortSide(t *testing.T) {
 	data := makeBullishMarketData("NEARUSDT", 100.0, 99.6, 2.0, 120.0, 0.8)
 	plantPivotHigh(data.TimeframeData["1h"].Klines, 42, 101.6)
 	checks := computePrimaryChecks(data, "15m")
-	room, _, ok := computeRoomAndSqueeze(data, checks, "long")
-	if !ok {
-		t.Fatal("expected roomOK=true when opposing swing pivots exist")
+	room, _, unbounded, ok := computeRoomAndSqueeze(data, checks, "long")
+	if !ok || unbounded {
+		t.Fatalf("expected roomOK=true, unbounded=false when opposing swing pivots exist, got ok=%v unbounded=%v", ok, unbounded)
 	}
 	if math.Abs(room-0.80) > 1e-6 {
 		t.Fatalf("nearest-barrier RoomATR = %.4f, want 0.80 (must not pick max high 10.00)", room)
 	}
 
 	// 2. Near-top continuity case: price = 99.80 below 100.0 swing high (ATR14 = 2.0 => 0.10 ATR).
-	// Must report 0.10 ATR (continuous) and be rejected by Stage 2, NEVER jump to 4.00.
+	// Must report 0.10 ATR (continuous, unbounded=false) and be rejected by Stage 2, NEVER jump to blue-sky.
 	nearTop := makeBullishMarketData("TOPUSDT", 99.80, 99.4, 2.0, 100.0, 0.8)
 	// Remove the extra 4h pivot at htfHigh+atr15m so 100.0 is the sole ceiling!
 	nearTop.TimeframeData["4h"].Klines = makeSyntheticBars(30, 88.0, 0.15, 1.5, 20000)
 	plantPivotHigh(nearTop.TimeframeData["4h"].Klines, 15, 100.0)
 	checksTop := computePrimaryChecks(nearTop, "15m")
-	roomTop, _, okTop := computeRoomAndSqueeze(nearTop, checksTop, "long")
-	if !okTop {
-		t.Fatal("expected roomOK=true at 0.10 ATR below 100.0 swing pivot")
+	roomTop, _, unboundedTop, okTop := computeRoomAndSqueeze(nearTop, checksTop, "long")
+	if !okTop || unboundedTop {
+		t.Fatalf("expected roomOK=true, unbounded=false at 0.10 ATR below 100.0 swing pivot, got ok=%v unbounded=%v", okTop, unboundedTop)
 	}
 	if math.Abs(roomTop-0.10) > 1e-6 {
 		t.Fatalf("near-top (0.10 ATR below resistance) RoomATR = %.4f, want 0.10 (must NOT jump to 4.00)", roomTop)
 	}
 
-	// If price breaks above all pivots (100.5 > 100.0), room is unknown (ok=false),
-	// never fabricated 4.00, and Stage 2 fails closed.
+	// Round 2 Defect 1 fix: once price breaks strictly above all pivots in the
+	// full 48x1h & 24x4h lookback (100.50 > 100.0), room is genuinely unobstructed
+	// (ok=true, unbounded=true, room=+Inf) rather than misclassified as missing data.
 	aboveAll := makeBullishMarketData("ABOVEUSDT", 100.50, 99.8, 2.0, 100.0, 0.8)
 	aboveAll.TimeframeData["4h"].Klines = makeSyntheticBars(30, 88.0, 0.15, 1.5, 20000)
 	plantPivotHigh(aboveAll.TimeframeData["4h"].Klines, 15, 100.0)
 	checksAbove := computePrimaryChecks(aboveAll, "15m")
-	if r, _, okAbove := computeRoomAndSqueeze(aboveAll, checksAbove, "long"); okAbove {
-		t.Fatalf("expected roomOK=false when no opposing pivot exists, got room=%.2f", r)
+	if r, _, unboundedAbove, okAbove := computeRoomAndSqueeze(aboveAll, checksAbove, "long"); !okAbove || !unboundedAbove || !math.IsInf(r, 1) {
+		t.Fatalf("expected ok=true, unbounded=true, room=+Inf when sufficient bars exist and price clears all pivots, got (%.2f, unbounded=%v, ok=%v)",
+			r, unboundedAbove, okAbove)
 	}
 
 	// 3. Short-side room: deep old low at 80.0 (10 ATR) + close support shelf at 99.0 (0.50 ATR).
 	shortBlocked := makeDistributionShortMarketData("SHORTBLKUSDT", 100.0, 100.2, 2.0, 80.0)
 	plantPivotLow(shortBlocked.TimeframeData["1h"].Klines, 40, 99.0)
 	checksShort := computePrimaryChecks(shortBlocked, "15m")
-	roomShort, _, okShort := computeRoomAndSqueeze(shortBlocked, checksShort, "short")
-	if !okShort || math.Abs(roomShort-0.50) > 1e-6 {
-		t.Fatalf("short nearest support RoomATR = (%.4f, %v), want (0.50, true)", roomShort, okShort)
+	roomShort, _, unboundedShort, okShort := computeRoomAndSqueeze(shortBlocked, checksShort, "short")
+	if !okShort || unboundedShort || math.Abs(roomShort-0.50) > 1e-6 {
+		t.Fatalf("short nearest support RoomATR = (%.4f, unbounded=%v, ok=%v), want (0.50, false, true)", roomShort, unboundedShort, okShort)
 	}
 
 	// 4. Truncated prompt slice without FullKlines fails closed in Stage 2,
@@ -412,8 +420,8 @@ func TestRegressionRoomATRNearestPivotContinuityAndShortSide(t *testing.T) {
 	trunc.TimeframeData["1h"].Klines = full1h[len(full1h)-6:]
 	trunc.TimeframeData["4h"].Klines = full4h[len(full4h)-4:]
 	checksTrunc := computePrimaryChecks(trunc, "15m")
-	if _, _, okTrunc := computeRoomAndSqueeze(trunc, checksTrunc, "long"); okTrunc {
-		t.Fatal("expected prompt-truncated 6/4-bar series without FullKlines to return roomOK=false")
+	if _, _, unboundedTrunc, okTrunc := computeRoomAndSqueeze(trunc, checksTrunc, "long"); okTrunc || unboundedTrunc {
+		t.Fatalf("expected prompt-truncated 6/4-bar series without FullKlines to return roomOK=false, got unbounded=%v ok=%v", unboundedTrunc, okTrunc)
 	}
 
 	cfg := store.GetDefaultStrategyConfig("en")
@@ -435,9 +443,9 @@ func TestRegressionRoomATRNearestPivotContinuityAndShortSide(t *testing.T) {
 	// Now attach FullKlines (as market.calculateTimeframeSeries does) while keeping Klines at 6/4:
 	trunc.TimeframeData["1h"].FullKlines = full1h
 	trunc.TimeframeData["4h"].FullKlines = full4h
-	roomFull, _, okFull := computeRoomAndSqueeze(trunc, checksTrunc, "long")
-	if !okFull || math.Abs(roomFull-4.0) > 1e-6 {
-		t.Fatalf("with FullKlines populated, expected (4.0, true), got (%.4f, %v)", roomFull, okFull)
+	roomFull, _, unboundedFull, okFull := computeRoomAndSqueeze(trunc, checksTrunc, "long")
+	if !okFull || unboundedFull || math.Abs(roomFull-4.0) > 1e-6 {
+		t.Fatalf("with FullKlines populated, expected (4.0, false, true), got (%.4f, %v, %v)", roomFull, unboundedFull, okFull)
 	}
 }
 
@@ -737,9 +745,9 @@ func TestBTCRegimeConsolidationTightensCautionInsteadOfHardWipeout(t *testing.T)
 	lagging4hLong.TimeframeData["4h"].EMA20Values = []float64{102.0}
 	lagging4hLong.TimeframeData["4h"].EMA50Values = []float64{104.0}
 
-	// 3. Marginal room setup: roomATR=1.40, stopATR=1.20 => roomR=1.17 (passes base 1.25 ATR / 1.00R, fails +20% caution 1.50 ATR / 1.20R).
+	// 3. Marginal room setup: roomATR=1.40, stopATR=0.95 => roomR=1.47R (passes base 1.25 ATR / 1.35R, fails +20% caution 1.50 ATR / 1.62R).
 	marginalRoomLong := makeBullishMarketData("MARGROOMUSDT", 100.3, 100.0, 2.0, 103.1, 0.75)
-	plantPivotLow(marginalRoomLong.TimeframeData["15m"].Klines, len(marginalRoomLong.TimeframeData["15m"].Klines)-5, 100.3-1.2*2.0)
+	plantPivotLow(marginalRoomLong.TimeframeData["15m"].Klines, len(marginalRoomLong.TimeframeData["15m"].Klines)-5, 100.3-0.95*2.0)
 
 	ctx := &Context{
 		CandidateCoins: []CandidateCoin{
@@ -837,30 +845,43 @@ func TestRoomToRunDualRAndATRGates(t *testing.T) {
 	microStop := makeBullishMarketData("MICROSTOPUSDT", 100.3, 100.0, 2.0, 102.1, 0.75)
 	plantPivotLow(microStop.TimeframeData["15m"].Klines, len(microStop.TimeframeData["15m"].Klines)-5, 99.5)
 
+	// 4. Round 2 Defect 3 (p46DefaultMinRoomR = 1.35): ATR=2.0, stopATR=1.50 (SwingLow=97.3),
+	// roomATR=1.80 (htfHigh=103.9) => roomR=1.20R (passed old 1.00R floor, now rejected by 1.35R floor).
+	sub135RLong := makeBullishMarketData("SUB135RUSDT", 100.3, 100.0, 2.0, 103.9, 1.1)
+	plantPivotLow(sub135RLong.TimeframeData["15m"].Klines, len(sub135RLong.TimeframeData["15m"].Klines)-5, 97.3)
+
+	// 5. Symmetric short sub-1.35R rejection: ATR=2.0, stopATR=1.50 (SwingHigh=103.0),
+	// roomATR=1.80 (htfSupportLow=96.4) => roomR=1.20R < 1.35R.
+	sub135RShort := makeDistributionShortMarketData("SHORTSUB135RUSDT", 100.0, 100.3, 2.0, 96.4)
+	plantPivotHigh(sub135RShort.TimeframeData["15m"].Klines, len(sub135RShort.TimeframeData["15m"].Klines)-5, 103.0)
+
 	ctx := &Context{
 		CandidateCoins: []CandidateCoin{
 			{Symbol: "TIGHTROKUSDT", BoardSide: "long"},
 			{Symbol: "WIDESUB1RUSDT", BoardSide: "long"},
 			{Symbol: "MICROSTOPUSDT", BoardSide: "long"},
+			{Symbol: "SUB135RUSDT", BoardSide: "long"},
+			{Symbol: "SHORTSUB135RUSDT", BoardSide: "short"},
 		},
 		MarketDataMap: map[string]*market.Data{
-			"TIGHTROKUSDT":  tightStop,
-			"WIDESUB1RUSDT": wideStopSub1R,
-			"MICROSTOPUSDT": microStop,
+			"TIGHTROKUSDT":     tightStop,
+			"WIDESUB1RUSDT":    wideStopSub1R,
+			"MICROSTOPUSDT":    microStop,
+			"SUB135RUSDT":      sub135RLong,
+			"SHORTSUB135RUSDT": sub135RShort,
 		},
 	}
 
 	applyP46Stage2Funnel(ctx, engine)
 
 	if len(ctx.CandidateCoins) != 1 || ctx.CandidateCoins[0].Symbol != "TIGHTROKUSDT" {
-		t.Fatalf("expected only TIGHTROKUSDT to survive dual ATR+R room gate, got %+v (drops=%+v)",
+		t.Fatalf("expected only TIGHTROKUSDT to survive dual ATR+1.35R room gate, got %+v (drops=%+v)",
 			ctx.CandidateCoins, ctx.CandidateDrops)
 	}
-	if ctx.CandidateDrops["WIDESUB1RUSDT"] != "p46_low_room_atr" {
-		t.Fatalf("WIDESUB1RUSDT drop = %q, want p46_low_room_atr", ctx.CandidateDrops["WIDESUB1RUSDT"])
-	}
-	if ctx.CandidateDrops["MICROSTOPUSDT"] != "p46_low_room_atr" {
-		t.Fatalf("MICROSTOPUSDT drop = %q, want p46_low_room_atr", ctx.CandidateDrops["MICROSTOPUSDT"])
+	for _, sym := range []string{"WIDESUB1RUSDT", "MICROSTOPUSDT", "SUB135RUSDT", "SHORTSUB135RUSDT"} {
+		if ctx.CandidateDrops[sym] != "p46_low_room_atr" {
+			t.Fatalf("%s drop = %q, want p46_low_room_atr", sym, ctx.CandidateDrops[sym])
+		}
 	}
 }
 
@@ -873,17 +894,17 @@ func TestSymmetricStage1ConsistentExtensionAndShortChasingVol(t *testing.T) {
 	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
 	engine := NewStrategyEngine(&cfg)
 
-	// Longs: [-0.80, +1.35] corridor
+	// Longs: [-0.80, +1.35] corridor; Round 2 admits healthy [1.0, 1.5) volume inside corridor
 	deepPullLong := makeBullishMarketData("DEEPPULLUSDT", 98.56, 100.0, 2.0, 106.0, 0.8)  // DistATR = -0.72 (survives)
 	driftLong := makeBullishMarketData("DRIFTLONGUSDT", 102.50, 100.0, 2.0, 109.0, 0.8)   // DistATR = +1.25, VolRatio=0.8 (survives)
-	chaseLong := makeBullishMarketData("CHASELONG2USDT", 102.50, 100.0, 2.0, 109.0, 1.2)  // DistATR = +1.25, VolRatio=1.2 (p46_chasing_vol)
+	chaseLong := makeBullishMarketData("CHASELONG2USDT", 102.50, 100.0, 2.0, 109.0, 1.2)  // DistATR = +1.25, VolRatio=1.2 (Round 2: survives!)
 	overExtLong := makeBullishMarketData("OVEREXTLUSDT", 102.90, 100.0, 2.0, 110.0, 0.8)  // DistATR = +1.45 (p46_extension)
 
-	// Shorts: symmetric [-1.35, +0.80] corridor + symmetric short chasing-vol guard
+	// Shorts: symmetric [-1.35, +0.80] corridor; Round 2 admits healthy [1.0, 1.5) volume on shorts too
 	driftShort := makeDistributionShortMarketData("DRIFTSHORTUSDT", 97.50, 100.0, 2.0, 90.0)  // DistATR = -1.25, VolRatio=0.75 (survives)
 	bounceShort := makeDistributionShortMarketData("BOUNCESHORTUSDT", 101.44, 100.0, 2.0, 92.0) // DistATR = +0.72 (survives)
 	chaseShort := makeDistributionShortMarketData("CHASESHORTUSDT", 97.50, 100.0, 2.0, 90.0)
-	chaseShort.TimeframeData["15m"].Klines[len(chaseShort.TimeframeData["15m"].Klines)-2].Volume = 1000 * 1.25 // VolRatio=1.25, DistATR=-1.25
+	chaseShort.TimeframeData["15m"].Klines[len(chaseShort.TimeframeData["15m"].Klines)-2].Volume = 1000 * 1.25 // VolRatio=1.25, DistATR=-1.25 (Round 2: survives!)
 	overExtShort := makeDistributionShortMarketData("OVEREXTSUSDT", 97.10, 100.0, 2.0, 89.0) // DistATR = -1.45 (p46_extension)
 
 	ctx := &Context{
@@ -915,21 +936,280 @@ func TestSymmetricStage1ConsistentExtensionAndShortChasingVol(t *testing.T) {
 	for _, c := range ctx.CandidateCoins {
 		kept[c.Symbol] = true
 	}
-	for _, wantKept := range []string{"DEEPPULLUSDT", "DRIFTLONGUSDT", "DRIFTSHORTUSDT", "BOUNCESHORTUSDT"} {
+	for _, wantKept := range []string{"DEEPPULLUSDT", "DRIFTLONGUSDT", "CHASELONG2USDT", "DRIFTSHORTUSDT", "BOUNCESHORTUSDT", "CHASESHORTUSDT"} {
 		if !kept[wantKept] {
-			t.Fatalf("expected %s to survive symmetric Stage-2 corridor, drops=%+v", wantKept, ctx.CandidateDrops)
+			t.Fatalf("expected %s to survive symmetric Stage-2 corridor without chasing-vol hard kill, drops=%+v", wantKept, ctx.CandidateDrops)
 		}
-	}
-	if ctx.CandidateDrops["CHASELONG2USDT"] != "p46_chasing_vol" {
-		t.Fatalf("CHASELONG2USDT drop = %q, want p46_chasing_vol", ctx.CandidateDrops["CHASELONG2USDT"])
 	}
 	if ctx.CandidateDrops["OVEREXTLUSDT"] != "p46_extension" {
 		t.Fatalf("OVEREXTLUSDT drop = %q, want p46_extension", ctx.CandidateDrops["OVEREXTLUSDT"])
 	}
-	if ctx.CandidateDrops["CHASESHORTUSDT"] != "p46_chasing_vol" {
-		t.Fatalf("CHASESHORTUSDT drop = %q, want p46_chasing_vol", ctx.CandidateDrops["CHASESHORTUSDT"])
-	}
 	if ctx.CandidateDrops["OVEREXTSUSDT"] != "p46_extension" {
 		t.Fatalf("OVEREXTSUSDT drop = %q, want p46_extension", ctx.CandidateDrops["OVEREXTSUSDT"])
+	}
+}
+
+func TestRound2BlueSkyUnboundedRoomLongAndShort(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 10
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = true
+	engine := NewStrategyEngine(&cfg)
+
+	// BTC in HTF bearish caution to verify unbounded long leader also clears Step 5 caution room check!
+	btcBear := makeBullishMarketData("BTCUSDT", 90000, 90100, 300, 92000, 1.0)
+	btcBear.TimeframeData["1h"].EMA20Values = []float64{91000}
+	btcBear.TimeframeData["1h"].EMA50Values = []float64{92000}
+	btcBear.TimeframeData["4h"].EMA20Values = []float64{91500}
+	btcBear.TimeframeData["4h"].EMA50Values = []float64{93000}
+
+	// 1. Long blue-sky breakout: >=48 completed 1h & >=24 completed 4h bars, all highs strictly < CurrentPrice (101.6).
+	blueSkyLong := makeBullishMarketData("BLUELONGUSDT", 101.6, 100.0, 2.0, 99.0, 1.3)
+	blueSkyLong.TimeframeData["1h"].Klines = makeSyntheticBars(55, 92.0, 0.08, 1.0, 5000) // max high < 97.5 < 101.6
+	blueSkyLong.TimeframeData["4h"].Klines = makeSyntheticBars(30, 88.0, 0.15, 1.2, 20000) // max high < 93.5 < 101.6
+
+	// 2. Otherwise-identical bounded long (roomATR=2.0, stopATR=1.5 => roomR=1.33.. give it roomATR=2.8, stopATR=1.5 => roomR=1.87 >= 1.62 caution).
+	boundedLong := makeBullishMarketData("BNDLONGUSDT", 101.6, 100.0, 2.0, 107.2, 1.3)
+
+	// 3. Short blue-sky breakdown: >=48 completed 1h & >=24 completed 4h bars, all lows strictly > CurrentPrice (98.4).
+	blueSkyShort := makeDistributionShortMarketData("BLUESHORTUSDT", 98.4, 100.0, 2.0, 101.0)
+	blueSkyShort.TimeframeData["1h"].Klines = makeSyntheticBars(55, 108.0, -0.08, 1.0, 5000) // min low > 102.5 > 98.4
+	blueSkyShort.TimeframeData["4h"].Klines = makeSyntheticBars(30, 112.0, -0.15, 1.2, 20000) // min low > 106.5 > 98.4
+
+	// 4. Insufficient 1h bars (<48 completed) with no pivots must STILL fail closed as p46_room_unknown.
+	shortHist := makeBullishMarketData("SHORTHISTUSDT", 101.6, 100.0, 2.0, 99.0, 1.3)
+	shortHist.TimeframeData["1h"].Klines = makeSyntheticBars(40, 92.0, 0.08, 1.0, 5000) // 39 completed < 48
+
+	ctx := &Context{
+		CurrentTime: "2026-12-10 18:00:00 UTC",
+		Account:     AccountInfo{TotalEquity: 1000, AvailableBalance: 1000},
+		// Insert boundedLong ahead of blueSkyLong to verify unbounded max roomScore (30) outranks bounded roomScore.
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "BNDLONGUSDT", Sources: []string{"ai500"}, BoardSide: "long"},
+			{Symbol: "BLUELONGUSDT", Sources: []string{"ai500"}, BoardSide: "long"},
+			{Symbol: "BLUESHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short"},
+			{Symbol: "SHORTHISTUSDT", Sources: []string{"ai500"}, BoardSide: "long"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":       btcBear,
+			"BNDLONGUSDT":   boundedLong,
+			"BLUELONGUSDT":  blueSkyLong,
+			"BLUESHORTUSDT": blueSkyShort,
+			"SHORTHISTUSDT": shortHist,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	if ctx.CandidateDrops["SHORTHISTUSDT"] != "p46_room_unknown" {
+		t.Fatalf("SHORTHISTUSDT (<48 completed 1h bars) drop = %q, want p46_room_unknown", ctx.CandidateDrops["SHORTHISTUSDT"])
+	}
+	if len(ctx.CandidateCoins) != 3 {
+		t.Fatalf("expected 3 survivors (BLUELONG, BNDLONG, BLUESHORT), got %+v (drops=%+v)", ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.CandidateCoins[0].Symbol != "BLUELONGUSDT" {
+		t.Fatalf("expected unobstructed BLUELONGUSDT to outrank bounded BNDLONGUSDT, got order %+v", ctx.CandidateCoins)
+	}
+
+	prompt := engine.BuildUserPrompt(ctx)
+	if !strings.Contains(prompt, "room_atr = unbounded") {
+		t.Fatalf("expected funnel prompt to render 'room_atr = unbounded' for unobstructed candidates, got:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "+Inf") || strings.Contains(prompt, "Inf") {
+		t.Fatalf("funnel prompt leaked raw Inf string:\n%s", prompt)
+	}
+}
+
+func TestRound2ProximityTrapezoidAndRemovedQuietVolumeBonus(t *testing.T) {
+	// 1. Direct shape & long/short symmetry checks on computeProximityScore.
+	for _, d := range []float64{0.60, 0.85, 1.10} {
+		if got := computeProximityScore(d, "long"); math.Abs(got-30.0) > 1e-9 {
+			t.Fatalf("long plateau at +%.2f ATR = %.4f, want 30.0", d, got)
+		}
+		if got := computeProximityScore(-d, "short"); math.Abs(got-30.0) > 1e-9 {
+			t.Fatalf("short plateau at -%.2f ATR = %.4f, want 30.0", d, got)
+		}
+	}
+	if got := computeProximityScore(-0.80, "long"); math.Abs(got-12.0) > 1e-9 {
+		t.Fatalf("long corridor floor -0.80 ATR = %.4f, want 12.0", got)
+	}
+	if got := computeProximityScore(0.80, "short"); math.Abs(got-12.0) > 1e-9 {
+		t.Fatalf("short corridor floor +0.80 ATR = %.4f, want 12.0", got)
+	}
+	if got := computeProximityScore(1.35, "long"); math.Abs(got-20.0) > 1e-9 {
+		t.Fatalf("long corridor ceiling +1.35 ATR = %.4f, want 20.0", got)
+	}
+	if got := computeProximityScore(0.15, "long"); !(got > 24.0 && got < 25.0) {
+		t.Fatalf("long +0.15 ATR (sub-0.60 bucket) score = %.4f, want ~24.21 (< 30 plateau)", got)
+	}
+
+	// 2. End-to-end ranking: [0.60, 1.10] ATR advance outranks +0.15 ATR EMA-hugger
+	// when HTF, room, and squeeze are identical; and VolRatio=0.70 gets NO quiet-vol
+	// bonus over VolRatio=1.25.
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 10
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
+	engine := NewStrategyEngine(&cfg)
+
+	// Fix roomATR = 3.0 (htfHigh = price + 6.0) and stopATR = 1.5 (SwingLow = price - 3.0) for all candidates:
+	emaHugQuiet := makeBullishMarketData("EMAHUGUSDT", 100.3, 100.0, 2.0, 106.3, 0.70)   // DistATR = +0.15, VolRatio = 0.70
+	advanceHealthy := makeBullishMarketData("ADV125USDT", 101.6, 100.0, 2.0, 107.6, 1.25) // DistATR = +0.80, VolRatio = 1.25
+	advanceQuiet := makeBullishMarketData("ADV070USDT", 101.6, 100.0, 2.0, 107.6, 0.70)   // DistATR = +0.80, VolRatio = 0.70
+
+	ctx := &Context{
+		// Put EMAHUG first, then ADV125, then ADV070. Without quiet-vol bonus,
+		// ADV125 and ADV070 tie on score (ahead of EMAHUG) and preserve ADV125 -> ADV070 tie-break order.
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "EMAHUGUSDT", BoardSide: "long"},
+			{Symbol: "ADV125USDT", BoardSide: "long"},
+			{Symbol: "ADV070USDT", BoardSide: "long"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"EMAHUGUSDT": emaHugQuiet,
+			"ADV125USDT": advanceHealthy,
+			"ADV070USDT": advanceQuiet,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	want := []string{"ADV125USDT", "ADV070USDT", "EMAHUGUSDT"}
+	if len(ctx.CandidateCoins) != 3 {
+		t.Fatalf("expected 3 survivors, got %+v", ctx.CandidateCoins)
+	}
+	for i, w := range want {
+		if ctx.CandidateCoins[i].Symbol != w {
+			t.Fatalf("rank #%d = %s, want %s (full order %+v)", i+1, ctx.CandidateCoins[i].Symbol, w, ctx.CandidateCoins)
+		}
+	}
+}
+
+func TestRound2RightSideTriggerLongShortAndNoFormingBarLookahead(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 20
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
+	engine := NewStrategyEngine(&cfg)
+
+	setLastCompleted15m := func(d *market.Data, b market.KlineBar) {
+		kl := d.TimeframeData["15m"].Klines
+		kl[len(kl)-2] = b
+	}
+	setForming15m := func(d *market.Data, b market.KlineBar) {
+		kl := d.TimeframeData["15m"].Klines
+		kl[len(kl)-1] = b
+	}
+
+	// --- LONGS (ATR14 = 2.0, price = 101.4, ema20 = 100.0 => DistATR = +0.70, roomATR = 4.0) ---
+	// 1. Green close (Close > Open, normal range) -> PASS
+	lGreen := makeBullishMarketData("LGREENUSDT", 101.4, 100.0, 2.0, 109.4, 1.2)
+	setLastCompleted15m(lGreen, market.KlineBar{Open: 100.8, High: 101.5, Low: 100.6, Close: 101.3, Volume: 1200})
+
+	// 2. Red hammer closing in upper 60% of range ((101.4-100.6)/(101.4-100.0) = 0.8/1.4 = 0.571 <= 0.60, range 0.70 ATR) -> PASS
+	lHammer := makeBullishMarketData("LHAMMERUSDT", 101.4, 100.0, 2.0, 109.4, 1.1)
+	setLastCompleted15m(lHammer, market.KlineBar{Open: 101.0, High: 101.4, Low: 100.0, Close: 100.6, Volume: 1100})
+
+	// 3. Strong GREEN impulse (> 1.2 ATR range to the UPSIDE: range=3.2=1.60 ATR, Close > Open) -> PASS
+	lImpulse := makeBullishMarketData("LIMPULSEUSDT", 101.4, 100.0, 2.0, 109.4, 1.8)
+	setLastCompleted15m(lImpulse, market.KlineBar{Open: 98.5, High: 101.5, Low: 98.3, Close: 101.4, Volume: 1800})
+
+	// 4. Red decline candle closing in lower 40% of range ((101.5-100.6)/(101.5-100.5) = 0.90 > 0.60) -> p46_no_trigger
+	lWeakRed := makeBullishMarketData("LWEAKREDUSDT", 101.4, 100.0, 2.0, 109.4, 1.0)
+	setLastCompleted15m(lWeakRed, market.KlineBar{Open: 101.4, High: 101.5, Low: 100.5, Close: 100.6, Volume: 1000})
+
+	// 5. Red breakdown candle (range=3.0=1.50 ATR > 1.20 ATR to downside, even though close is in upper 60% of crash range!) -> p46_no_trigger
+	lBreakdownRange := makeBullishMarketData("LBRKRANGEUSDT", 101.4, 100.0, 2.0, 109.4, 1.6)
+	setLastCompleted15m(lBreakdownRange, market.KlineBar{Open: 102.0, High: 102.2, Low: 99.2, Close: 100.6, Volume: 1600})
+
+	// 6. No forming-bar lookahead: failed last-completed red bar CANNOT be rescued by a huge green forming bar!
+	lNoLookaheadFail := makeBullishMarketData("LNOLOOKFAILUSDT", 101.4, 100.0, 2.0, 109.4, 1.0)
+	setLastCompleted15m(lNoLookaheadFail, market.KlineBar{Open: 101.4, High: 101.5, Low: 100.4, Close: 100.5, Volume: 1000})
+	setForming15m(lNoLookaheadFail, market.KlineBar{Open: 100.5, High: 103.0, Low: 100.5, Close: 102.9, Volume: 3000})
+
+	// 7. No forming-bar lookahead: valid green last-completed bar is NOT killed by a red forming bar!
+	lNoLookaheadPass := makeBullishMarketData("LNOLOOKPASSUSDT", 101.4, 100.0, 2.0, 109.4, 1.2)
+	setLastCompleted15m(lNoLookaheadPass, market.KlineBar{Open: 100.8, High: 101.5, Low: 100.7, Close: 101.4, Volume: 1200})
+	setForming15m(lNoLookaheadPass, market.KlineBar{Open: 101.4, High: 101.4, Low: 99.5, Close: 99.6, Volume: 2000})
+
+	// --- SHORTS (symmetric mirror: ATR14 = 2.0, price = 98.6, ema20 = 100.0 => DistATR = -0.70, roomATR = 4.3) ---
+	// 8. Red close -> PASS
+	sRed := makeDistributionShortMarketData("SREDUSDT", 98.6, 100.0, 2.0, 90.0)
+	setLastCompleted15m(sRed, market.KlineBar{Open: 99.2, High: 99.4, Low: 98.5, Close: 98.7, Volume: 1200})
+
+	// 9. Green inverted-hammer closing in lower 60% of range ((99.4-98.6)/(100.0-98.6) = 0.8/1.4 = 0.571 <= 0.60, range 0.70 ATR) -> PASS
+	sInvHammer := makeDistributionShortMarketData("SINVHAMUSDT", 98.6, 100.0, 2.0, 90.0)
+	setLastCompleted15m(sInvHammer, market.KlineBar{Open: 99.0, High: 100.0, Low: 98.6, Close: 99.4, Volume: 1100})
+
+	// 10. Strong RED downside impulse (> 1.2 ATR range to the DOWNSIDE, Close < Open) -> PASS
+	sImpulse := makeDistributionShortMarketData("SIMPULSEUSDT", 98.6, 100.0, 2.0, 90.0)
+	setLastCompleted15m(sImpulse, market.KlineBar{Open: 101.5, High: 101.7, Low: 98.5, Close: 98.6, Volume: 1800})
+
+	// 11. Green bounce closing in upper 40% of range -> p46_no_trigger
+	sWeakGreen := makeDistributionShortMarketData("SWEAKGRNUSDT", 98.6, 100.0, 2.0, 90.0)
+	setLastCompleted15m(sWeakGreen, market.KlineBar{Open: 98.6, High: 99.5, Low: 98.5, Close: 99.4, Volume: 1000})
+
+	// 12. Green upside breakout bar (range=3.0=1.50 ATR > 1.20 ATR to upside, even though close is in lower 60% of range) -> p46_no_trigger
+	sBreakoutRange := makeDistributionShortMarketData("SBRKRANGEUSDT", 98.6, 100.0, 2.0, 90.0)
+	setLastCompleted15m(sBreakoutRange, market.KlineBar{Open: 98.0, High: 100.8, Low: 97.8, Close: 99.4, Volume: 1600})
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "LGREENUSDT", BoardSide: "long"},
+			{Symbol: "LHAMMERUSDT", BoardSide: "long"},
+			{Symbol: "LIMPULSEUSDT", BoardSide: "long"},
+			{Symbol: "LWEAKREDUSDT", BoardSide: "long"},
+			{Symbol: "LBRKRANGEUSDT", BoardSide: "long"},
+			{Symbol: "LNOLOOKFAILUSDT", BoardSide: "long"},
+			{Symbol: "LNOLOOKPASSUSDT", BoardSide: "long"},
+			{Symbol: "SREDUSDT", BoardSide: "short"},
+			{Symbol: "SINVHAMUSDT", BoardSide: "short"},
+			{Symbol: "SIMPULSEUSDT", BoardSide: "short"},
+			{Symbol: "SWEAKGRNUSDT", BoardSide: "short"},
+			{Symbol: "SBRKRANGEUSDT", BoardSide: "short"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"LGREENUSDT":      lGreen,
+			"LHAMMERUSDT":     lHammer,
+			"LIMPULSEUSDT":    lImpulse,
+			"LWEAKREDUSDT":    lWeakRed,
+			"LBRKRANGEUSDT":   lBreakdownRange,
+			"LNOLOOKFAILUSDT": lNoLookaheadFail,
+			"LNOLOOKPASSUSDT": lNoLookaheadPass,
+			"SREDUSDT":        sRed,
+			"SINVHAMUSDT":     sInvHammer,
+			"SIMPULSEUSDT":    sImpulse,
+			"SWEAKGRNUSDT":    sWeakGreen,
+			"SBRKRANGEUSDT":   sBreakoutRange,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	kept := make(map[string]bool)
+	for _, c := range ctx.CandidateCoins {
+		kept[c.Symbol] = true
+	}
+	for _, wantPass := range []string{
+		"LGREENUSDT", "LHAMMERUSDT", "LIMPULSEUSDT", "LNOLOOKPASSUSDT",
+		"SREDUSDT", "SINVHAMUSDT", "SIMPULSEUSDT",
+	} {
+		if !kept[wantPass] {
+			t.Fatalf("expected %s to pass right-side trigger, drops=%+v", wantPass, ctx.CandidateDrops)
+		}
+	}
+	for _, wantDrop := range []string{
+		"LWEAKREDUSDT", "LBRKRANGEUSDT", "LNOLOOKFAILUSDT",
+		"SWEAKGRNUSDT", "SBRKRANGEUSDT",
+	} {
+		if ctx.CandidateDrops[wantDrop] != "p46_no_trigger" {
+			t.Fatalf("%s drop = %q, want p46_no_trigger", wantDrop, ctx.CandidateDrops[wantDrop])
+		}
 	}
 }

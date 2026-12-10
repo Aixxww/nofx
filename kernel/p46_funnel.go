@@ -25,10 +25,12 @@ const (
 	p46DefaultPromptLimit = store.DefaultAI500FunnelPromptLimit
 	// Default unobstructed HTF room floor in primary-TF ATR14 units, paired
 	// with p46DefaultMinRoomR so tight compressed pullbacks are not required
-	// to clear 2.5 ATR (2-3R+) while wide-stop setups still require >= 1.0R
-	// of unobstructed structure before the nearest 1h/4h opposing pivot.
+	// to clear 2.5 ATR while setups still require >= 1.35R of unobstructed
+	// structure before the nearest 1h/4h opposing pivot (clearing the +1.0R
+	// protector trigger net of ~0.18R round-trip friction and pre-pivot
+	// front-running).
 	p46DefaultMinRoomATR = 1.25
-	p46DefaultMinRoomR   = 1.00
+	p46DefaultMinRoomR   = 1.35
 
 	// Stage 2 pre-LLM strike-zone bounds: symmetric across sides and
 	// reconciled with Stage 1's [-1.5%, +3.5%] 1h momentum corridor and
@@ -51,8 +53,34 @@ const (
 	p46BTCCautionRoomMult = 1.20
 	p46BTCCautionMinScore = 55.0
 
-	// Linear proximity-score decay radius (ATR units around +/-0.15 target).
-	p46ProxDecayATR = 1.25
+	// Readiness score budget (100 points total, coherent with p46BTCCautionMinScore = 55):
+	//   - HTF alignment quality:       0..28
+	//   - Corridor position/proximity: 0..30 (trapezoid plateau on [0.60, 1.10] signed ATR)
+	//   - Unobstructed HTF room:       0..30 (18 from roomR/3.0 + 12 from roomATR/5.0; 30 if unbounded)
+	//   - Pre-impulse squeeze:         0..12
+	p46MaxHTFScore     = 28.0
+	p46MaxRoomScore    = 30.0
+	p46MaxRoomRScore   = 18.0
+	p46MaxRoomATRScore = 12.0
+	p46MaxSqueezeScore = 12.0
+
+	// Signed DistATR trapezoid anchors for Stage 2 corridor scoring (long: +DistATR,
+	// short: -DistATR over [-0.80, +1.35]). Peaks across [0.60, 1.10] ATR rather
+	// than inside the sub-0.60 ATR chop zone, with a non-zero floor so bucket
+	// preference acts as a tie-breaker rather than a hidden hard gate.
+	p46ProxPeakMinATR = 0.60
+	p46ProxPeakMaxATR = 1.10
+	p46ProxFloorScore = 12.0
+	p46ProxPeakScore  = 30.0
+	p46ProxCeilScore  = 20.0
+
+	// Stage 2 minimal right-side 15m trigger thresholds (completed bars only):
+	//   - Longs require close > open OR close within the upper 60% of bar range
+	//     ((High - Close) <= 0.60 * (High - Low)), and NOT a bearish breakdown
+	//     bar (Close < Open with range or body > 1.20 * ATR14).
+	//   - Shorts mirror symmetrically.
+	p46TriggerCloseRangeFrac = 0.60
+	p46TriggerBreakdownATR   = 1.20
 
 	// Pivot barrier search lookbacks in completed HTF bars (F-03). If the
 	// available series for either HTF is shorter than its lookback, RoomATR
@@ -185,7 +213,7 @@ type funnelHTFResult struct {
 	HardBlocked  bool
 	HasAlignedTF bool
 	Counter4h    bool
-	Score        float64 // [0, 25]
+	Score        float64 // [0, p46MaxHTFScore]
 }
 
 // htfTimeframeState classifies one higher timeframe ("1h" or "4h") for the
@@ -240,8 +268,8 @@ func htfTimeframeState(price float64, s *market.TimeframeSeriesData, isShort boo
 //   - Fails closed (OK=false) when 1h or 4h checks/EMAs are unavailable.
 //   - Hard-blocks ONLY when BOTH 1h and 4h are in full counter-alignment
 //     (both bearish against a long, or both bullish against a short).
-//   - Grades partial vs full multi-timeframe alignment continuously into [0, 25]
-//     for Stage 2 readiness ranking.
+//   - Grades partial vs full multi-timeframe alignment continuously into
+//     [0, p46MaxHTFScore] for Stage 2 readiness ranking.
 func evaluateFunnelHTF(data *market.Data, checks *primaryChecks, side string) funnelHTFResult {
 	if data == nil || checks == nil || !checks.HTFOK || data.CurrentPrice <= 0 {
 		return funnelHTFResult{OK: false}
@@ -262,7 +290,7 @@ func evaluateFunnelHTF(data *market.Data, checks *primaryChecks, side string) fu
 		HardBlocked:  c1 && c4,
 		HasAlignedTF: a1 || a4,
 		Counter4h:    c4,
-		Score:        25.0 * (0.55*u4 + 0.45*u1),
+		Score:        p46MaxHTFScore * (0.55*u4 + 0.45*u1),
 	}
 }
 
@@ -306,19 +334,25 @@ func nearestOpposingPivotLow(bars []market.KlineBar, price float64) (float64, bo
 	return nearest, found
 }
 
-// computeRoomAndSqueeze computes two Stage 2 quality metrics (F-03):
+// computeRoomAndSqueeze computes Stage 2 room-to-run and volatility squeeze metrics (F-03):
 //   - roomATR: distance from CurrentPrice to the NEAREST opposing 1h/4h
 //     5-bar swing pivot (pivot high >= price for longs, pivot low <= price
 //     for shorts), in primary-TF ATR14 units. Uses un-truncated FullKlines
-//     when available and returns ok=false when either HTF series is missing,
-//     shorter than its required lookback, or has no opposing swing pivot
-//     (never fabricating a blue-sky fallback).
+//     when available.
+//   - unbounded: true when BOTH 1h (>=48 completed bars) and 4h (>=24
+//     completed bars) lookbacks are present, valid, and contain NO opposing
+//     5-bar swing pivot ahead of price (genuine blue-sky breakout for longs,
+//     or unobstructed breakdown below all recent support pivots for shorts).
+//     In that case ok=true, unbounded=true, and roomATR=+Inf.
+//   - ok: false ONLY when required inputs or HTF kline series are missing or
+//     shorter than p46RoomLookback1hBars / p46RoomLookback4hBars (Stage 2
+//     fails closed as p46_room_unknown).
 //   - squeezeRatio: average range (High-Low) of the last 3 completed
 //     primary-TF bars divided by primary-TF ATR14. Values in [0.55, 0.85]
 //     indicate healthy pre-impulse compression.
-func computeRoomAndSqueeze(data *market.Data, checks *primaryChecks, side string) (roomATR float64, squeezeRatio float64, ok bool) {
+func computeRoomAndSqueeze(data *market.Data, checks *primaryChecks, side string) (roomATR float64, squeezeRatio float64, unbounded bool, ok bool) {
 	if data == nil || checks == nil || !checks.OK || checks.ATR14 <= 0 || data.CurrentPrice <= 0 {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 
 	// Squeeze ratio from primary TF completed bars.
@@ -336,12 +370,12 @@ func computeRoomAndSqueeze(data *market.Data, checks *primaryChecks, side string
 	s1, has1 := data.TimeframeData["1h"]
 	s4, has4 := data.TimeframeData["4h"]
 	if !has1 || !has4 || s1 == nil || s4 == nil {
-		return 0, squeezeRatio, false
+		return 0, squeezeRatio, false, false
 	}
 	bars1h := completedBarsForChecks(s1)
 	bars4h := completedBarsForChecks(s4)
 	if len(bars1h) < p46RoomLookback1hBars || len(bars4h) < p46RoomLookback4hBars {
-		return 0, squeezeRatio, false
+		return 0, squeezeRatio, false, false
 	}
 	bars1h = bars1h[len(bars1h)-p46RoomLookback1hBars:]
 	bars4h = bars4h[len(bars4h)-p46RoomLookback4hBars:]
@@ -372,9 +406,84 @@ func computeRoomAndSqueeze(data *market.Data, checks *primaryChecks, side string
 	checkBars(bars4h)
 
 	if !foundBarrier {
-		return 0, squeezeRatio, false
+		return math.Inf(1), squeezeRatio, true, true
 	}
-	return nearestDist, squeezeRatio, true
+	return nearestDist, squeezeRatio, false, true
+}
+
+// computeProximityScore evaluates signed primary-TF EMA20 distance
+// (+DistATR for longs, -DistATR for shorts) inside [-0.80, +1.35] ATR using
+// a trapezoid plateau on [0.60, 1.10] ATR (30 pts), a gentle ramp across
+// [-0.80, 0.60) (12..30 pts, de-prioritizing the sub-0.60 ATR chop zone
+// without hard-gating pullbacks), and a modest taper across (1.10, 1.35]
+// (30..20 pts approaching the extension boundary).
+func computeProximityScore(distATR float64, side string) float64 {
+	signedDist := distATR
+	if strings.EqualFold(side, "short") {
+		signedDist = -distATR
+	}
+	if signedDist < p46LongDistMin || signedDist > p46LongDistMax {
+		return 0
+	}
+	if signedDist < p46ProxPeakMinATR {
+		span := p46ProxPeakMinATR - p46LongDistMin
+		return p46ProxFloorScore + (p46ProxPeakScore-p46ProxFloorScore)*(signedDist-p46LongDistMin)/span
+	}
+	if signedDist <= p46ProxPeakMaxATR {
+		return p46ProxPeakScore
+	}
+	span := p46LongDistMax - p46ProxPeakMaxATR
+	return p46ProxPeakScore - (p46ProxPeakScore-p46ProxCeilScore)*(signedDist-p46ProxPeakMaxATR)/span
+}
+
+// evaluateRightSideTrigger enforces a minimal completed-bar right-side trigger
+// so Stage 2 does not pass coins in active 15m free-fall through the position box:
+//   - Uses ONLY completed bars (completedBarsForChecks strips the forming bar).
+//   - Prefers the "15m" series and its ATR14; falls back to checks.Timeframe
+//     only when "15m" is not configured in TimeframeData.
+//   - Longs: last completed candle closes green (Close > Open) OR in the upper
+//     60% of its range ((High - Close) <= 0.60 * range), AND is not a bearish
+//     breakdown candle (Close < Open with range > 1.20*ATR14 or downside body
+//     (Open - Close) > 1.20*ATR14).
+//   - Shorts: exact symmetric mirror (closes red OR in the lower 60% of range,
+//     and is not a bullish breakout candle > 1.20*ATR14 to the upside).
+func evaluateRightSideTrigger(data *market.Data, checks *primaryChecks, side string) bool {
+	if data == nil || checks == nil {
+		return false
+	}
+	ts, has15m := data.TimeframeData["15m"]
+	var atr float64
+	if has15m || checks.Timeframe == "15m" {
+		if ts == nil || ts.ATR14 <= 0 {
+			return false
+		}
+		atr = ts.ATR14
+	} else {
+		var ok bool
+		ts, ok = data.TimeframeData[checks.Timeframe]
+		if !ok || ts == nil || checks.ATR14 <= 0 {
+			return false
+		}
+		atr = checks.ATR14
+	}
+	completed := completedBarsForChecks(ts)
+	if len(completed) == 0 {
+		return false
+	}
+	b := completed[len(completed)-1]
+	if b.High <= 0 || b.Low <= 0 || b.High < b.Low {
+		return false
+	}
+	barRange := b.High - b.Low
+	isShort := strings.EqualFold(side, "short")
+	if !isShort {
+		closeOK := b.Close > b.Open || (barRange > 0 && (b.High-b.Close) <= p46TriggerCloseRangeFrac*barRange)
+		isBreakdown := b.Close < b.Open && (barRange > p46TriggerBreakdownATR*atr || (b.Open-b.Close) > p46TriggerBreakdownATR*atr)
+		return closeOK && !isBreakdown
+	}
+	closeOK := b.Close < b.Open || (barRange > 0 && (b.Close-b.Low) <= p46TriggerCloseRangeFrac*barRange)
+	isBreakout := b.Close > b.Open && (barRange > p46TriggerBreakdownATR*atr || (b.Close-b.Open) > p46TriggerBreakdownATR*atr)
+	return closeOK && !isBreakout
 }
 
 // computeStructuralStopATR derives the candidate's primary-timeframe structural
@@ -597,10 +706,6 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_1h_overbought")
 				continue
 			}
-			if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR > p43ChaseDistMin {
-				recordCandidateDrop(ctx, coin.Symbol, "p46_chasing_vol")
-				continue
-			}
 		} else {
 			if checks.DistATR < p46ShortDistMin || checks.DistATR > p46ShortDistMax {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_extension")
@@ -610,16 +715,16 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_1h_oversold")
 				continue
 			}
-			if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR < -p43ChaseDistMin {
-				recordCandidateDrop(ctx, coin.Symbol, "p46_chasing_vol")
-				continue
-			}
 		}
 
-		// 3. Room-to-Run gate (F-03): fail closed on unknown room, and require
-		// unobstructed HTF room >= minRoomATR AND >= p46DefaultMinRoomR (1.0R
-		// relative to the candidate's own primary-TF structural stop distance).
-		roomATR, squeezeRatio, roomOK := computeRoomAndSqueeze(data, checks, side)
+		// 3. Room-to-Run gate (F-03 + Round 2 blue-sky & 1.35R floor):
+		//    - Fail closed (p46_room_unknown) ONLY when HTF series are missing or
+		//      shorter than the 48x1h / 24x4h lookback.
+		//    - Require a valid positive primary-TF structural stop (stopATR > 0).
+		//    - When an opposing HTF pivot exists (!roomUnbounded), require
+		//      roomATR >= minRoomATR AND roomR >= p46DefaultMinRoomR (1.35R).
+		//      Genuinely unobstructed setups (roomUnbounded=true) pass the room gate.
+		roomATR, squeezeRatio, roomUnbounded, roomOK := computeRoomAndSqueeze(data, checks, side)
 		if !roomOK {
 			recordCandidateDrop(ctx, coin.Symbol, "p46_room_unknown")
 			continue
@@ -629,45 +734,49 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			recordCandidateDrop(ctx, coin.Symbol, "p46_low_room_atr")
 			continue
 		}
-		roomR := roomATR / stopATR
-		if roomATR < minRoomATR || roomR < p46DefaultMinRoomR {
-			recordCandidateDrop(ctx, coin.Symbol, "p46_low_room_atr")
+		roomR := math.Inf(1)
+		if !roomUnbounded {
+			roomR = roomATR / stopATR
+			if roomATR < minRoomATR || roomR < p46DefaultMinRoomR {
+				recordCandidateDrop(ctx, coin.Symbol, "p46_low_room_atr")
+				continue
+			}
+		}
+
+		// 3b. Minimal completed-bar right-side 15m trigger gate: reject coins in
+		// active 15m decline / breakdown through the position box (longs) or
+		// active 15m squeeze / rally (shorts).
+		if !evaluateRightSideTrigger(data, checks, side) {
+			recordCandidateDrop(ctx, coin.Symbol, "p46_no_trigger")
 			continue
 		}
 
-		// 4. Strike-zone readiness score (100-point budget):
-		//    - HTF alignment quality (0..25: full dual alignment > constructive pullback/recovery > partial counter-TF)
-		//    - Proximity to EMA20 (0..30: sweet spot +0.15 ATR long / -0.15 ATR short, linear decay over 1.25 ATR)
-		//    - Unobstructed Room (0..25: 15 pts from roomR capped at 3.0R + 10 pts from roomATR capped at 5.0 ATR)
+		// 4. Strike-zone readiness score (100-point budget, coherent with BTC caution 55):
+		//    - HTF alignment quality (0..28: dual alignment > constructive pullback/recovery > partial counter-TF)
+		//    - Corridor position trapezoid (0..30: plateau 30 on [0.60, 1.10] signed ATR, 12..30 ramp below 0.60, 30..20 taper to 1.35)
+		//    - Unobstructed Room (0..30: 18 pts from roomR capped at 3.0R + 12 pts from roomATR capped at 5.0 ATR; full 30 when unbounded)
 		//    - Volatility contraction sweet spot (0..12: [0.55, 0.85] = 12, (0.40, 1.05) = 6)
-		//    - Quiet pullback volume bonus (0..8: VolRatio < 1.0)
-		targetDist := 0.15
-		if side == "short" {
-			targetDist = -0.15
+		proxScore := computeProximityScore(checks.DistATR, side)
+		roomScore := p46MaxRoomScore
+		if !roomUnbounded {
+			roomScore = (math.Min(roomR, 3.0)/3.0)*p46MaxRoomRScore + (math.Min(roomATR, 5.0)/5.0)*p46MaxRoomATRScore
 		}
-		proxScore := math.Max(0, 1.0-math.Abs(checks.DistATR-targetDist)/p46ProxDecayATR) * 30.0
-		roomScore := (math.Min(roomR, 3.0)/3.0)*15.0 + (math.Min(roomATR, 5.0)/5.0)*10.0
 		squeezeScore := 0.0
 		if squeezeRatio >= 0.55 && squeezeRatio <= 0.85 {
-			squeezeScore = 12.0
+			squeezeScore = p46MaxSqueezeScore
 		} else if squeezeRatio > 0.40 && squeezeRatio < 1.05 {
-			squeezeScore = 6.0
+			squeezeScore = p46MaxSqueezeScore * 0.5
 		}
-		volBonus := 0.0
-		if checks.VolRatio > 0 && checks.VolRatio < 1.0 {
-			volBonus = 8.0
-		}
-		totalScore := htf.Score + proxScore + roomScore + squeezeScore + volBonus
+		totalScore := htf.Score + proxScore + roomScore + squeezeScore
 
 		// 5. Consolidated BTC HTF caution tightening: when BTC is in dual 1h+4h
 		// counter-regime, admit only genuine relative-strength setups (at least
-		// one aligned HTF, non-counter 4h, +20% room headroom, and readiness
-		// score >= 55).
+		// one aligned HTF, non-counter 4h, +20% room headroom unless unbounded,
+		// and readiness score >= 55).
 		if !isBTC {
 			if side == "long" && regime.CautionLong {
 				if !htf.HasAlignedTF || htf.Counter4h ||
-					roomATR < minRoomATR*p46BTCCautionRoomMult ||
-					roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult ||
+					(!roomUnbounded && (roomATR < minRoomATR*p46BTCCautionRoomMult || roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult)) ||
 					totalScore < p46BTCCautionMinScore {
 					recordCandidateDrop(ctx, coin.Symbol, "p46_btc_regime_btc_htf_bearish")
 					continue
@@ -675,8 +784,7 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			}
 			if side == "short" && regime.CautionShort {
 				if !htf.HasAlignedTF || htf.Counter4h ||
-					roomATR < minRoomATR*p46BTCCautionRoomMult ||
-					roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult ||
+					(!roomUnbounded && (roomATR < minRoomATR*p46BTCCautionRoomMult || roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult)) ||
 					totalScore < p46BTCCautionMinScore {
 					recordCandidateDrop(ctx, coin.Symbol, "p46_btc_regime_btc_htf_bull_surge")
 					continue

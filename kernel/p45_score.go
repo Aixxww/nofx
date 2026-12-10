@@ -28,11 +28,15 @@ import (
 //     = Playbook A pullback, strong_breakout = Playbook B breakout).
 //     Without pattern metadata the rubric is undefined → not scored.
 //   - +6 strong_breakout tag.
-//   - Volume points are playbook-conditional (P42.5): breakout
-//     wants expansion (>= 1.5 → +5); pullback wants quiet (< 0.6 →
-//     +5) or normal (0.6–1.0 → +3). A chase-or-distribution ratio
-//     (>= 1.0) on a pullback, or a non-expansion ratio (< 1.5) on a
-//     breakout, is a soft fail.
+//   - Volume points aligned with P46 Round 2 bucket evidence (in-sample,
+//     n=361 dedup events: VolRatio >= 1.5 least-bad expectancy, [1.0, 1.5)
+//     highest +1R touch rate, [0.6, 1.0) worst expectancy):
+//       * vol >= 1.5: +5 (confirmed expansion, both playbooks)
+//       * 1.0 <= vol < 1.5: +5 on trend_continuation, +3 on strong_breakout
+//         (healthy advance, never a soft fail)
+//       * 0.6 <= vol < 1.0: soft fail on both playbooks (stagnant churn band)
+//       * vol < 0.6: neutral (0 pts, 0 soft fails) on trend_continuation;
+//         soft fail on strong_breakout (unconfirmed dry breakout).
 //   - +4 when 1h and 4h OI changes are both > 0 (unknown OI scores
 //     nothing, either way).
 //   - +3 when dist_to_ema20 sits in the playbook's home band
@@ -72,16 +76,16 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 	softFails := 0
 	vol := checks.VolRatio
 	switch {
-	case breakout && vol >= 1.5:
+	case vol >= 1.5:
 		score += 5
-	case !breakout && vol < 0.6:
-		score += 5
-	case !breakout && vol >= 0.6 && vol < 1.0:
-		score += 3
-	case breakout && vol < 1.5:
-		softFails++ // breakout without expansion (covers <1.0 and 1.0..1.5)
 	case !breakout && vol >= 1.0:
-		softFails++ // chase or distribution volume on a pullback (covers 1.0..1.5 and >=1.5)
+		score += 5 // [1.0, 1.5) healthy right-side advance on trend continuation
+	case breakout && vol >= 1.0:
+		score += 3 // [1.0, 1.5) constructive participation on breakout (not a soft fail)
+	case vol >= 0.6:
+		softFails++ // [0.6, 1.0) weak/churn participation band
+	case breakout:
+		softFails++ // < 0.6 unconfirmed dry breakout (trend_continuation < 0.6 stays neutral)
 	}
 	if checks.OIChange1h != nil && checks.OIChange4h != nil && *checks.OIChange1h > 0 && *checks.OIChange4h > 0 {
 		score += 4

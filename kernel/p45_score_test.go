@@ -9,7 +9,7 @@ func p45Checks() *primaryChecks {
 	oi1, oi4 := 1.2, 0.8
 	return &primaryChecks{
 		Timeframe: "15m", ATR14: 2, EMA20: 99, DistATR: 0.5,
-		SwingLow: 95, SwingHigh: 112, VolRatio: 0.5, VolBars: 20, OK: true,
+		SwingLow: 95, SwingHigh: 112, VolRatio: 1.2, VolBars: 20, OK: true,
 		HTFOK: true, Aligned4h: true, Aligned1h: true,
 		OIChange1h: &oi1, OIChange4h: &oi4,
 	}
@@ -20,7 +20,7 @@ func p45Meta(tags ...string) *candidateMeta {
 }
 
 func TestCodeConfidenceFullMarksPullback(t *testing.T) {
-	// 70 + 5 (quiet pullback volume) + 4 (OI both up) + 3 (home
+	// 70 + 5 (healthy [1.0, 1.5) advance volume) + 4 (OI both up) + 3 (home
 	// band) + 3 (structural RR 2.4) = 85.
 	score, scored := computeCodeConfidence(p45Checks(), p45Meta("trend_continuation"), 100)
 	if !scored || score != 85 {
@@ -60,7 +60,7 @@ func TestCodeConfidenceNoPatternNotScored(t *testing.T) {
 
 func TestCodeConfidenceExactlyOneSoftFail(t *testing.T) {
 	c := p45Checks()
-	c.VolRatio = 1.2 // chase band on a pullback: one soft fail, no volume points
+	c.VolRatio = 0.8 // [0.6, 1.0) stagnant churn band: one soft fail, no volume points
 	// 70 + 0 + 4 + 3 + 3 - 5 = 75.
 	score, _ := computeCodeConfidence(c, p45Meta("trend_continuation"), 100)
 	if score != 75 {
@@ -70,7 +70,7 @@ func TestCodeConfidenceExactlyOneSoftFail(t *testing.T) {
 
 func TestCodeConfidenceBreakoutWeakVolumeSoftFail(t *testing.T) {
 	c := p45Checks()
-	c.VolRatio = 0.8 // breakout without expansion: soft fail
+	c.VolRatio = 0.8 // breakout in [0.6, 1.0) weak band: soft fail
 	c.OIChange1h, c.OIChange4h = nil, nil
 	c.SwingHigh = 105
 	// 70 + 6 + 0 + 3 - 5 = 74.
@@ -82,12 +82,12 @@ func TestCodeConfidenceBreakoutWeakVolumeSoftFail(t *testing.T) {
 
 func TestCodeConfidenceExtensionSoftFail(t *testing.T) {
 	c := p45Checks()
-	c.DistATR = 1.5 // extension band: soft fail instead of home-band +3
-	c.VolRatio = 0.8 // normal pullback volume: +3
-	// 70 + 3 + 4 + 0 + 3 - 5 = 75.
+	c.DistATR = 1.5  // extension band: soft fail instead of home-band +3
+	c.VolRatio = 1.2 // healthy [1.0, 1.5) advance volume: +5
+	// 70 + 5 + 4 + 0 + 3 - 5 = 77.
 	score, _ := computeCodeConfidence(c, p45Meta("trend_continuation"), 100)
-	if score != 75 {
-		t.Fatalf("score = %d, want 75", score)
+	if score != 77 {
+		t.Fatalf("score = %d, want 77", score)
 	}
 }
 
@@ -132,24 +132,41 @@ func TestCodeConfidenceMonotonicSoftFailPenalty(t *testing.T) {
 }
 
 func TestCodeConfidenceVolumeBandCoverage(t *testing.T) {
-	// Pullback with distribution volume (>= 1.5) must be a soft fail:
-	// 70 + 0 (vol) + 4 (OI) + 3 (home) + 3 (RR) - 5 = 75.
-	pb := p45Checks()
-	pb.VolRatio = 1.6
-	sPB, okPB := computeCodeConfidence(pb, p45Meta("trend_continuation"), 100)
-	if !okPB || sPB != 75 {
-		t.Fatalf("pullback vol=1.6 score = %d ok=%v, want 75/true", sPB, okPB)
+	// Round 2 aligned doctrine:
+	// 1. Continuation with expansion volume (>= 1.5) earns +5 (no soft fail):
+	//    70 + 5 (vol) + 4 (OI) + 3 (home) + 3 (RR) = 85.
+	pbExp := p45Checks()
+	pbExp.VolRatio = 1.6
+	if s, ok := computeCodeConfidence(pbExp, p45Meta("trend_continuation"), 100); !ok || s != 85 {
+		t.Fatalf("trend_continuation vol=1.6 score = %d ok=%v, want 85/true", s, ok)
 	}
 
-	// Breakout with 1.0 <= vol < 1.5 must be a soft fail:
-	// 70 + 6 (breakout) + 0 (vol) + 3 (home) - 5 = 74.
-	bo := p45Checks()
-	bo.VolRatio = 1.2
-	bo.OIChange1h, bo.OIChange4h = nil, nil
-	bo.SwingHigh = 105
-	sBO, okBO := computeCodeConfidence(bo, p45Meta("strong_breakout"), 100)
-	if !okBO || sBO != 74 {
-		t.Fatalf("breakout vol=1.2 score = %d ok=%v, want 74/true", sBO, okBO)
+	// 2. Continuation with quiet volume (< 0.6) is neutral (0 vol pts, 0 soft fails):
+	//    70 + 0 (vol) + 4 (OI) + 3 (home) + 3 (RR) = 80.
+	pbQuiet := p45Checks()
+	pbQuiet.VolRatio = 0.45
+	if s, ok := computeCodeConfidence(pbQuiet, p45Meta("trend_continuation"), 100); !ok || s != 80 {
+		t.Fatalf("trend_continuation vol=0.45 score = %d ok=%v, want 80/true", s, ok)
+	}
+
+	// 3. Breakout with 1.0 <= vol < 1.5 earns +3 (healthy advance, NOT a soft fail):
+	//    70 + 6 (breakout) + 3 (vol) + 3 (home) = 82.
+	boAdv := p45Checks()
+	boAdv.VolRatio = 1.2
+	boAdv.OIChange1h, boAdv.OIChange4h = nil, nil
+	boAdv.SwingHigh = 105
+	if s, ok := computeCodeConfidence(boAdv, p45Meta("strong_breakout"), 100); !ok || s != 82 {
+		t.Fatalf("strong_breakout vol=1.2 score = %d ok=%v, want 82/true", s, ok)
+	}
+
+	// 4. Breakout with dry volume (< 0.6) is unconfirmed (soft fail -5):
+	//    70 + 6 (breakout) + 0 (vol) + 3 (home) - 5 = 74.
+	boDry := p45Checks()
+	boDry.VolRatio = 0.45
+	boDry.OIChange1h, boDry.OIChange4h = nil, nil
+	boDry.SwingHigh = 105
+	if s, ok := computeCodeConfidence(boDry, p45Meta("strong_breakout"), 100); !ok || s != 74 {
+		t.Fatalf("strong_breakout vol=0.45 score = %d ok=%v, want 74/true", s, ok)
 	}
 }
 

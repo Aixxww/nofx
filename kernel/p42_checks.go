@@ -45,8 +45,11 @@ type primaryChecks struct {
 	FundingRate  float64
 	FundingKnown bool
 	// P46-2: unobstructed HTF room in primary-TF ATR14 units (long-side default).
-	RoomATR   float64
-	RoomKnown bool
+	// RoomUnbounded=true means sufficient 48x1h/24x4h bars were present and no
+	// opposing swing pivot barrier exists ahead of price.
+	RoomATR       float64
+	RoomKnown     bool
+	RoomUnbounded bool
 }
 
 // resolvePrimaryTimeframe returns the effective primary timeframe for a
@@ -145,9 +148,10 @@ func populateFunnelRoomCheck(data *market.Data, c *primaryChecks, boardSide stri
 	if side == "" {
 		side = "long"
 	}
-	if room, _, ok := computeRoomAndSqueeze(data, c, side); ok {
+	if room, _, unbounded, ok := computeRoomAndSqueeze(data, c, side); ok {
 		c.RoomATR = room
 		c.RoomKnown = true
+		c.RoomUnbounded = unbounded
 	}
 }
 
@@ -263,7 +267,11 @@ func formatComputedChecks(c *primaryChecks) string {
 			yn(c.Aligned4h), yn(c.Aligned1h), c.Dist1hATR, c.RSI1h))
 	}
 	if c.RoomKnown {
-		sb.WriteString(fmt.Sprintf(" | room_atr = %.2f", c.RoomATR))
+		if c.RoomUnbounded {
+			sb.WriteString(" | room_atr = unbounded")
+		} else {
+			sb.WriteString(fmt.Sprintf(" | room_atr = %.2f", c.RoomATR))
+		}
 	}
 	sb.WriteString("\n")
 	return sb.String()
