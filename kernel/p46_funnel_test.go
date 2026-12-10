@@ -157,15 +157,16 @@ func TestEvaluateBTCRegime(t *testing.T) {
 		t.Fatalf("expected btc_15m_flash_dump to block longs, got %+v", res)
 	}
 
-	// 2. HTF bearish (4h & 1h price < EMA20 < EMA50) freezes longs.
+	// 2. HTF bearish (4h & 1h price < EMA20 < EMA50) enters consolidated caution
+	// mode (AllowLong remains true while CautionLong tightens Stage-2 criteria).
 	btcBear := makeBullishMarketData("BTCUSDT", 90000, 90200, 300, 92000, 1.0)
 	btcBear.TimeframeData["1h"].EMA20Values = []float64{91000}
 	btcBear.TimeframeData["1h"].EMA50Values = []float64{92000}
 	btcBear.TimeframeData["4h"].EMA20Values = []float64{91500}
 	btcBear.TimeframeData["4h"].EMA50Values = []float64{93000}
 	res = evaluateBTCRegime(btcBear)
-	if res.AllowLong || res.Reason != "btc_htf_bearish" {
-		t.Fatalf("expected btc_htf_bearish to block longs, got %+v", res)
+	if !res.AllowLong || !res.CautionLong || res.Reason != "btc_htf_bearish" {
+		t.Fatalf("expected btc_htf_bearish to set CautionLong without unconditional hard block, got %+v", res)
 	}
 
 	// 3. Healthy bullish BTC allows longs.
@@ -627,5 +628,308 @@ func TestPopulateFunnelQuantDataSkipsDroppedStage1Coins(t *testing.T) {
 	}
 	if _, ok := ctx.QuantDataMap["EXTUSDT"]; ok {
 		t.Fatalf("expected Stage-2-dropped EXTUSDT omitted from QuantDataMap, got %+v", ctx.QuantDataMap)
+	}
+}
+
+func TestHTFAlignmentHardDropOnlyOnDualCounterAndRanksPartialAlignment(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 10
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
+	engine := NewStrategyEngine(&cfg)
+
+	// Identical primary-TF geometry (price=100.3, ema20=100.0 => DistATR=+0.15,
+	// roomATR=4.00, stopATR=1.50, VolRatio=0.75) across 5 long HTF states:
+	dualAligned := makeBullishMarketData("DUALUSDT", 100.3, 100.0, 2.0, 108.3, 0.75)
+
+	pullback1h := makeBullishMarketData("PULL1HUSDT", 100.3, 100.0, 2.0, 108.3, 0.75)
+	// 4h full bullish; 1h EMA20 > EMA50 intact uptrend with price dipping below 1h EMA20.
+	pullback1h.TimeframeData["1h"].EMA20Values = []float64{100.8}
+	pullback1h.TimeframeData["1h"].EMA50Values = []float64{98.5}
+
+	recovery4h := makeBullishMarketData("REC4HUSDT", 100.3, 100.0, 2.0, 108.3, 0.75)
+	// 1h full bullish; 4h early recovery (price > 4h EMA20, lagging 4h EMA20 < 4h EMA50).
+	recovery4h.TimeframeData["4h"].EMA20Values = []float64{99.0}
+	recovery4h.TimeframeData["4h"].EMA50Values = []float64{101.5}
+
+	counter4h := makeBullishMarketData("CNT4HUSDT", 100.3, 100.0, 2.0, 108.3, 0.75)
+	// 1h full bullish; 4h bearish (price < 4h EMA20 < 4h EMA50).
+	counter4h.TimeframeData["4h"].EMA20Values = []float64{102.0}
+	counter4h.TimeframeData["4h"].EMA50Values = []float64{104.0}
+
+	dualBearLong := makeBullishMarketData("DUALBEARUSDT", 100.3, 100.0, 2.0, 108.3, 0.75)
+	// Both 1h and 4h bearish (price < EMA20 < EMA50) -> hard drop!
+	dualBearLong.TimeframeData["1h"].EMA20Values = []float64{101.5}
+	dualBearLong.TimeframeData["1h"].EMA50Values = []float64{103.0}
+	dualBearLong.TimeframeData["4h"].EMA20Values = []float64{102.0}
+	dualBearLong.TimeframeData["4h"].EMA50Values = []float64{104.0}
+
+	// Symmetric short dual-bullish (both 1h and 4h price > EMA20 > EMA50) -> hard drop!
+	dualBullShort := makeDistributionShortMarketData("DUALBULLSHORTUSDT", 100.0, 100.3, 2.0, 92.0)
+	dualBullShort.TimeframeData["1h"].EMA20Values = []float64{98.5}
+	dualBullShort.TimeframeData["1h"].EMA50Values = []float64{96.0}
+	dualBullShort.TimeframeData["4h"].EMA20Values = []float64{98.0}
+	dualBullShort.TimeframeData["4h"].EMA50Values = []float64{95.0}
+
+	ctx := &Context{
+		// Insert in reverse quality order to verify HTF score drives ranking.
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "DUALBEARUSDT", BoardSide: "long"},
+			{Symbol: "DUALBULLSHORTUSDT", BoardSide: "short"},
+			{Symbol: "CNT4HUSDT", BoardSide: "long"},
+			{Symbol: "REC4HUSDT", BoardSide: "long"},
+			{Symbol: "PULL1HUSDT", BoardSide: "long"},
+			{Symbol: "DUALUSDT", BoardSide: "long"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"DUALUSDT":          dualAligned,
+			"PULL1HUSDT":        pullback1h,
+			"REC4HUSDT":         recovery4h,
+			"CNT4HUSDT":         counter4h,
+			"DUALBEARUSDT":      dualBearLong,
+			"DUALBULLSHORTUSDT": dualBullShort,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	if ctx.CandidateDrops["DUALBEARUSDT"] != "p46_htf_misaligned" {
+		t.Fatalf("DUALBEARUSDT drop = %q, want p46_htf_misaligned", ctx.CandidateDrops["DUALBEARUSDT"])
+	}
+	if ctx.CandidateDrops["DUALBULLSHORTUSDT"] != "p46_htf_misaligned" {
+		t.Fatalf("DUALBULLSHORTUSDT drop = %q, want p46_htf_misaligned", ctx.CandidateDrops["DUALBULLSHORTUSDT"])
+	}
+
+	wantOrder := []string{"DUALUSDT", "PULL1HUSDT", "REC4HUSDT", "CNT4HUSDT"}
+	if len(ctx.CandidateCoins) != len(wantOrder) {
+		t.Fatalf("survivors = %+v, want %v (drops=%+v)", ctx.CandidateCoins, wantOrder, ctx.CandidateDrops)
+	}
+	for i, want := range wantOrder {
+		if ctx.CandidateCoins[i].Symbol != want {
+			t.Fatalf("rank #%d = %s, want %s (full order: %+v)", i+1, ctx.CandidateCoins[i].Symbol, want, ctx.CandidateCoins)
+		}
+	}
+}
+
+func TestBTCRegimeConsolidationTightensCautionInsteadOfHardWipeout(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 6
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = true
+	engine := NewStrategyEngine(&cfg)
+
+	// BTC in 1h + 4h bearish alignment (no 15m flash dump).
+	btcBear := makeBullishMarketData("BTCUSDT", 90000, 90100, 300, 92000, 1.0)
+	btcBear.TimeframeData["1h"].EMA20Values = []float64{91000}
+	btcBear.TimeframeData["1h"].EMA50Values = []float64{92000}
+	btcBear.TimeframeData["4h"].EMA20Values = []float64{91500}
+	btcBear.TimeframeData["4h"].EMA50Values = []float64{93000}
+
+	// 1. Strong decoupled leader: 1h+4h aligned, roomATR=3.50 (>= 1.50 caution), roomR=2.33 (>= 1.20 caution), score >> 55.
+	decoupledLong := makeBullishMarketData("LEADERUSDT", 100.3, 100.0, 2.0, 107.3, 0.75)
+
+	// 2. Counter-4h bounce: passes base gates (1h aligned, 4h bearish, roomATR=3.50), but blocked under BTC bearish caution.
+	lagging4hLong := makeBullishMarketData("LAG4HUSDT", 100.3, 100.0, 2.0, 107.3, 0.75)
+	lagging4hLong.TimeframeData["4h"].EMA20Values = []float64{102.0}
+	lagging4hLong.TimeframeData["4h"].EMA50Values = []float64{104.0}
+
+	// 3. Marginal room setup: roomATR=1.40, stopATR=1.20 => roomR=1.17 (passes base 1.25 ATR / 1.00R, fails +20% caution 1.50 ATR / 1.20R).
+	marginalRoomLong := makeBullishMarketData("MARGROOMUSDT", 100.3, 100.0, 2.0, 103.1, 0.75)
+	plantPivotLow(marginalRoomLong.TimeframeData["15m"].Klines, len(marginalRoomLong.TimeframeData["15m"].Klines)-5, 100.3-1.2*2.0)
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "LEADERUSDT", BoardSide: "long"},
+			{Symbol: "LAG4HUSDT", BoardSide: "long"},
+			{Symbol: "MARGROOMUSDT", BoardSide: "long"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":      btcBear,
+			"LEADERUSDT":   decoupledLong,
+			"LAG4HUSDT":    lagging4hLong,
+			"MARGROOMUSDT": marginalRoomLong,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	if len(ctx.CandidateCoins) != 1 || ctx.CandidateCoins[0].Symbol != "LEADERUSDT" {
+		t.Fatalf("expected only decoupled LEADERUSDT to survive BTC HTF bearish caution, got %+v (drops=%+v)",
+			ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.CandidateDrops["LAG4HUSDT"] != "p46_btc_regime_btc_htf_bearish" {
+		t.Fatalf("LAG4HUSDT drop = %q, want p46_btc_regime_btc_htf_bearish", ctx.CandidateDrops["LAG4HUSDT"])
+	}
+	if ctx.CandidateDrops["MARGROOMUSDT"] != "p46_btc_regime_btc_htf_bearish" {
+		t.Fatalf("MARGROOMUSDT drop = %q, want p46_btc_regime_btc_htf_bearish", ctx.CandidateDrops["MARGROOMUSDT"])
+	}
+
+	// Symmetric short caution under BTC HTF bull surge (4h+1h bullish + 1h change >= +1.0%).
+	btcSurge := makeBullishMarketData("BTCUSDT", 90000, 89800, 300, 94000, 0.9)
+	btcSurge.PriceChange1h = 1.4
+	regSurge := evaluateBTCRegime(btcSurge)
+	if !regSurge.AllowShort || !regSurge.CautionShort || regSurge.Reason != "btc_htf_bull_surge" {
+		t.Fatalf("expected btc_htf_bull_surge CautionShort, got %+v", regSurge)
+	}
+
+	decoupledShort := makeDistributionShortMarketData("LEADSHORTUSDT", 100.0, 100.3, 2.0, 92.0)
+	// Give LEADSHORTUSDT full 1h & 4h bearish alignment (true relative weakness vs BTC surge).
+	decoupledShort.TimeframeData["1h"].EMA20Values = []float64{101.5}
+	decoupledShort.TimeframeData["1h"].EMA50Values = []float64{103.5}
+	decoupledShort.TimeframeData["4h"].EMA20Values = []float64{102.0}
+	decoupledShort.TimeframeData["4h"].EMA50Values = []float64{105.0}
+
+	// Early rollover short with bullish 4h (Counter4h=true) is blocked under BTC bull surge caution.
+	counter4hShort := makeDistributionShortMarketData("CNTSHORTUSDT", 100.0, 100.3, 2.0, 92.0)
+
+	ctxShort := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "LEADSHORTUSDT", BoardSide: "short"},
+			{Symbol: "CNTSHORTUSDT", BoardSide: "short"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":       btcSurge,
+			"LEADSHORTUSDT": decoupledShort,
+			"CNTSHORTUSDT":  counter4hShort,
+		},
+	}
+	applyP46Stage2Funnel(ctxShort, engine)
+	if len(ctxShort.CandidateCoins) != 1 || ctxShort.CandidateCoins[0].Symbol != "LEADSHORTUSDT" {
+		t.Fatalf("expected only decoupled LEADSHORTUSDT to survive BTC bull surge caution, got %+v (drops=%+v)",
+			ctxShort.CandidateCoins, ctxShort.CandidateDrops)
+	}
+	if ctxShort.CandidateDrops["CNTSHORTUSDT"] != "p46_btc_regime_btc_htf_bull_surge" {
+		t.Fatalf("CNTSHORTUSDT drop = %q, want p46_btc_regime_btc_htf_bull_surge", ctxShort.CandidateDrops["CNTSHORTUSDT"])
+	}
+}
+
+func TestRoomToRunDualRAndATRGates(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 6
+	cfg.CoinSource.AI500FunnelMinRoomATR = 0 // exercise new 1.25 ATR + 1.00R default
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
+	engine := NewStrategyEngine(&cfg)
+
+	_, _, minRoomATR := resolveP46FunnelLimits(cfg.CoinSource)
+	if math.Abs(minRoomATR-1.25) > 1e-9 {
+		t.Fatalf("default minRoomATR = %.2f, want 1.25", minRoomATR)
+	}
+
+	// 1. Tight compressed pullback: ATR=2.0, stopATR=0.90 (SwingLow=98.5), roomATR=1.60 (htfHigh=103.5) => roomR=1.78R.
+	// Previously rejected by roomATR < 2.5; now survives (>= 1.25 ATR and >= 1.00R).
+	tightStop := makeBullishMarketData("TIGHTROKUSDT", 100.3, 100.0, 2.0, 103.5, 0.75)
+	plantPivotLow(tightStop.TimeframeData["15m"].Klines, len(tightStop.TimeframeData["15m"].Klines)-5, 98.5)
+
+	// 2. Wide structural stop with sub-1R room: ATR=2.0, stopATR=2.40 (SwingLow=95.5), roomATR=1.90 (htfHigh=104.1) => roomR=0.79R < 1.00R.
+	// Passes 1.25 ATR floor, but must be rejected because overhead pivot caps trade below +1.0R.
+	wideStopSub1R := makeBullishMarketData("WIDESUB1RUSDT", 100.3, 100.0, 2.0, 104.1, 0.75)
+	plantPivotLow(wideStopSub1R.TimeframeData["15m"].Klines, len(wideStopSub1R.TimeframeData["15m"].Klines)-5, 95.5)
+
+	// 3. Micro-stop right beneath resistance: ATR=2.0, stopATR=0.40 (SwingLow=99.5), roomATR=0.90 (htfHigh=102.1) => roomR=2.25R,
+	// but fails absolute 1.25 ATR volatility floor.
+	microStop := makeBullishMarketData("MICROSTOPUSDT", 100.3, 100.0, 2.0, 102.1, 0.75)
+	plantPivotLow(microStop.TimeframeData["15m"].Klines, len(microStop.TimeframeData["15m"].Klines)-5, 99.5)
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "TIGHTROKUSDT", BoardSide: "long"},
+			{Symbol: "WIDESUB1RUSDT", BoardSide: "long"},
+			{Symbol: "MICROSTOPUSDT", BoardSide: "long"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"TIGHTROKUSDT":  tightStop,
+			"WIDESUB1RUSDT": wideStopSub1R,
+			"MICROSTOPUSDT": microStop,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	if len(ctx.CandidateCoins) != 1 || ctx.CandidateCoins[0].Symbol != "TIGHTROKUSDT" {
+		t.Fatalf("expected only TIGHTROKUSDT to survive dual ATR+R room gate, got %+v (drops=%+v)",
+			ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.CandidateDrops["WIDESUB1RUSDT"] != "p46_low_room_atr" {
+		t.Fatalf("WIDESUB1RUSDT drop = %q, want p46_low_room_atr", ctx.CandidateDrops["WIDESUB1RUSDT"])
+	}
+	if ctx.CandidateDrops["MICROSTOPUSDT"] != "p46_low_room_atr" {
+		t.Fatalf("MICROSTOPUSDT drop = %q, want p46_low_room_atr", ctx.CandidateDrops["MICROSTOPUSDT"])
+	}
+}
+
+func TestSymmetricStage1ConsistentExtensionAndShortChasingVol(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	cfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	cfg.CoinSource.AI500FunnelEnabled = true
+	cfg.CoinSource.AI500FunnelPromptLimit = 10
+	cfg.CoinSource.AI500FunnelBTCRegimeGate = false
+	engine := NewStrategyEngine(&cfg)
+
+	// Longs: [-0.80, +1.35] corridor
+	deepPullLong := makeBullishMarketData("DEEPPULLUSDT", 98.56, 100.0, 2.0, 106.0, 0.8)  // DistATR = -0.72 (survives)
+	driftLong := makeBullishMarketData("DRIFTLONGUSDT", 102.50, 100.0, 2.0, 109.0, 0.8)   // DistATR = +1.25, VolRatio=0.8 (survives)
+	chaseLong := makeBullishMarketData("CHASELONG2USDT", 102.50, 100.0, 2.0, 109.0, 1.2)  // DistATR = +1.25, VolRatio=1.2 (p46_chasing_vol)
+	overExtLong := makeBullishMarketData("OVEREXTLUSDT", 102.90, 100.0, 2.0, 110.0, 0.8)  // DistATR = +1.45 (p46_extension)
+
+	// Shorts: symmetric [-1.35, +0.80] corridor + symmetric short chasing-vol guard
+	driftShort := makeDistributionShortMarketData("DRIFTSHORTUSDT", 97.50, 100.0, 2.0, 90.0)  // DistATR = -1.25, VolRatio=0.75 (survives)
+	bounceShort := makeDistributionShortMarketData("BOUNCESHORTUSDT", 101.44, 100.0, 2.0, 92.0) // DistATR = +0.72 (survives)
+	chaseShort := makeDistributionShortMarketData("CHASESHORTUSDT", 97.50, 100.0, 2.0, 90.0)
+	chaseShort.TimeframeData["15m"].Klines[len(chaseShort.TimeframeData["15m"].Klines)-2].Volume = 1000 * 1.25 // VolRatio=1.25, DistATR=-1.25
+	overExtShort := makeDistributionShortMarketData("OVEREXTSUSDT", 97.10, 100.0, 2.0, 89.0) // DistATR = -1.45 (p46_extension)
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "DEEPPULLUSDT", BoardSide: "long"},
+			{Symbol: "DRIFTLONGUSDT", BoardSide: "long"},
+			{Symbol: "CHASELONG2USDT", BoardSide: "long"},
+			{Symbol: "OVEREXTLUSDT", BoardSide: "long"},
+			{Symbol: "DRIFTSHORTUSDT", BoardSide: "short"},
+			{Symbol: "BOUNCESHORTUSDT", BoardSide: "short"},
+			{Symbol: "CHASESHORTUSDT", BoardSide: "short"},
+			{Symbol: "OVEREXTSUSDT", BoardSide: "short"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"DEEPPULLUSDT":    deepPullLong,
+			"DRIFTLONGUSDT":   driftLong,
+			"CHASELONG2USDT":  chaseLong,
+			"OVEREXTLUSDT":    overExtLong,
+			"DRIFTSHORTUSDT":  driftShort,
+			"BOUNCESHORTUSDT": bounceShort,
+			"CHASESHORTUSDT":  chaseShort,
+			"OVEREXTSUSDT":    overExtShort,
+		},
+	}
+
+	applyP46Stage2Funnel(ctx, engine)
+
+	kept := make(map[string]bool)
+	for _, c := range ctx.CandidateCoins {
+		kept[c.Symbol] = true
+	}
+	for _, wantKept := range []string{"DEEPPULLUSDT", "DRIFTLONGUSDT", "DRIFTSHORTUSDT", "BOUNCESHORTUSDT"} {
+		if !kept[wantKept] {
+			t.Fatalf("expected %s to survive symmetric Stage-2 corridor, drops=%+v", wantKept, ctx.CandidateDrops)
+		}
+	}
+	if ctx.CandidateDrops["CHASELONG2USDT"] != "p46_chasing_vol" {
+		t.Fatalf("CHASELONG2USDT drop = %q, want p46_chasing_vol", ctx.CandidateDrops["CHASELONG2USDT"])
+	}
+	if ctx.CandidateDrops["OVEREXTLUSDT"] != "p46_extension" {
+		t.Fatalf("OVEREXTLUSDT drop = %q, want p46_extension", ctx.CandidateDrops["OVEREXTLUSDT"])
+	}
+	if ctx.CandidateDrops["CHASESHORTUSDT"] != "p46_chasing_vol" {
+		t.Fatalf("CHASESHORTUSDT drop = %q, want p46_chasing_vol", ctx.CandidateDrops["CHASESHORTUSDT"])
+	}
+	if ctx.CandidateDrops["OVEREXTSUSDT"] != "p46_extension" {
+		t.Fatalf("OVEREXTSUSDT drop = %q, want p46_extension", ctx.CandidateDrops["OVEREXTSUSDT"])
 	}
 }

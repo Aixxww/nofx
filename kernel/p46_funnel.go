@@ -23,20 +23,36 @@ import (
 const (
 	p46DefaultStage1Limit = 35
 	p46DefaultPromptLimit = store.DefaultAI500FunnelPromptLimit
-	p46DefaultMinRoomATR  = 2.5
+	// Default unobstructed HTF room floor in primary-TF ATR14 units, paired
+	// with p46DefaultMinRoomR so tight compressed pullbacks are not required
+	// to clear 2.5 ATR (2-3R+) while wide-stop setups still require >= 1.0R
+	// of unobstructed structure before the nearest 1h/4h opposing pivot.
+	p46DefaultMinRoomATR = 1.25
+	p46DefaultMinRoomR   = 1.00
 
-	// Stage 2 pre-LLM strike-zone bounds (tighter than P43 Playbook-B
-	// ceiling so the LLM only sees actionable pullback / retest setups).
-	p46LongDistMin  = -0.60
-	p46LongDistMax  = 1.00
+	// Stage 2 pre-LLM strike-zone bounds: symmetric across sides and
+	// reconciled with Stage 1's [-1.5%, +3.5%] 1h momentum corridor and
+	// P43 H3's [-0.80, +1.80] ATR kernel bounds.
+	p46LongDistMin  = -0.80
+	p46LongDistMax  = 1.35
 	p46LongRSI1hMax = 72.0
 
-	p46ShortDistMin  = -0.60
-	p46ShortDistMax  = 0.60
+	p46ShortDistMin  = -1.35
+	p46ShortDistMax  = 0.80
 	p46ShortRSI1hMin = 28.0
 
-	// BTC flash-dump detection threshold on 15m bars.
+	// BTC flash-dump / flash-pump hard safety threshold on 15m bars.
 	p46BTCFlashDumpATR = 1.5
+
+	// Consolidated BTC HTF caution tightening: when BTC is in dual 1h+4h
+	// counter-regime, Stage 2 raises the effective room/score bar and
+	// requires relative-strength HTF alignment instead of stacking a second
+	// unconditional hard kill on top of the alt's own structure checks.
+	p46BTCCautionRoomMult = 1.20
+	p46BTCCautionMinScore = 55.0
+
+	// Linear proximity-score decay radius (ATR units around +/-0.15 target).
+	p46ProxDecayATR = 1.25
 
 	// Pivot barrier search lookbacks in completed HTF bars (F-03). If the
 	// available series for either HTF is shorter than its lookback, RoomATR
@@ -46,10 +62,12 @@ const (
 )
 
 type btcRegimeResult struct {
-	Known      bool
-	AllowLong  bool
-	AllowShort bool
-	Reason     string
+	Known        bool
+	AllowLong    bool
+	AllowShort   bool
+	CautionLong  bool
+	CautionShort bool
+	Reason       string
 }
 
 // seriesBarsForChecks returns the un-truncated fetched kline series when
@@ -104,7 +122,7 @@ func evaluateBTCRegime(btc *market.Data) btcRegimeResult {
 
 	res := btcRegimeResult{Known: true, AllowLong: true, AllowShort: true}
 
-	// 1. 15m flash-dump / flash-pump guard (last completed bar and forming bar).
+	// 1. 15m flash-dump / flash-pump hard safety guard (last completed bar and forming bar).
 	lastDone := bars15[len(bars15)-2]
 	forming := bars15[len(bars15)-1]
 	dropDone := (lastDone.Open - lastDone.Close) / s15.ATR14
@@ -112,6 +130,9 @@ func evaluateBTCRegime(btc *market.Data) btcRegimeResult {
 	if dropDone >= p46BTCFlashDumpATR || dropForm >= p46BTCFlashDumpATR {
 		res.AllowLong = false
 		res.Reason = "btc_15m_flash_dump"
+		if u4 && u1 && btc.PriceChange1h >= 1.0 {
+			res.CautionShort = true
+		}
 		return res
 	}
 	pumpDone := (lastDone.Close - lastDone.Open) / s15.ATR14
@@ -119,18 +140,22 @@ func evaluateBTCRegime(btc *market.Data) btcRegimeResult {
 	if pumpDone >= p46BTCFlashDumpATR || pumpForm >= p46BTCFlashDumpATR {
 		res.AllowShort = false
 		res.Reason = "btc_15m_flash_pump"
+		if b4 && b1 {
+			res.CautionLong = true
+		}
 		return res
 	}
 
-	// 2. 4h & 1h bearish alignment freezes altcoin longs; strong bullish
-	// alignment freezes altcoin shorts only when 1h is surging (>+1.0%).
+	// 2. Consolidated HTF headwind caution: 4h & 1h bearish alignment tightens
+	// altcoin long requirements rather than stacking a second unconditional hard
+	// kill; strong bullish alignment + 1h surge (>= +1.0%) tightens altcoin shorts.
 	if b4 && b1 {
-		res.AllowLong = false
+		res.CautionLong = true
 		res.Reason = "btc_htf_bearish"
 		return res
 	}
 	if u4 && u1 && btc.PriceChange1h >= 1.0 {
-		res.AllowShort = false
+		res.CautionShort = true
 		res.Reason = "btc_htf_bull_surge"
 		return res
 	}
@@ -155,22 +180,90 @@ func tfBearishAlignment(price float64, s *market.TimeframeSeriesData) (bool, boo
 	return price < e20 && e20 < e50, true
 }
 
-// shortHTFAligned reports whether 1h structure admits a Stage-2 short (F-05):
-// either full 1h bearish alignment (price < EMA20 < EMA50) OR price below
-// 1h EMA20 (admitting exhausted-rally distribution rollovers on a weak retest,
-// where 1h EMA20 has not yet crossed below 1h EMA50).
-func shortHTFAligned(price float64, s1 *market.TimeframeSeriesData) (bool, bool) {
-	if s1 == nil || price <= 0 || len(s1.EMA20Values) == 0 {
-		return false, false
+type funnelHTFResult struct {
+	OK           bool
+	HardBlocked  bool
+	HasAlignedTF bool
+	Counter4h    bool
+	Score        float64 // [0, 25]
+}
+
+// htfTimeframeState classifies one higher timeframe ("1h" or "4h") for the
+// candidate's side with exact long/short structural symmetry:
+//   - Full alignment (price > EMA20 > EMA50 for long; price < EMA20 < EMA50 for short): aligned=true, unit=1.00
+//   - Full counter-alignment (price < EMA20 < EMA50 for long; price > EMA20 > EMA50 for short): counter=true, unit=0.00
+//   - Constructive pullback/bounce in intact EMA trend (EMA20 > EMA50 with price <= EMA20 for long; mirror for short): unit=0.65
+//   - Early recovery / distribution rollover (price > EMA20 with EMA20 <= EMA50 for long; mirror for short): unit=0.45
+func htfTimeframeState(price float64, s *market.TimeframeSeriesData, isShort bool) (aligned, counter bool, unit float64, ok bool) {
+	if s == nil || price <= 0 {
+		return false, false, 0, false
 	}
-	e20 := s1.EMA20Values[len(s1.EMA20Values)-1]
-	if e20 <= 0 {
-		return false, false
+	n20, n50 := len(s.EMA20Values), len(s.EMA50Values)
+	if n20 == 0 || n50 == 0 {
+		return false, false, 0, false
 	}
-	if bear, ok := tfBearishAlignment(price, s1); ok && bear {
-		return true, true
+	e20, e50 := s.EMA20Values[n20-1], s.EMA50Values[n50-1]
+	if e20 <= 0 || e50 <= 0 {
+		return false, false, 0, false
 	}
-	return price < e20, true
+	if !isShort {
+		if price > e20 && e20 > e50 {
+			return true, false, 1.00, true
+		}
+		if price < e20 && e20 < e50 {
+			return false, true, 0.00, true
+		}
+		if e20 > e50 {
+			return false, false, 0.65, true
+		}
+		if price > e20 {
+			return false, false, 0.45, true
+		}
+		return false, false, 0.00, true
+	}
+	if price < e20 && e20 < e50 {
+		return true, false, 1.00, true
+	}
+	if price > e20 && e20 > e50 {
+		return false, true, 0.00, true
+	}
+	if e20 < e50 {
+		return false, false, 0.65, true
+	}
+	if price < e20 {
+		return false, false, 0.45, true
+	}
+	return false, false, 0.00, true
+}
+
+// evaluateFunnelHTF evaluates 1h and 4h alignment for Stage 2:
+//   - Fails closed (OK=false) when 1h or 4h checks/EMAs are unavailable.
+//   - Hard-blocks ONLY when BOTH 1h and 4h are in full counter-alignment
+//     (both bearish against a long, or both bullish against a short).
+//   - Grades partial vs full multi-timeframe alignment continuously into [0, 25]
+//     for Stage 2 readiness ranking.
+func evaluateFunnelHTF(data *market.Data, checks *primaryChecks, side string) funnelHTFResult {
+	if data == nil || checks == nil || !checks.HTFOK || data.CurrentPrice <= 0 {
+		return funnelHTFResult{OK: false}
+	}
+	s1, ok1 := data.TimeframeData["1h"]
+	s4, ok4 := data.TimeframeData["4h"]
+	if !ok1 || !ok4 || s1 == nil || s4 == nil {
+		return funnelHTFResult{OK: false}
+	}
+	isShort := strings.EqualFold(side, "short")
+	a1, c1, u1, valid1 := htfTimeframeState(data.CurrentPrice, s1, isShort)
+	a4, c4, u4, valid4 := htfTimeframeState(data.CurrentPrice, s4, isShort)
+	if !valid1 || !valid4 {
+		return funnelHTFResult{OK: false}
+	}
+	return funnelHTFResult{
+		OK:           true,
+		HardBlocked:  c1 && c4,
+		HasAlignedTF: a1 || a4,
+		Counter4h:    c4,
+		Score:        25.0 * (0.55*u4 + 0.45*u1),
+	}
 }
 
 // nearestOpposingPivotHigh returns the distance (hi - price) to the NEAREST
@@ -284,6 +377,94 @@ func computeRoomAndSqueeze(data *market.Data, checks *primaryChecks, side string
 	return nearestDist, squeezeRatio, true
 }
 
+// computeStructuralStopATR derives the candidate's primary-timeframe structural
+// stop distance (1.0R) in primary-TF ATR14 units:
+//   - Longs: (CurrentPrice - SwingLow) / ATR14 when checks.SwingLow sits below
+//     CurrentPrice; if the forming bar slightly undercut the latest 5-bar
+//     fractal low, scans completed primary-TF bars for the most recent 5-bar
+//     pivot low strictly below CurrentPrice (falling back to the lowest low of
+//     the last 12 completed bars if strictly below CurrentPrice).
+//   - Shorts: exact mirror using SwingHigh above CurrentPrice.
+//
+// Returns ok=false when price has broken past all recent 12-bar primary-TF
+// opposing structure (no valid positive structural stop exists).
+func computeStructuralStopATR(data *market.Data, checks *primaryChecks, side string) (float64, bool) {
+	if data == nil || checks == nil || !checks.OK || checks.ATR14 <= 0 || data.CurrentPrice <= 0 {
+		return 0, false
+	}
+	price := data.CurrentPrice
+	isShort := strings.EqualFold(side, "short")
+	if !isShort {
+		if checks.SwingLow > 0 && checks.SwingLow < price {
+			return (price - checks.SwingLow) / checks.ATR14, true
+		}
+		ps, ok := data.TimeframeData[checks.Timeframe]
+		if !ok || ps == nil {
+			return 0, false
+		}
+		completed := completedBarsForChecks(ps)
+		if len(completed) < 5 {
+			return 0, false
+		}
+		for i := len(completed) - 3; i >= 2; i-- {
+			lo := completed[i].Low
+			if lo > 0 && lo < price &&
+				lo < completed[i-1].Low && lo < completed[i-2].Low &&
+				lo <= completed[i+1].Low && lo <= completed[i+2].Low {
+				return (price - lo) / checks.ATR14, true
+			}
+		}
+		start := 0
+		if len(completed) > 12 {
+			start = len(completed) - 12
+		}
+		minLo := math.Inf(1)
+		for _, b := range completed[start:] {
+			if b.Low > 0 && b.Low < minLo {
+				minLo = b.Low
+			}
+		}
+		if !math.IsInf(minLo, 1) && minLo < price {
+			return (price - minLo) / checks.ATR14, true
+		}
+		return 0, false
+	}
+
+	if checks.SwingHigh > price {
+		return (checks.SwingHigh - price) / checks.ATR14, true
+	}
+	ps, ok := data.TimeframeData[checks.Timeframe]
+	if !ok || ps == nil {
+		return 0, false
+	}
+	completed := completedBarsForChecks(ps)
+	if len(completed) < 5 {
+		return 0, false
+	}
+	for i := len(completed) - 3; i >= 2; i-- {
+		hi := completed[i].High
+		if hi > price &&
+			hi > completed[i-1].High && hi > completed[i-2].High &&
+			hi >= completed[i+1].High && hi >= completed[i+2].High {
+			return (hi - price) / checks.ATR14, true
+		}
+	}
+	start := 0
+	if len(completed) > 12 {
+		start = len(completed) - 12
+	}
+	maxHi := 0.0
+	for _, b := range completed[start:] {
+		if b.High > maxHi {
+			maxHi = b.High
+		}
+	}
+	if maxHi > price {
+		return (maxHi - price) / checks.ATR14, true
+	}
+	return 0, false
+}
+
 // resolveP46FunnelLimits returns the effective Stage 1 coarse limit,
 // Stage 2 prompt limit, and minimum RoomATR for a strategy config.
 func resolveP46FunnelLimits(cs store.CoinSourceConfig) (stage1Limit, promptLimit int, minRoomATR float64) {
@@ -351,9 +532,9 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 	var regime btcRegimeResult
 	if cfg.CoinSource.AI500FunnelBTCRegimeGate {
 		regime = evaluateBTCRegime(ctx.MarketDataMap["BTCUSDT"])
-		if !regime.AllowLong || !regime.AllowShort {
-			logger.Infof("🚦 [P46-2] BTC regime gate active (%s, known=%v): allow_long=%v, allow_short=%v",
-				regime.Reason, regime.Known, regime.AllowLong, regime.AllowShort)
+		if !regime.AllowLong || !regime.AllowShort || regime.CautionLong || regime.CautionShort {
+			logger.Infof("🚦 [P46-2] BTC regime gate active (%s, known=%v): allow_long=%v (caution=%v), allow_short=%v (caution=%v)",
+				regime.Reason, regime.Known, regime.AllowLong, regime.CautionLong, regime.AllowShort, regime.CautionShort)
 		}
 	} else {
 		regime = btcRegimeResult{Known: true, AllowLong: true, AllowShort: true}
@@ -376,7 +557,9 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			side = "long"
 		}
 
-		// 1. BTC Regime gate (applies to altcoins; BTC itself is exempt).
+		// 1. BTC Regime hard safety gate (15m flash dump / flash pump / unavailable;
+		// applies to altcoins, BTC itself is exempt). HTF bearish / bull-surge
+		// headwinds are consolidated into post-structure caution tightening below.
 		isBTC := market.Normalize(coin.Symbol) == "BTCUSDT"
 		if !isBTC {
 			if side == "long" && !regime.AllowLong {
@@ -395,12 +578,17 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			continue
 		}
 
-		// 2. Pre-LLM structural & extension gate.
+		// 2. Pre-LLM HTF structure & symmetric extension gate:
+		//    - Hard drop ONLY when BOTH 1h and 4h are counter-aligned against
+		//      the trade (or HTF series unavailable). Partial alignment is
+		//      scored continuously in step 4.
+		htf := evaluateFunnelHTF(data, checks, side)
+		if !htf.OK || htf.HardBlocked {
+			recordCandidateDrop(ctx, coin.Symbol, "p46_htf_misaligned")
+			continue
+		}
+
 		if side == "long" {
-			if !checks.HTFOK || !checks.Aligned4h || !checks.Aligned1h {
-				recordCandidateDrop(ctx, coin.Symbol, "p46_htf_misaligned")
-				continue
-			}
 			if checks.DistATR < p46LongDistMin || checks.DistATR > p46LongDistMax {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_extension")
 				continue
@@ -414,14 +602,6 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 				continue
 			}
 		} else {
-			// Short (F-05): admit either full 1h bearish alignment OR price
-			// below 1h EMA20 (exhausted-rally distribution breakdown retest).
-			s1 := data.TimeframeData["1h"]
-			shortOK, ok1 := shortHTFAligned(data.CurrentPrice, s1)
-			if !ok1 || !shortOK {
-				recordCandidateDrop(ctx, coin.Symbol, "p46_htf_misaligned")
-				continue
-			}
 			if checks.DistATR < p46ShortDistMin || checks.DistATR > p46ShortDistMax {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_extension")
 				continue
@@ -430,44 +610,83 @@ func applyP46Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 				recordCandidateDrop(ctx, coin.Symbol, "p46_1h_oversold")
 				continue
 			}
+			if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR < -p43ChaseDistMin {
+				recordCandidateDrop(ctx, coin.Symbol, "p46_chasing_vol")
+				continue
+			}
 		}
 
 		// 3. Room-to-Run gate (F-03): fail closed on unknown room, and require
-		// unobstructed room >= minRoomATR to reach +1.0R+.
+		// unobstructed HTF room >= minRoomATR AND >= p46DefaultMinRoomR (1.0R
+		// relative to the candidate's own primary-TF structural stop distance).
 		roomATR, squeezeRatio, roomOK := computeRoomAndSqueeze(data, checks, side)
 		if !roomOK {
 			recordCandidateDrop(ctx, coin.Symbol, "p46_room_unknown")
 			continue
 		}
-		if roomATR < minRoomATR {
+		stopATR, stopOK := computeStructuralStopATR(data, checks, side)
+		if !stopOK || stopATR <= 0 {
+			recordCandidateDrop(ctx, coin.Symbol, "p46_low_room_atr")
+			continue
+		}
+		roomR := roomATR / stopATR
+		if roomATR < minRoomATR || roomR < p46DefaultMinRoomR {
 			recordCandidateDrop(ctx, coin.Symbol, "p46_low_room_atr")
 			continue
 		}
 
-		// 4. Strike-zone readiness score:
-		//    - Proximity to EMA20 (sweet spot around +0.15 ATR for longs, -0.15 ATR for shorts)
-		//    - Unobstructed RoomATR (capped at 5.0 ATR)
-		//    - Volatility contraction sweet spot (0.55..0.85)
-		//    - Quiet pullback volume bonus (VolRatio < 1.0)
+		// 4. Strike-zone readiness score (100-point budget):
+		//    - HTF alignment quality (0..25: full dual alignment > constructive pullback/recovery > partial counter-TF)
+		//    - Proximity to EMA20 (0..30: sweet spot +0.15 ATR long / -0.15 ATR short, linear decay over 1.25 ATR)
+		//    - Unobstructed Room (0..25: 15 pts from roomR capped at 3.0R + 10 pts from roomATR capped at 5.0 ATR)
+		//    - Volatility contraction sweet spot (0..12: [0.55, 0.85] = 12, (0.40, 1.05) = 6)
+		//    - Quiet pullback volume bonus (0..8: VolRatio < 1.0)
 		targetDist := 0.15
 		if side == "short" {
 			targetDist = -0.15
 		}
-		proxScore := math.Max(0, 1.0-math.Abs(checks.DistATR-targetDist)/1.0) * 40.0
-		roomScore := math.Min(roomATR, 5.0) / 5.0 * 35.0
+		proxScore := math.Max(0, 1.0-math.Abs(checks.DistATR-targetDist)/p46ProxDecayATR) * 30.0
+		roomScore := (math.Min(roomR, 3.0)/3.0)*15.0 + (math.Min(roomATR, 5.0)/5.0)*10.0
 		squeezeScore := 0.0
 		if squeezeRatio >= 0.55 && squeezeRatio <= 0.85 {
-			squeezeScore = 15.0
+			squeezeScore = 12.0
 		} else if squeezeRatio > 0.40 && squeezeRatio < 1.05 {
-			squeezeScore = 7.0
+			squeezeScore = 6.0
 		}
 		volBonus := 0.0
 		if checks.VolRatio > 0 && checks.VolRatio < 1.0 {
-			volBonus = 10.0
+			volBonus = 8.0
 		}
+		totalScore := htf.Score + proxScore + roomScore + squeezeScore + volBonus
+
+		// 5. Consolidated BTC HTF caution tightening: when BTC is in dual 1h+4h
+		// counter-regime, admit only genuine relative-strength setups (at least
+		// one aligned HTF, non-counter 4h, +20% room headroom, and readiness
+		// score >= 55).
+		if !isBTC {
+			if side == "long" && regime.CautionLong {
+				if !htf.HasAlignedTF || htf.Counter4h ||
+					roomATR < minRoomATR*p46BTCCautionRoomMult ||
+					roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult ||
+					totalScore < p46BTCCautionMinScore {
+					recordCandidateDrop(ctx, coin.Symbol, "p46_btc_regime_btc_htf_bearish")
+					continue
+				}
+			}
+			if side == "short" && regime.CautionShort {
+				if !htf.HasAlignedTF || htf.Counter4h ||
+					roomATR < minRoomATR*p46BTCCautionRoomMult ||
+					roomR < p46DefaultMinRoomR*p46BTCCautionRoomMult ||
+					totalScore < p46BTCCautionMinScore {
+					recordCandidateDrop(ctx, coin.Symbol, "p46_btc_regime_btc_htf_bull_surge")
+					continue
+				}
+			}
+		}
+
 		survivors = append(survivors, scoredCandidate{
 			coin:  coin,
-			score: proxScore + roomScore + squeezeScore + volBonus,
+			score: totalScore,
 			orig:  idx,
 		})
 	}
