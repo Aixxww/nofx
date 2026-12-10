@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"nofx/market/binancegate"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,10 +47,18 @@ type rateLimiter struct {
 }
 
 func (r *rateLimiter) wait(ctx context.Context) error {
+	return r.waitMin(ctx, 0)
+}
+
+func (r *rateLimiter) waitMin(ctx context.Context, minInterval time.Duration) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.last.IsZero() {
-		if d := r.interval - time.Since(r.last); d > 0 {
+	eff := r.interval
+	if minInterval > eff {
+		eff = minInterval
+	}
+	if !r.last.IsZero() && eff > 0 {
+		if d := eff - time.Since(r.last); d > 0 {
 			timer := time.NewTimer(d)
 			select {
 			case <-ctx.Done():
@@ -62,30 +72,109 @@ func (r *rateLimiter) wait(ctx context.Context) error {
 	return nil
 }
 
+// BinanceRequestCounts captures per-endpoint-class HTTP request counts.
+type BinanceRequestCounts struct {
+	FapiBulkAndOI int64 `json:"fapi_bulk_and_oi"`
+	Klines        int64 `json:"klines"`
+	FuturesData   int64 `json:"futures_data"`
+}
+
 // Fetcher reads Binance USD-M futures public market data in batches.
 type Fetcher struct {
 	BaseURL    string
 	HTTPClient *http.Client
 	limiter    *rateLimiter
+	Gate       *binancegate.Gate
 	// OICandidateLimit bounds the per-symbol open-interest calls: only the
 	// top N symbols by 24h quote volume get an OI sample each refresh.
 	OICandidateLimit int
+
+	oiMu         sync.RWMutex
+	fapiReqs     atomic.Int64
+	klinesReqs   atomic.Int64
+	officialReqs atomic.Int64
+}
+
+func newPooledHTTPClient(timeout time.Duration, maxIdlePerHost int) *http.Client {
+	var tr http.RoundTripper = http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := dt.Clone()
+		if cloned.MaxIdleConns < maxIdlePerHost*4 {
+			cloned.MaxIdleConns = maxIdlePerHost * 4
+		}
+		cloned.MaxIdleConnsPerHost = maxIdlePerHost
+		cloned.IdleConnTimeout = 90 * time.Second
+		tr = cloned
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
 }
 
 // NewFetcher builds a Fetcher with production defaults: 5 req/s ceiling,
-// 20s per-request timeout, OI sampled for the top 80 symbols by volume.
+// 20s per-request timeout, OI sampled for the top 80 symbols by volume,
+// keep-alive pooling (MaxIdleConnsPerHost=8), and shared 418/429 circuit gate.
 func NewFetcher() *Fetcher {
 	return &Fetcher{
 		BaseURL:          DefaultBaseURL,
-		HTTPClient:       &http.Client{Timeout: 20 * time.Second},
+		HTTPClient:       newPooledHTTPClient(20*time.Second, 8),
 		limiter:          &rateLimiter{interval: 200 * time.Millisecond},
+		Gate:             binancegate.Shared(),
 		OICandidateLimit: 80,
 	}
 }
 
+func (f *Fetcher) effectiveGate() *binancegate.Gate {
+	if f != nil && f.Gate != nil {
+		return f.Gate
+	}
+	return binancegate.Shared()
+}
+
+// SetOICandidateLimit updates OICandidateLimit safely across refresh phases.
+func (f *Fetcher) SetOICandidateLimit(limit int) {
+	f.oiMu.Lock()
+	f.OICandidateLimit = limit
+	f.oiMu.Unlock()
+}
+
+func (f *Fetcher) getOICandidateLimit() int {
+	f.oiMu.RLock()
+	defer f.oiMu.RUnlock()
+	return f.OICandidateLimit
+}
+
+// DrainRequestCounts atomically reads and resets per-class request counters.
+func (f *Fetcher) DrainRequestCounts() BinanceRequestCounts {
+	return BinanceRequestCounts{
+		FapiBulkAndOI: f.fapiReqs.Swap(0),
+		Klines:        f.klinesReqs.Swap(0),
+		FuturesData:   f.officialReqs.Swap(0),
+	}
+}
+
 func (f *Fetcher) getJSON(ctx context.Context, path string, out interface{}) error {
-	if err := f.limiter.wait(ctx); err != nil {
+	gate := f.effectiveGate()
+	now := time.Now().UTC()
+	if err := gate.CheckLocaldata(now); err != nil {
 		return err
+	}
+	minInterval := gate.RecommendedInterval(now, f.limiter.interval)
+	if err := f.limiter.waitMin(ctx, minInterval); err != nil {
+		return err
+	}
+	// Re-check gate in case another call tripped 418/429 while waiting on the limiter.
+	if err := gate.CheckLocaldata(time.Now().UTC()); err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(path, "/futures/data/"):
+		f.officialReqs.Add(1)
+	case strings.HasPrefix(path, "/fapi/v1/klines"):
+		f.klinesReqs.Add(1)
+	default:
+		f.fapiReqs.Add(1)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.BaseURL+path, nil)
 	if err != nil {
@@ -101,9 +190,18 @@ func (f *Fetcher) getJSON(ctx context.Context, path string, out interface{}) err
 	if err != nil {
 		return err
 	}
+	nowDone := time.Now().UTC()
+	gate.ObserveHeaders(nowDone, resp.Header)
+	if resp.StatusCode == http.StatusTeapot {
+		return gate.Record418(nowDone, path, resp.Header, string(body))
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return gate.Record429(nowDone, path, resp.Header, string(body))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("binance public API %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	gate.Notify200(nowDone)
 	return json.Unmarshal(body, out)
 }
 
@@ -210,7 +308,10 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 	sort.Slice(byVolume, func(a, b int) bool {
 		return snapshots[byVolume[a]].QuoteVolume > snapshots[byVolume[b]].QuoteVolume
 	})
-	limit := f.OICandidateLimit
+	limit := f.getOICandidateLimit()
+	if limit > 80 && f.effectiveGate().ShouldClampOILimit(time.Now().UTC()) {
+		limit = 80
+	}
 	if limit > len(byVolume) {
 		limit = len(byVolume)
 	}
@@ -218,6 +319,9 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 		snap := &snapshots[idx]
 		var oi openInterestResponse
 		if err := f.getJSON(ctx, "/fapi/v1/openInterest?symbol="+snap.Symbol, &oi); err != nil {
+			if binancegate.IsCooldown(err) {
+				return nil, fmt.Errorf("openInterest %s: %w", snap.Symbol, err)
+			}
 			// One symbol's OI failing must not sink the whole batch.
 			continue
 		}

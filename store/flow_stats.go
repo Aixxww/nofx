@@ -29,9 +29,9 @@ import (
 // pointer: nil means "this source did not report it", never zero.
 type FlowStatsSnapshot struct {
 	ID       int64  `gorm:"primaryKey;autoIncrement" json:"id"`
-	Exchange string `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:1;index:idx_flow_stats_symbol_time,priority:1" json:"exchange"` // "binance" | "okx"
-	Symbol   string `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:2;index:idx_flow_stats_symbol_time,priority:2" json:"symbol"`   // e.g. BTCUSDT
-	Ts       int64  `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:3;index:idx_flow_stats_symbol_time,priority:3" json:"ts"`       // bucket start, Unix seconds (5m aligned)
+	Exchange string `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:1" json:"exchange"`                     // "binance" | "okx"
+	Symbol   string `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:2" json:"symbol"`                       // e.g. BTCUSDT
+	Ts       int64  `gorm:"not null;uniqueIndex:idx_flow_stats_unique,priority:3;index:idx_flow_stats_ts" json:"ts"` // bucket start, Unix seconds (5m aligned)
 
 	// Official statistics (exchange-published).
 	OpenInterest      *float64 `gorm:"column:open_interest" json:"open_interest,omitempty"`             // base units
@@ -66,6 +66,13 @@ var FlowStatsOfficialColumns = []string{
 	"open_interest", "open_interest_value", "global_ls_account",
 	"top_ls_account", "top_ls_position", "taker_ls_ratio",
 	"taker_buy_vol", "taker_sell_vol",
+}
+
+// FlowStatsCoreOfficialColumns are the 3 selector-critical positioning columns
+// written when load-shedding skips display-only legs (§4.4 #2), avoiding NULL
+// clobbering of top_ls_account and taker_* columns from prior cycles.
+var FlowStatsCoreOfficialColumns = []string{
+	"open_interest", "open_interest_value", "global_ls_account", "top_ls_position",
 }
 
 // FlowStatsComputedColumns are the columns the kline order-flow writer owns.
@@ -158,14 +165,122 @@ func (s *MarketDataStore) FlowStatsWindowBatch(exchange string, symbols []string
 // point the kline-flow writer resumes its cumulative sum from. ok=false
 // when no such row exists (CVD then starts at zero from the new series).
 func (s *MarketDataStore) FlowCVDAnchor(exchange, symbol string, before time.Time) (float64, bool, error) {
+	cvd, _, ok, err := s.FlowCVDAnchorWithTs(exchange, symbol, before)
+	return cvd, ok, err
+}
+
+// FlowCVDAnchorWithTs returns both the newest CVDQuote strictly before `before`
+// and its Unix timestamp `anchorTs`, allowing decoupled writers to detect
+// unbridged gaps (firstKlineTs - anchorTs > 300s) and reset the anchor (§6.3).
+func (s *MarketDataStore) FlowCVDAnchorWithTs(exchange, symbol string, before time.Time) (float64, int64, bool, error) {
 	var row FlowStatsSnapshot
 	err := s.db.Where("exchange = ? AND symbol = ? AND ts < ? AND cvd_quote IS NOT NULL", exchange, symbol, before.Unix()).
 		Order("ts DESC").Limit(1).First(&row).Error
 	if err == gorm.ErrRecordNotFound {
-		return 0, false, nil
+		return 0, 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("failed to load CVD anchor for %s/%s: %w", exchange, symbol, err)
+		return 0, 0, false, fmt.Errorf("failed to load CVD anchor for %s/%s: %w", exchange, symbol, err)
 	}
-	return *row.CVDQuote, true, nil
+	return *row.CVDQuote, row.Ts, true, nil
+}
+
+// LatestKlineFlowTimestamps returns the newest Unix timestamp carrying a non-null
+// net_flow_quote per symbol on `exchange` (used for adaptive restart/entry backfill).
+func (s *MarketDataStore) LatestKlineFlowTimestamps(exchange string, symbols []string) (map[string]int64, error) {
+	out := make(map[string]int64, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	type symTs struct {
+		Symbol string
+		MaxTs  int64
+	}
+	const chunkSize = 200
+	for start := 0; start < len(symbols); start += chunkSize {
+		end := start + chunkSize
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		var rows []symTs
+		err := s.db.Model(&FlowStatsSnapshot{}).
+			Select("symbol, MAX(ts) AS max_ts").
+			Where("exchange = ? AND symbol IN ? AND net_flow_quote IS NOT NULL", exchange, symbols[start:end]).
+			Group("symbol").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to query latest kline flow timestamps: %w", err)
+		}
+		for _, r := range rows {
+			if r.MaxTs > 0 {
+				out[r.Symbol] = r.MaxTs
+			}
+		}
+	}
+	return out, nil
+}
+
+// FlowSymbolCoverageStat summarizes one symbol's trailing 4h flow & LS readiness
+// for §8 acceptance telemetry.
+type FlowSymbolCoverageStat struct {
+	Symbol              string
+	NetFlowBuckets4h    int   // count of closed 5m net_flow_quote rows in [eval-4h, eval)
+	LatestLSTs          int64 // newest ts <= eval with both global_ls_account & top_ls_position
+	WSCompleteBuckets1h int   // count of bucket_complete = 1 rows in [eval-1h, eval)
+	WSObservedBuckets1h int   // count of bucket_complete IS NOT NULL rows in [eval-1h, eval)
+}
+
+// FlowCoverageStats batch-computes trailing 4h net_flow_quote counts, LS pair
+// freshness, and 1h WS bucket completeness across `symbols` in a single indexed pass.
+func (s *MarketDataStore) FlowCoverageStats(exchange string, symbols []string, evalTime time.Time) (map[string]FlowSymbolCoverageStat, error) {
+	out := make(map[string]FlowSymbolCoverageStat, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	evalUnix := evalTime.UTC().Unix()
+	win4hStart := evalUnix - 4*3600
+	win1hStart := evalUnix - 3600
+
+	type aggRow struct {
+		Symbol              string
+		NetFlowBuckets4h    int
+		LatestLSTs          int64
+		WSCompleteBuckets1h int
+		WSObservedBuckets1h int
+	}
+	const chunkSize = 200
+	for start := 0; start < len(symbols); start += chunkSize {
+		end := start + chunkSize
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		var rows []aggRow
+		err := s.db.Model(&FlowStatsSnapshot{}).
+			Select(`symbol,
+				SUM(CASE WHEN ts >= ? AND ts < ? AND net_flow_quote IS NOT NULL THEN 1 ELSE 0 END) AS net_flow_buckets_4h,
+				MAX(CASE WHEN ts <= ? AND global_ls_account IS NOT NULL AND top_ls_position IS NOT NULL THEN ts ELSE 0 END) AS latest_ls_ts,
+				SUM(CASE WHEN ts >= ? AND ts < ? AND bucket_complete = ? THEN 1 ELSE 0 END) AS ws_complete_buckets_1h,
+				SUM(CASE WHEN ts >= ? AND ts < ? AND bucket_complete IS NOT NULL THEN 1 ELSE 0 END) AS ws_observed_buckets_1h`,
+				win4hStart, evalUnix,
+				evalUnix,
+				win1hStart, evalUnix, true,
+				win1hStart, evalUnix).
+			Where("exchange = ? AND symbol IN ? AND ts >= ? AND ts <= ?",
+				exchange, symbols[start:end], win4hStart, evalUnix).
+			Group("symbol").
+			Scan(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to compute flow coverage stats: %w", err)
+		}
+		for _, r := range rows {
+			out[r.Symbol] = FlowSymbolCoverageStat{
+				Symbol:              r.Symbol,
+				NetFlowBuckets4h:    r.NetFlowBuckets4h,
+				LatestLSTs:          r.LatestLSTs,
+				WSCompleteBuckets1h: r.WSCompleteBuckets1h,
+				WSObservedBuckets1h: r.WSObservedBuckets1h,
+			}
+		}
+	}
+	return out, nil
 }

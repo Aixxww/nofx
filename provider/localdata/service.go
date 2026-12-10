@@ -3,9 +3,14 @@ package localdata
 import (
 	"context"
 	"log"
-	"time"
-
+	"nofx/market/binancegate"
 	"nofx/store"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // ServiceStore is the persistence surface the refresh service needs.
@@ -21,28 +26,109 @@ type ServiceStore interface {
 	FlowCVDAnchor(exchange, symbol string, before time.Time) (float64, bool, error)
 }
 
+// hourlyArchiveStore is optionally implemented by *store.MarketDataStore for
+// Phase 3 1-hour downsampled rollup archival prior to raw pruning (§5.3).
+type hourlyArchiveStore interface {
+	RollupAndPruneMarketData(now time.Time, rawRetention, archiveRetention time.Duration) (store.RollupStats, error)
+}
+
 // ServiceConfig controls the refresh loop.
 type ServiceConfig struct {
 	RefreshInterval time.Duration // snapshot cadence
-	Retention       time.Duration // snapshot/pool history kept in the DB
+	Retention       time.Duration // snapshot/pool/flow raw history kept in the DB
 	Score           ScoreConfig
 	// FlowStatsLimit bounds the Binance five-pack history per symbol per
-	// cycle (5m points; 12 = the last hour, re-fetched each cycle so the
-	// dedupe upsert backfills any missed buckets).
+	// cycle in pool mode (5m points; 12 = the last hour, re-fetched each cycle
+	// so the dedupe upsert backfills any missed buckets).
 	FlowStatsLimit int
 	// KlineFlowLimit bounds the 5m klines reduced to taker net flow per
 	// symbol per cycle (13 requested, the still-open candle is dropped).
 	KlineFlowLimit int
+
+	// FLOW-DECOUPLE options (all defaulting to baseline pool behavior when zero/unset).
+	UniverseMode         FlowUniverseMode
+	Universe             FlowUniverseConfig
+	AlignSnapshotOI      bool
+	HourlyArchiveEnabled bool
+	ArchiveRetention     time.Duration
 }
 
 // DefaultServiceConfig is the shipped configuration: a 5-minute cadence
-// (matching the board TTL the planning UI advertises) and 7-day retention.
+// (matching the board TTL the planning UI advertises), 7-day retention, and
+// baseline AI500Pool mode.
 var DefaultServiceConfig = ServiceConfig{
-	RefreshInterval: 5 * time.Minute,
-	Retention:       7 * 24 * time.Hour,
-	Score:           DefaultScoreConfig,
-	FlowStatsLimit:  12,
-	KlineFlowLimit:  13,
+	RefreshInterval:      5 * time.Minute,
+	Retention:            7 * 24 * time.Hour,
+	Score:                DefaultScoreConfig,
+	FlowStatsLimit:       12,
+	KlineFlowLimit:       13,
+	UniverseMode:         FlowUniverseModePool,
+	Universe:             DefaultFlowUniverseConfig,
+	AlignSnapshotOI:      false,
+	HourlyArchiveEnabled: false,
+	ArchiveRetention:     365 * 24 * time.Hour,
+}
+
+// ServiceConfigFromEnv loads ServiceConfig overrides from environment variables
+// (§7.1). When all FLOW_* and MARKET_RETENTION_DAYS variables are unset, the
+// returned configuration is identical to DefaultServiceConfig.
+func ServiceConfigFromEnv() ServiceConfig {
+	cfg := DefaultServiceConfig
+	if v := os.Getenv("FLOW_UNIVERSE_MODE"); strings.TrimSpace(v) != "" {
+		cfg.UniverseMode = ParseFlowUniverseMode(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ENTER_QV_USD")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			cfg.Universe.EnterQuoteVolume = f
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_EXIT_QV_USD")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			cfg.Universe.ExitQuoteVolume = f
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MIN_TENURE_HOURS")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			cfg.Universe.MinTenure = time.Duration(f * float64(time.Hour))
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MIN_UNIVERSE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Universe.MinSize = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MAX_UNIVERSE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Universe.MaxSize = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_SHARD_COUNT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.Universe.ShardCount = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MAX_WARM_BACKFILLS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.Universe.MaxWarmBackfillsPerCycle = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ALIGN_SNAPSHOT_OI")); v != "" {
+		cfg.AlignSnapshotOI = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("MARKET_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.Retention = time.Duration(n) * 24 * time.Hour
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_HOURLY_ARCHIVE_ENABLED")); v != "" {
+		cfg.HourlyArchiveEnabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ARCHIVE_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.ArchiveRetention = time.Duration(n) * 24 * time.Hour
+		}
+	}
+	return cfg
 }
 
 // Service keeps the local market snapshots and the AI500 pool fresh. It is
@@ -62,6 +148,26 @@ type Service struct {
 	// lastPool carries board tenure state (start/max) between computations;
 	// seeded from the store on the first refresh after a restart.
 	lastPool map[string]*store.AI500PoolEntry
+
+	// FLOW-DECOUPLE state (hysteresis universe, snapshot batch cache, WS flush
+	// watermark, serialized SQLite writes, hourly archive watermark, telemetry).
+	universeInitMu sync.Mutex
+	universe       *FlowUniverseManager
+	universeLoaded bool
+
+	snapCacheMu       sync.RWMutex
+	lastSnapshotBatch []SymbolSnapshot
+
+	wsFlushMu       sync.Mutex
+	lastWSBucketEnd time.Time
+
+	storeWriteMu    sync.Mutex
+	archiveMu       sync.Mutex
+	lastArchiveHour int64
+
+	telemetryMu  sync.Mutex
+	telemetry    FlowTelemetrySummary
+	cycleCounter atomic.Uint64
 }
 
 // NewService builds a Service over the given store.
@@ -78,6 +184,10 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 	if cfg.KlineFlowLimit <= 0 {
 		cfg.KlineFlowLimit = DefaultServiceConfig.KlineFlowLimit
 	}
+	if cfg.ArchiveRetention <= 0 {
+		cfg.ArchiveRetention = DefaultServiceConfig.ArchiveRetention
+	}
+	cfg.UniverseMode = ParseFlowUniverseMode(string(cfg.UniverseMode))
 	return &Service{
 		store:     st,
 		fetcher:   NewFetcher(),
@@ -123,6 +233,12 @@ func (s *Service) runCycle(ctx context.Context) {
 // and persist the new AI500 pool with tenure carry-forward.
 func (s *Service) RefreshOnce(ctx context.Context) error {
 	now := time.Now().UTC()
+	if err := s.fetcher.effectiveGate().CheckLocaldata(now); err != nil {
+		if binancegate.Is418(err) {
+			s.fetcher.effectiveGate().LogSkipped418CycleOnce(s.cycleCounter.Load()+1, now)
+		}
+		return err
+	}
 
 	batch, err := s.fetcher.FetchUniverse(ctx, now)
 	if err != nil {
@@ -132,6 +248,11 @@ func (s *Service) RefreshOnce(ctx context.Context) error {
 		log.Printf("⚠️ local market data: empty universe from Binance public API; keeping previous board")
 		return nil
 	}
+
+	s.snapCacheMu.Lock()
+	s.lastSnapshotBatch = make([]SymbolSnapshot, len(batch))
+	copy(s.lastSnapshotBatch, batch)
+	s.snapCacheMu.Unlock()
 
 	// Derive ~1h deltas from the batch nearest to one hour ago (read before
 	// saving the new batch so "near" cannot resolve to the new batch).
@@ -164,12 +285,49 @@ func (s *Service) RefreshOnce(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.store.PruneMarketData(now.Add(-s.cfg.Retention)); err != nil {
-		log.Printf("⚠️ local market data: prune failed: %v", err)
+	if s.cfg.HourlyArchiveEnabled {
+		s.maybeRollupAndPrune(now)
+	} else {
+		if err := s.store.PruneMarketData(now.Add(-s.cfg.Retention)); err != nil {
+			log.Printf("⚠️ local market data: prune failed: %v", err)
+		}
 	}
 
 	log.Printf("✓ local market data: snapshot %d symbols, AI500 board %d coins", len(batch), len(entries))
 	return nil
+}
+
+// maybeRollupAndPrune executes the Phase 3 hourly archive rollup + prune job
+// at most once per UTC hour (§5.3), falling back to raw PruneMarketData if the
+// underlying ServiceStore does not support hourly archives.
+func (s *Service) maybeRollupAndPrune(now time.Time) {
+	archStore, ok := s.store.(hourlyArchiveStore)
+	if !ok {
+		if err := s.store.PruneMarketData(now.Add(-s.cfg.Retention)); err != nil {
+			log.Printf("⚠️ local market data: prune failed: %v", err)
+		}
+		return
+	}
+	curHour := now.UTC().Truncate(time.Hour).Unix()
+	s.archiveMu.Lock()
+	if curHour <= s.lastArchiveHour {
+		s.archiveMu.Unlock()
+		return
+	}
+	s.lastArchiveHour = curHour
+	s.archiveMu.Unlock()
+
+	s.storeWriteMu.Lock()
+	stats, err := archStore.RollupAndPruneMarketData(now, s.cfg.Retention, s.cfg.ArchiveRetention)
+	s.storeWriteMu.Unlock()
+	if err != nil {
+		log.Printf("⚠️ local market data: hourly archive rollup failed: %v", err)
+		return
+	}
+	if stats.FlowHourlyUpserted > 0 || stats.MarketHourlyUpserted > 0 || stats.FlowRawDeleted > 0 {
+		log.Printf("✓ local market data archive: rolled up %d flow hours (%d raw deleted), %d snapshot hours (%d raw deleted), %d archive pruned",
+			stats.FlowHourlyUpserted, stats.FlowRawDeleted, stats.MarketHourlyUpserted, stats.MarketRawDeleted, stats.ArchivePruned)
+	}
 }
 
 // deriveHourDeltas computes per-symbol ~1h price and OI change percentages

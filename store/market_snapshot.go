@@ -65,8 +65,18 @@ func NewMarketDataStore(db *gorm.DB) *MarketDataStore {
 	return &MarketDataStore{db: db}
 }
 
-// initTables initializes market snapshot tables
+// initTables initializes market snapshot tables and maintains fast, idempotent
+// index hygiene on flow_stats_snapshots (§5.1).
 func (s *MarketDataStore) initTables() error {
+	if err := s.db.Exec(`
+		CREATE TABLE IF NOT EXISTS system_config (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)
+	`).Error; err != nil {
+		return fmt.Errorf("failed to ensure system_config table: %w", err)
+	}
+
 	// For PostgreSQL with existing tables, skip AutoMigrate for the P6
 	// tables — but the P11 flow table is additive and AutoMigrate is
 	// idempotent, so it always runs.
@@ -74,10 +84,55 @@ func (s *MarketDataStore) initTables() error {
 		var tableExists int64
 		s.db.Raw(`SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'market_snapshots'`).Scan(&tableExists)
 		if tableExists > 0 {
-			return s.db.AutoMigrate(&FlowStatsSnapshot{})
+			if err := s.db.AutoMigrate(&FlowStatsSnapshot{}); err != nil {
+				return err
+			}
+			return s.ensureFlowStatsIndexes()
 		}
 	}
-	return s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{}, &FlowStatsSnapshot{})
+	if err := s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{}, &FlowStatsSnapshot{}); err != nil {
+		return err
+	}
+	return s.ensureFlowStatsIndexes()
+}
+
+// ensureFlowStatsIndexes drops the redundant duplicate composite index
+// idx_flow_stats_symbol_time (identical to uniqueIndex idx_flow_stats_unique)
+// and ensures idx_flow_stats_ts exists on (ts) so PruneMarketData uses an
+// index range delete instead of a full table scan (§5.1). Both statements are
+// metadata/single-int64-column operations (<100ms once on 230k rows, 0ms no-op thereafter).
+func (s *MarketDataStore) ensureFlowStatsIndexes() error {
+	if err := s.db.Exec(`DROP INDEX IF EXISTS idx_flow_stats_symbol_time`).Error; err != nil {
+		return fmt.Errorf("drop redundant index idx_flow_stats_symbol_time: %w", err)
+	}
+	if err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_flow_stats_ts ON flow_stats_snapshots (ts)`).Error; err != nil {
+		return fmt.Errorf("ensure index idx_flow_stats_ts: %w", err)
+	}
+	return nil
+}
+
+// GetSystemConfig retrieves a system_config value by key ("" when absent).
+func (s *MarketDataStore) GetSystemConfig(key string) (string, error) {
+	var value string
+	result := s.db.Raw("SELECT value FROM system_config WHERE key = ?", key).Scan(&value)
+	if result.Error != nil {
+		if result.Error == gorm.ErrRecordNotFound {
+			return "", nil
+		}
+		return "", result.Error
+	}
+	if result.RowsAffected == 0 {
+		return "", nil
+	}
+	return value, nil
+}
+
+// SetSystemConfig upserts a system_config value by key.
+func (s *MarketDataStore) SetSystemConfig(key, value string) error {
+	return s.db.Exec(`
+		INSERT INTO system_config (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, key, value).Error
 }
 
 // SaveSnapshots persists one snapshot batch (all rows share CapturedAt).

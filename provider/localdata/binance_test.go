@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"nofx/market/binancegate"
 	"testing"
 	"time"
 )
@@ -61,6 +62,7 @@ func testFetcher(baseURL string) *Fetcher {
 	f := NewFetcher()
 	f.BaseURL = baseURL
 	f.limiter = &rateLimiter{interval: time.Millisecond}
+	f.Gate = binancegate.New()
 	return f
 }
 

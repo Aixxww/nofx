@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"nofx/market/binancegate"
 	"sort"
 	"time"
 )
@@ -61,6 +62,16 @@ func fptr(v float64) *float64 { return &v }
 // Partial failure is tolerated per endpoint (the missing fields stay nil);
 // an error is returned only when every endpoint failed.
 func (f *Fetcher) FetchFlowStats(ctx context.Context, symbol string, limit int) ([]FlowStatPoint, error) {
+	return f.FetchFlowStatsWithOptions(ctx, symbol, limit, false)
+}
+
+// FetchFlowStatsWithOptions pulls the Binance /futures/data statistics for one
+// symbol. When skipDisplayLegs is true (load-shedding §4.4 #2), display-only
+// legs (topLongShortAccountRatio and takerlongshortRatio) are skipped, keeping
+// the 3 selector-critical legs (openInterestHist, globalLongShortAccountRatio,
+// topLongShortPositionRatio). Any HTTP 418/429 circuit-breaker trip aborts
+// immediately without issuing follow-on requests.
+func (f *Fetcher) FetchFlowStatsWithOptions(ctx context.Context, symbol string, limit int, skipDisplayLegs bool) ([]FlowStatPoint, error) {
 	if limit <= 0 {
 		limit = 12
 	}
@@ -76,10 +87,15 @@ func (f *Fetcher) FetchFlowStats(ctx context.Context, symbol string, limit int) 
 	}
 
 	failures := 0
+	totalLegs := 0
 	q := fmt.Sprintf("?symbol=%s&period=5m&limit=%d", symbol, limit)
 
+	totalLegs++
 	var oiHist []oiHistPoint
 	if err := f.getJSON(ctx, "/futures/data/openInterestHist"+q, &oiHist); err != nil {
+		if binancegate.IsCooldown(err) {
+			return nil, err
+		}
 		failures++
 		log.Printf("⚠️ local flow stats: %s openInterestHist: %v", symbol, err)
 	} else {
@@ -90,17 +106,26 @@ func (f *Fetcher) FetchFlowStats(ctx context.Context, symbol string, limit int) 
 		}
 	}
 
-	ratioLegs := []struct {
-		path string
-		set  func(*FlowStatPoint, float64)
-	}{
-		{"/futures/data/globalLongShortAccountRatio", func(p *FlowStatPoint, v float64) { p.GlobalLS = fptr(v) }},
-		{"/futures/data/topLongShortAccountRatio", func(p *FlowStatPoint, v float64) { p.TopLSAccount = fptr(v) }},
-		{"/futures/data/topLongShortPositionRatio", func(p *FlowStatPoint, v float64) { p.TopLSPos = fptr(v) }},
+	type ratioLeg struct {
+		path        string
+		displayOnly bool
+		set         func(*FlowStatPoint, float64)
+	}
+	ratioLegs := []ratioLeg{
+		{"/futures/data/globalLongShortAccountRatio", false, func(p *FlowStatPoint, v float64) { p.GlobalLS = fptr(v) }},
+		{"/futures/data/topLongShortAccountRatio", true, func(p *FlowStatPoint, v float64) { p.TopLSAccount = fptr(v) }},
+		{"/futures/data/topLongShortPositionRatio", false, func(p *FlowStatPoint, v float64) { p.TopLSPos = fptr(v) }},
 	}
 	for _, leg := range ratioLegs {
+		if skipDisplayLegs && leg.displayOnly {
+			continue
+		}
+		totalLegs++
 		var rows []lsRatioPoint
 		if err := f.getJSON(ctx, leg.path+q, &rows); err != nil {
+			if binancegate.IsCooldown(err) {
+				return nil, err
+			}
 			failures++
 			log.Printf("⚠️ local flow stats: %s %s: %v", symbol, leg.path, err)
 			continue
@@ -110,20 +135,26 @@ func (f *Fetcher) FetchFlowStats(ctx context.Context, symbol string, limit int) 
 		}
 	}
 
-	var taker []takerRatioPoint
-	if err := f.getJSON(ctx, "/futures/data/takerlongshortRatio"+q, &taker); err != nil {
-		failures++
-		log.Printf("⚠️ local flow stats: %s takerlongshortRatio: %v", symbol, err)
-	} else {
-		for _, r := range taker {
-			pt := point(r.Timestamp)
-			pt.TakerRatio = fptr(parseFloat(r.BuySellRatio))
-			pt.TakerBuyVol = fptr(parseFloat(r.BuyVol))
-			pt.TakerSellVol = fptr(parseFloat(r.SellVol))
+	if !skipDisplayLegs {
+		totalLegs++
+		var taker []takerRatioPoint
+		if err := f.getJSON(ctx, "/futures/data/takerlongshortRatio"+q, &taker); err != nil {
+			if binancegate.IsCooldown(err) {
+				return nil, err
+			}
+			failures++
+			log.Printf("⚠️ local flow stats: %s takerlongshortRatio: %v", symbol, err)
+		} else {
+			for _, r := range taker {
+				pt := point(r.Timestamp)
+				pt.TakerRatio = fptr(parseFloat(r.BuySellRatio))
+				pt.TakerBuyVol = fptr(parseFloat(r.BuyVol))
+				pt.TakerSellVol = fptr(parseFloat(r.SellVol))
+			}
 		}
 	}
 
-	if failures == 5 {
+	if failures == totalLegs {
 		return nil, fmt.Errorf("all Binance flow-stat endpoints failed for %s", symbol)
 	}
 	out := make([]FlowStatPoint, 0, len(byTs))

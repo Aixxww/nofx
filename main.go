@@ -113,8 +113,10 @@ func main() {
 	// runs until the shutdown signal cancels its context.
 	localdata.Init(st.MarketData())
 	marketCtx, stopMarketData := context.WithCancel(context.Background())
-	go localdata.NewService(st.MarketData(), localdata.DefaultServiceConfig).Run(marketCtx)
-	logger.Info("📊 Local market data service started (Binance public snapshots, 5m cadence)")
+	localDataCfg := localdata.ServiceConfigFromEnv()
+	go localdata.NewService(st.MarketData(), localDataCfg).Run(marketCtx)
+	logger.Infof("📊 Local market data service started (Binance public snapshots, 5m cadence, flow_mode=%s, retention=%dd)",
+		localDataCfg.UniverseMode, int(localDataCfg.Retention.Hours()/24))
 
 	// Signal scorer (P9b): grades every decision cycle's candidates
 	// after the fact against the local snapshot path (plan first-hit /

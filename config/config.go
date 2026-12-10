@@ -46,6 +46,21 @@ type Config struct {
 	AlpacaSecretKey string // Alpaca secret key
 	TwelveDataKey   string // TwelveData API key for forex & metals
 
+	// Flow statistics universe & tiered retention configuration (FLOW-DECOUPLE).
+	// All flags default to current production behavior (pool mode, 7d retention,
+	// hourly archive disabled) when unset.
+	FlowUniverseMode         string
+	FlowEnterQVUSD           float64
+	FlowExitQVUSD            float64
+	FlowMinTenureHours       float64
+	FlowMinUniverse          int
+	FlowMaxUniverse          int
+	FlowShardCount           int
+	FlowMaxWarmBackfills     int
+	FlowAlignSnapshotOI      bool
+	MarketRetentionDays      int
+	FlowHourlyArchiveEnabled bool
+	FlowArchiveRetentionDays int
 }
 
 // MustInit initializes global configuration or panics. Use from main() so the
@@ -76,6 +91,20 @@ func initConfig() error {
 		DBUser:    "postgres",
 		DBName:    "nofx",
 		DBSSLMode: "disable",
+
+		// Flow collection & retention defaults (byte-identical to baseline pool mode)
+		FlowUniverseMode:         "pool",
+		FlowEnterQVUSD:           10_000_000,
+		FlowExitQVUSD:            7_000_000,
+		FlowMinTenureHours:       6,
+		FlowMinUniverse:          80,
+		FlowMaxUniverse:          220,
+		FlowShardCount:           3,
+		FlowMaxWarmBackfills:     25,
+		FlowAlignSnapshotOI:      false,
+		MarketRetentionDays:      7,
+		FlowHourlyArchiveEnabled: false,
+		FlowArchiveRetentionDays: 365,
 	}
 
 	// Load from environment variables
@@ -135,6 +164,65 @@ func initConfig() error {
 	}
 	if v := os.Getenv("DB_SSLMODE"); v != "" {
 		cfg.DBSSLMode = v
+	}
+
+	// Flow collection & market retention environment overrides
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FLOW_UNIVERSE_MODE"))); v != "" {
+		switch v {
+		case "pool", "shadow", "decoupled":
+			cfg.FlowUniverseMode = v
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ENTER_QV_USD")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			cfg.FlowEnterQVUSD = f
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_EXIT_QV_USD")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			cfg.FlowExitQVUSD = f
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MIN_TENURE_HOURS")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			cfg.FlowMinTenureHours = f
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MIN_UNIVERSE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.FlowMinUniverse = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MAX_UNIVERSE")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.FlowMaxUniverse = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_SHARD_COUNT")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.FlowShardCount = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_MAX_WARM_BACKFILLS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.FlowMaxWarmBackfills = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ALIGN_SNAPSHOT_OI")); v != "" {
+		cfg.FlowAlignSnapshotOI = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("MARKET_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.MarketRetentionDays = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_HOURLY_ARCHIVE_ENABLED")); v != "" {
+		cfg.FlowHourlyArchiveEnabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("FLOW_ARCHIVE_RETENTION_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
+			cfg.FlowArchiveRetentionDays = n
+		}
 	}
 
 	global = cfg

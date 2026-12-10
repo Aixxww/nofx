@@ -3,10 +3,10 @@ package localdata
 import (
 	"context"
 	"log"
+	"nofx/market/binancegate"
+	"nofx/store"
 	"sort"
 	"time"
-
-	"nofx/store"
 )
 
 // flowRow builds a store row for one merged flow point.
@@ -40,6 +40,11 @@ func flowRow(exchange, symbol string, p FlowStatPoint) store.FlowStatsSnapshot {
 // with the REST legs. A Binance leg that produces nothing for every
 // symbol surfaces an error; partial per-symbol failures only log.
 func (s *Service) RefreshFlowOnce(ctx context.Context) error {
+	mode := ParseFlowUniverseMode(string(s.cfg.UniverseMode))
+	if mode == FlowUniverseModeShadow || mode == FlowUniverseModeDecoupled {
+		return s.refreshFlowDecoupled(ctx, mode)
+	}
+
 	pool, err := s.store.LatestPool()
 	if err != nil {
 		return err
@@ -47,6 +52,25 @@ func (s *Service) RefreshFlowOnce(ctx context.Context) error {
 	if len(pool) == 0 {
 		return nil
 	}
+
+	cycleStart := time.Now().UTC()
+	cycleID := s.cycleCounter.Add(1)
+	if err := s.fetcher.effectiveGate().CheckLocaldata(cycleStart); err != nil {
+		if binancegate.Is418(err) {
+			s.fetcher.effectiveGate().LogSkipped418CycleOnce(cycleID, cycleStart)
+		}
+		_, wsStats := s.flushBucketsWithStats(cycleStart)
+		s.emitFlowTelemetry(cycleStart, nil, FlowCycleTelemetry{
+			Mode:              FlowUniverseModePool,
+			Cycle:             cycleID,
+			PoolSymbols:       len(pool),
+			AbortedByCooldown: true,
+			WSFlush:           wsStats,
+			CycleDurationMs:   time.Since(cycleStart).Milliseconds(),
+		})
+		return err
+	}
+
 	symbols := make([]string, 0, len(pool))
 	for _, e := range pool {
 		symbols = append(symbols, e.Symbol)
@@ -57,12 +81,18 @@ func (s *Service) RefreshFlowOnce(ctx context.Context) error {
 	now := time.Now().UTC()
 	binanceRows := 0
 	var firstErr error
+	abortedByCooldown := false
 	for _, symbol := range symbols {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		rows, err := s.fetchBinanceFlow(ctx, symbol, now)
 		if err != nil {
+			if binancegate.IsCooldown(err) {
+				abortedByCooldown = true
+				firstErr = err
+				break
+			}
 			log.Printf("⚠️ local flow stats: %s: %v", symbol, err)
 			if firstErr == nil {
 				firstErr = err
@@ -94,9 +124,26 @@ func (s *Service) RefreshFlowOnce(ctx context.Context) error {
 		okxRows += len(rows)
 	}
 
-	buckets := s.flushBuckets(now)
+	buckets, wsStats := s.flushBucketsWithStats(now)
 	log.Printf("✓ local flow stats: binance %d rows, okx %d rows, %d aggTrade buckets (%d symbols)",
 		binanceRows, okxRows, buckets, len(symbols))
+	s.emitFlowTelemetry(time.Now().UTC(), symbols, FlowCycleTelemetry{
+		Mode:              FlowUniverseModePool,
+		Cycle:             cycleID,
+		ShardIndex:        0,
+		PoolSymbols:       len(symbols),
+		UniverseSymbols:   len(symbols),
+		ActiveSymbols:     len(symbols),
+		OfficialPolled:    len(symbols),
+		AbortedByCooldown: abortedByCooldown,
+		BinanceRows:       binanceRows,
+		OKXRows:           okxRows,
+		WSFlush:           wsStats,
+		CycleDurationMs:   time.Since(cycleStart).Milliseconds(),
+	})
+	if abortedByCooldown && firstErr != nil {
+		return firstErr
+	}
 	if binanceRows == 0 && firstErr != nil {
 		return firstErr
 	}
@@ -113,6 +160,9 @@ func (s *Service) fetchBinanceFlow(ctx context.Context, symbol string, now time.
 	}
 	klines, err := s.fetcher.FetchKlineFlow(ctx, symbol, s.cfg.KlineFlowLimit, now)
 	if err != nil {
+		if binancegate.IsCooldown(err) {
+			return nil, err
+		}
 		// The five-pack alone is still worth persisting.
 		log.Printf("⚠️ local flow stats: %s kline flow: %v", symbol, err)
 		klines = nil
@@ -162,9 +212,15 @@ func (s *Service) fetchBinanceFlow(ctx context.Context, symbol string, now time.
 // Buckets still open, or drained before the collector ever connected,
 // carry partial data honestly via BucketComplete=false.
 func (s *Service) flushBuckets(now time.Time) int {
+	n, _ := s.flushBucketsWithStats(now)
+	return n
+}
+
+func (s *Service) flushBucketsWithStats(now time.Time) (int, WSBucketFlushStats) {
+	var stats WSBucketFlushStats
 	results := s.collector.Aggregator().Drain(now)
 	if len(results) == 0 {
-		return 0
+		return 0, stats
 	}
 	rows := make([]store.FlowStatsSnapshot, 0, len(results))
 	for _, b := range results {
@@ -183,10 +239,16 @@ func (s *Service) flushBuckets(now time.Time) int {
 			BucketComplete:      &complete,
 			BucketSource:        "aggtrade_ws",
 		})
+		if complete {
+			stats.CompleteRows++
+		} else {
+			stats.PartialRows++
+		}
 	}
 	if err := s.store.SaveFlowStats(rows, store.FlowStatsBucketColumns); err != nil {
 		log.Printf("⚠️ local flow stats: bucket flush save: %v", err)
-		return 0
+		return 0, WSBucketFlushStats{}
 	}
-	return len(rows)
+	stats.TotalRows = len(rows)
+	return len(rows), stats
 }

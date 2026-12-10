@@ -129,42 +129,143 @@ func (a *BucketAggregator) Drain(before time.Time) []BucketResult {
 	return out
 }
 
-// CoverageTracker records when the aggTrade stream was connected, so a
-// flushed bucket can be honestly labeled complete (stream up for the
-// whole bucket) or partial (any gap). Tracking starts at construction;
+// CoverageTracker (aliased as SymbolCoverageTracker) records both WebSocket
+// connection uptime and per-symbol subscription intervals, so a flushed 5m
+// bucket can be honestly labeled complete (stream connected AND symbol
+// subscribed across the entire [start, end) bucket) or partial (mid-bucket
+// subscribe/unsubscribe or disconnect gap). Tracking starts at construction;
 // buckets predating it are never "complete".
 type CoverageTracker struct {
-	mu        sync.Mutex
-	since     time.Time
-	downSince *time.Time
-	gaps      [][2]time.Time // closed disconnect intervals
+	mu          sync.Mutex
+	since       time.Time
+	downSince   *time.Time
+	connUpSince *time.Time
+	gaps        [][2]time.Time            // closed connection-down intervals
+	symUpSince  map[string]time.Time      // active per-symbol subscription start on live conn
+	symSpans    map[string][][2]time.Time // closed [subAt, unsubOrDiscAt) intervals
 }
 
+// SymbolCoverageTracker aliases CoverageTracker (design §6.2).
+type SymbolCoverageTracker = CoverageTracker
+
 func NewCoverageTracker(start time.Time) *CoverageTracker {
-	down := start // considered down until the first successful connect
-	return &CoverageTracker{since: start, downSince: &down}
+	down := start.UTC() // considered down until the first successful connect
+	return &CoverageTracker{
+		since:      down,
+		downSince:  &down,
+		symUpSince: make(map[string]time.Time),
+		symSpans:   make(map[string][][2]time.Time),
+	}
+}
+
+func NewSymbolCoverageTracker(start time.Time) *SymbolCoverageTracker {
+	return NewCoverageTracker(start)
+}
+
+func normalizeTrackSymbol(sym string) string {
+	return strings.ToUpper(strings.TrimSpace(sym))
 }
 
 func (c *CoverageTracker) MarkConnected(at time.Time) {
+	c.MarkConnectedSymbols(at, nil)
+}
+
+// MarkConnectedSymbols records a live WS dial completion at `at` with initial
+// URL-subscribed `symbols`.
+func (c *CoverageTracker) MarkConnectedSymbols(at time.Time, symbols []string) {
+	at = at.UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.downSince != nil {
 		c.gaps = append(c.gaps, [2]time.Time{*c.downSince, at})
 		c.downSince = nil
 	}
+	for sym, subAt := range c.symUpSince {
+		if at.After(subAt) {
+			c.appendSymSpanLocked(sym, subAt, at)
+		}
+		delete(c.symUpSince, sym)
+	}
+	up := at
+	c.connUpSince = &up
+	for _, raw := range symbols {
+		if sym := normalizeTrackSymbol(raw); sym != "" {
+			c.symUpSince[sym] = at
+		}
+	}
+}
+
+// MarkSubscribed records live SUBSCRIBE completion at `at` for added symbols.
+// No-op if the connection is currently disconnected.
+func (c *CoverageTracker) MarkSubscribed(at time.Time, symbols []string) {
+	at = at.UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.connUpSince == nil {
+		return
+	}
+	for _, raw := range symbols {
+		sym := normalizeTrackSymbol(raw)
+		if sym == "" {
+			continue
+		}
+		if _, exists := c.symUpSince[sym]; !exists {
+			c.symUpSince[sym] = at
+		}
+	}
+}
+
+// MarkUnsubscribed closes the active subscription span at `at` for removed
+// symbols prior to sending UNSUBSCRIBE frames.
+func (c *CoverageTracker) MarkUnsubscribed(at time.Time, symbols []string) {
+	at = at.UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, raw := range symbols {
+		sym := normalizeTrackSymbol(raw)
+		if subAt, ok := c.symUpSince[sym]; ok {
+			if at.After(subAt) {
+				c.appendSymSpanLocked(sym, subAt, at)
+			}
+			delete(c.symUpSince, sym)
+		}
+	}
 }
 
 func (c *CoverageTracker) MarkDisconnected(at time.Time) {
+	at = at.UTC()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.downSince == nil {
 		d := at
 		c.downSince = &d
 	}
+	c.connUpSince = nil
+	for sym, subAt := range c.symUpSince {
+		if at.After(subAt) {
+			c.appendSymSpanLocked(sym, subAt, at)
+		}
+		delete(c.symUpSince, sym)
+	}
 }
 
-// Covers reports whether the stream was connected for the entire
-// [start, end) interval.
+func (c *CoverageTracker) appendSymSpanLocked(sym string, start, end time.Time) {
+	if !end.After(start) {
+		return
+	}
+	spans := c.symSpans[sym]
+	if n := len(spans); n > 0 && !start.After(spans[n-1][1]) {
+		if end.After(spans[n-1][1]) {
+			spans[n-1][1] = end
+		}
+		c.symSpans[sym] = spans
+		return
+	}
+	c.symSpans[sym] = append(spans, [2]time.Time{start, end})
+}
+
+// Covers reports whether the WebSocket connection was up for the entire
+// [start, end) interval (connection-level check preserved for pool mode).
 func (c *CoverageTracker) Covers(start, end time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -180,6 +281,122 @@ func (c *CoverageTracker) Covers(start, end time.Time) bool {
 		}
 	}
 	return true
+}
+
+// CoversSymbol reports whether `symbol` was continuously subscribed on an
+// open WebSocket connection across the entire [start, end) interval (§6.2).
+func (c *CoverageTracker) CoversSymbol(symbol string, start, end time.Time) bool {
+	start, end = start.UTC(), end.UTC()
+	if !end.After(start) {
+		return false
+	}
+	sym := normalizeTrackSymbol(symbol)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if start.Before(c.since) {
+		return false
+	}
+	if c.connUpSince != nil && !c.connUpSince.After(start) {
+		if subAt, ok := c.symUpSince[sym]; ok && !subAt.After(start) {
+			return true
+		}
+	}
+	for _, sp := range c.symSpans[sym] {
+		if !sp[0].After(start) && !end.After(sp[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// TouchedSymbol reports whether `symbol` was subscribed on an open WebSocket
+// connection for any positive duration overlapping [start, end). Used to
+// distinguish Scenario B (partial observation -> bucket_complete=false) from
+// Scenario C (never subscribed / WS down entire bucket -> NULL).
+func (c *CoverageTracker) TouchedSymbol(symbol string, start, end time.Time) bool {
+	start, end = start.UTC(), end.UTC()
+	if !end.After(start) {
+		return false
+	}
+	sym := normalizeTrackSymbol(symbol)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.connUpSince != nil && c.connUpSince.Before(end) {
+		if subAt, ok := c.symUpSince[sym]; ok && subAt.Before(end) {
+			return true
+		}
+	}
+	for _, sp := range c.symSpans[sym] {
+		if sp[0].Before(end) && start.Before(sp[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// TrackedSymbols returns all symbols (sorted ascending) that had any active
+// subscription overlap with [start, end).
+func (c *CoverageTracker) TrackedSymbols(start, end time.Time) []string {
+	start, end = start.UTC(), end.UTC()
+	if !end.After(start) {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := make(map[string]bool)
+	if c.connUpSince != nil && c.connUpSince.Before(end) {
+		for sym, subAt := range c.symUpSince {
+			if subAt.Before(end) {
+				seen[sym] = true
+			}
+		}
+	}
+	for sym, spans := range c.symSpans {
+		if seen[sym] {
+			continue
+		}
+		for _, sp := range spans {
+			if sp[0].Before(end) && start.Before(sp[1]) {
+				seen[sym] = true
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for sym := range seen {
+		out = append(out, sym)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Prune discards closed connection gaps and per-symbol subscription spans
+// ending at or before `cutoff`, bounding memory across multi-month uptime.
+func (c *CoverageTracker) Prune(cutoff time.Time) {
+	cutoff = cutoff.UTC()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keptGaps := c.gaps[:0]
+	for _, g := range c.gaps {
+		if g[1].After(cutoff) {
+			keptGaps = append(keptGaps, g)
+		}
+	}
+	c.gaps = keptGaps
+
+	for sym, spans := range c.symSpans {
+		var kept [][2]time.Time
+		for _, sp := range spans {
+			if sp[1].After(cutoff) {
+				kept = append(kept, sp)
+			}
+		}
+		if len(kept) == 0 {
+			delete(c.symSpans, sym)
+		} else {
+			c.symSpans[sym] = kept
+		}
+	}
 }
 
 // aggTradeEvent is the subset of the Binance aggTrade payload we consume.
@@ -236,11 +453,20 @@ const DefaultAggTradeWSURL = "wss://fstream.binance.com/market/stream"
 // best-effort auxiliary source: when the stream is unreachable (e.g.
 // restricted egress) it backs off and retries quietly, and the flow table
 // simply has no bucket fields — readers see nulls, never fabricated zeros.
+const (
+	// wsLargeUniverseThreshold triggers chunked post-dial SUBSCRIBE batching
+	// so URL query strings never exceed proxy limits (§6.2).
+	wsLargeUniverseThreshold  = 150
+	wsSubscribeChunkSize      = 100
+	defaultWSControlBatchPace = 200 * time.Millisecond // <= 5 msg/s << Binance 10 msg/s cap
+)
+
 type AggTradeCollector struct {
-	agg      *BucketAggregator
-	coverage *CoverageTracker
-	baseURL  string
-	dialer   *websocket.Dialer
+	agg               *BucketAggregator
+	coverage          *CoverageTracker
+	baseURL           string
+	dialer            *websocket.Dialer
+	controlBatchDelay time.Duration
 
 	mu      sync.Mutex
 	symbols []string
@@ -268,10 +494,11 @@ var errStreamResubscribed = errors.New("aggTrade stream closed for resubscribe")
 // coverage tracker.
 func NewAggTradeCollector() *AggTradeCollector {
 	return &AggTradeCollector{
-		agg:      NewBucketAggregator(),
-		coverage: NewCoverageTracker(time.Now().UTC()),
-		baseURL:  DefaultAggTradeWSURL,
-		dialer:   websocket.DefaultDialer,
+		agg:               NewBucketAggregator(),
+		coverage:          NewCoverageTracker(time.Now().UTC()),
+		baseURL:           DefaultAggTradeWSURL,
+		dialer:            websocket.DefaultDialer,
+		controlBatchDelay: defaultWSControlBatchPace,
 	}
 }
 
@@ -338,29 +565,67 @@ type wsControlMessage struct {
 	ID     int      `json:"id"`
 }
 
-// sendControl writes the SUBSCRIBE / UNSUBSCRIBE requests for a symbol
-// delta on the live connection. Responses ({"result":null,"id":...})
-// are consumed and ignored by the read loop's parser.
+func streamToSymbol(stream string) string {
+	s := strings.TrimSuffix(stream, "@aggTrade")
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
+func streamsToSymbols(streams []string) []string {
+	out := make([]string, 0, len(streams))
+	for _, st := range streams {
+		if sym := streamToSymbol(st); sym != "" {
+			out = append(out, sym)
+		}
+	}
+	return out
+}
+
+// sendControl writes SUBSCRIBE / UNSUBSCRIBE requests for a symbol delta on the
+// live connection in chunks of <= 100 streams spaced by controlBatchDelay
+// (<= 5 control msgs/s << Binance's 10 msgs/s limit), updating per-symbol
+// coverage timestamps before UNSUBSCRIBE and after each SUBSCRIBE chunk succeeds.
+// Responses ({"result":null,"id":...}) are consumed and ignored by the read loop.
 func (c *AggTradeCollector) sendControl(conn *websocket.Conn, added, removed []string) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	for _, req := range []struct {
-		method string
-		params []string
-	}{
-		{"SUBSCRIBE", added},
-		{"UNSUBSCRIBE", removed},
-	} {
-		if len(req.params) == 0 {
-			continue
+
+	sentMsgs := 0
+	pace := func() {
+		if sentMsgs > 0 && c.controlBatchDelay > 0 {
+			time.Sleep(c.controlBatchDelay)
 		}
+	}
+
+	// Close per-symbol coverage BEFORE sending UNSUBSCRIBE frames (§6.2).
+	for start := 0; start < len(removed); start += wsSubscribeChunkSize {
+		end := min(start+wsSubscribeChunkSize, len(removed))
+		chunk := removed[start:end]
+		c.coverage.MarkUnsubscribed(time.Now().UTC(), streamsToSymbols(chunk))
+		pace()
 		c.mu.Lock()
 		c.streamID++
 		id := c.streamID
 		c.mu.Unlock()
-		if err := conn.WriteJSON(wsControlMessage{Method: req.method, Params: req.params, ID: id}); err != nil {
-			return fmt.Errorf("%s %v: %w", req.method, req.params, err)
+		if err := conn.WriteJSON(wsControlMessage{Method: "UNSUBSCRIBE", Params: chunk, ID: id}); err != nil {
+			return fmt.Errorf("UNSUBSCRIBE %v: %w", chunk, err)
 		}
+		sentMsgs++
+	}
+
+	// Open per-symbol coverage AFTER each SUBSCRIBE chunk write returns nil (§6.2).
+	for start := 0; start < len(added); start += wsSubscribeChunkSize {
+		end := min(start+wsSubscribeChunkSize, len(added))
+		chunk := added[start:end]
+		pace()
+		c.mu.Lock()
+		c.streamID++
+		id := c.streamID
+		c.mu.Unlock()
+		if err := conn.WriteJSON(wsControlMessage{Method: "SUBSCRIBE", Params: chunk, ID: id}); err != nil {
+			return fmt.Errorf("SUBSCRIBE %v: %w", chunk, err)
+		}
+		c.coverage.MarkSubscribed(time.Now().UTC(), streamsToSymbols(chunk))
+		sentMsgs++
 	}
 	return nil
 }
@@ -428,10 +693,16 @@ func (c *AggTradeCollector) Run(ctx context.Context) {
 }
 
 // runOnce dials the combined stream and reads until the connection fails
-// or ctx is cancelled. Returns the connect time (zero when dial failed).
+// or ctx is cancelled. For large universes (>150 symbols), dials the first
+// 100 streams in the URL and subscribes the remainder in 100-stream chunks
+// spaced by 200ms (§6.2). Returns the connect time (zero when dial failed).
 func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time.Time, error) {
-	streams := make([]string, len(symbols))
-	for i, s := range symbols {
+	initialSyms := symbols
+	if len(initialSyms) > wsLargeUniverseThreshold {
+		initialSyms = symbols[:wsSubscribeChunkSize]
+	}
+	streams := make([]string, len(initialSyms))
+	for i, s := range initialSyms {
 		streams[i] = strings.ToLower(s) + "@aggTrade"
 	}
 	url := c.baseURL + "?streams=" + strings.Join(streams, "/")
@@ -440,11 +711,17 @@ func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time
 		return time.Time{}, fmt.Errorf("dial: %w", err)
 	}
 	connectedAt := time.Now().UTC()
-	c.coverage.MarkConnected(connectedAt)
+	c.coverage.MarkConnectedSymbols(connectedAt, initialSyms)
 	c.mu.Lock()
 	c.conn = conn
 	genAtDial := c.gen
+	targetSyms := make([]string, len(c.symbols))
+	copy(targetSyms, c.symbols)
 	c.mu.Unlock()
+	if len(targetSyms) == 0 {
+		// Direct runOnce callers in tests may pass symbols without SetSymbols.
+		targetSyms = symbols
+	}
 	defer func() {
 		c.mu.Lock()
 		if c.conn == conn {
@@ -453,6 +730,13 @@ func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time
 		c.mu.Unlock()
 		_ = conn.Close()
 	}()
+
+	// Reconcile remaining >150 chunks (or any concurrent SetSymbols delta during dial).
+	if added, removed := streamDelta(initialSyms, targetSyms); len(added) > 0 || len(removed) > 0 {
+		if err := c.sendControl(conn, added, removed); err != nil {
+			return connectedAt, fmt.Errorf("initial chunked subscribe: %w", err)
+		}
+	}
 
 	// Close the connection when the context ends so ReadMessage unblocks.
 	stopWatch := make(chan struct{})

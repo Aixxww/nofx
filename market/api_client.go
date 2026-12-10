@@ -1,6 +1,7 @@
 package market
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"nofx/hook"
+	"nofx/market/binancegate"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,19 +63,60 @@ func (r *binanceRateLimiter) wait(ctx context.Context) error {
 type binancePacingTransport struct {
 	base    http.RoundTripper
 	limiter *binanceRateLimiter
+	gate    *binancegate.Gate
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
+func (t *binancePacingTransport) effectiveGate() *binancegate.Gate {
+	if t != nil && t.gate != nil {
+		return t.gate
+	}
+	return binancegate.Shared()
 }
 
 func (t *binancePacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.limiter != nil && req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), "fapi.binance.com") {
-		if err := t.limiter.wait(req.Context()); err != nil {
+	isBinance := req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), "fapi.binance.com")
+	gate := t.effectiveGate()
+	if isBinance {
+		if err := gate.CheckMarket(time.Now().UTC()); err != nil {
 			return nil, err
+		}
+		if t.limiter != nil {
+			if err := t.limiter.wait(req.Context()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	base := t.base
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(req)
+	resp, err := base.RoundTrip(req)
+	if isBinance && err == nil && resp != nil {
+		now := time.Now().UTC()
+		gate.ObserveHeaders(now, resp.Header)
+		switch resp.StatusCode {
+		case http.StatusTeapot:
+			var peek []byte
+			if resp.Body != nil {
+				peek, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+				resp.Body = readCloser{
+					Reader: io.MultiReader(bytes.NewReader(peek), resp.Body),
+					Closer: resp.Body,
+				}
+			}
+			_ = gate.Record418(now, req.URL.Path, resp.Header, string(peek))
+		case http.StatusTooManyRequests:
+			_ = gate.Record429(now, req.URL.Path, resp.Header, "")
+		case http.StatusOK:
+			gate.Notify200(now)
+		}
+	}
+	return resp, err
 }
 
 var (
