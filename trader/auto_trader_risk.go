@@ -70,6 +70,9 @@ func (at *AutoTrader) checkPositionDrawdown() {
 	// newly filled intents are open before peak persistence and any
 	// closed row clears its stale peakPnLCache entry first.
 	at.syncLifecycles(positions)
+	if at.p47ExitModeEnabled() || at.p47MakerEntryEnabled() {
+		at.reconcileP47RestingMakerIntents()
+	}
 
 	// P44/P45 shadow and partial-guard housekeeping (audit F-11, D-09):
 	// prune whenever any tracked map has entries/exceeds bounds, even
@@ -141,6 +144,15 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		// underwater markPrice.
 		if peakImproved && currentPnLPct > 0 {
 			at.persistLifecyclePeak(symbol, side, currentPnLPct, pricePnLPct, markPrice)
+		}
+
+		// P47 right-tail exit mode: no +1R partial, no P44 protector, no P45
+		// stagnation guard, and no +5%/40% drawdown monitor cut. Exits are
+		// governed strictly by the fill-anchored 1R exchange SL + 12h time exit
+		// (plus optional >=2R/1R wide trailing only if explicitly enabled).
+		if _, p47Active := at.isP47Position(symbol, side); p47Active {
+			at.checkP47PositionExit(pos)
+			continue
 		}
 
 		// Calculate drawdown (magnitude of decline from peak)

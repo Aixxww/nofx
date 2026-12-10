@@ -36,6 +36,10 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		logger.Warnf("Trader prompt override was dropped by the English-only filter; falling back to the generated system prompt")
 	}
 
+	if e.config != nil && e.config.CoinSource.P47H1Enabled {
+		return e.buildP47VetoSystemPrompt(accountEquity)
+	}
+
 	var sb strings.Builder
 	riskControl := e.config.RiskControl
 	promptSections := e.config.PromptSections
@@ -680,6 +684,9 @@ func (e *StrategyEngine) writeAvailableIndicators(sb *strings.Builder, zh bool) 
 
 // BuildUserPrompt builds User Prompt based on strategy configuration
 func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
+	if e.config != nil && e.config.CoinSource.P47H1Enabled {
+		return e.buildP47VetoUserPrompt(ctx)
+	}
 	var sb strings.Builder
 
 	// System status

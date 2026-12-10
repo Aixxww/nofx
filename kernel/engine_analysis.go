@@ -120,9 +120,35 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 	}
 	pruneCandidateCoinsWithoutMarketData(ctx)
-	// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
-	applyP46Stage2Funnel(ctx, engine)
-	populateFunnelQuantData(ctx, engine)
+	if engineConfig.CoinSource.P47H1Enabled {
+		finalizeP47H1Candidates(ctx, engine)
+		if engineConfig.RiskControl.P47ExitMode {
+			openPosSyms := make(map[string]bool, len(ctx.Positions))
+			for _, pos := range ctx.Positions {
+				openPosSyms[market.Normalize(pos.Symbol)] = true
+			}
+			actionableH1 := 0
+			for _, coin := range ctx.CandidateCoins {
+				if !openPosSyms[market.Normalize(coin.Symbol)] {
+					actionableH1++
+				}
+			}
+			if actionableH1 == 0 {
+				logger.Infof("ℹ️ [P47-H1] No actionable H1 candidates to veto (open positions managed mechanically by P47 exit mode) — skipping AI call this cycle")
+				return &FullDecision{
+					CoTTrace:   "Cycle skipped: no actionable P47 H1 candidates this cycle, and open positions are managed mechanically by P47 right-tail exit mode.",
+					Decisions:  []Decision{},
+					Timestamp:  time.Now(),
+					Skipped:    true,
+					SkipReason: "no_p47_h1_candidates",
+				}, nil
+			}
+		}
+	} else {
+		// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
+		applyP46Stage2Funnel(ctx, engine)
+		populateFunnelQuantData(ctx, engine)
+	}
 
 	// P38: nothing to decide — every candidate was dropped by the
 	// market-data/OI filters and there are no open positions to
@@ -211,6 +237,22 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 		return candidateMeta{}, false
 	}
+	var p47Cands []P47H1Candidate
+	var p47CandLookup func(string) (*P47H1Candidate, bool)
+	if engineConfig.CoinSource.P47H1Enabled {
+		p47BySym := make(map[string]*P47H1Candidate, len(ctx.CandidateCoins))
+		for i := range ctx.CandidateCoins {
+			if ctx.CandidateCoins[i].P47H1 != nil {
+				cp := *ctx.CandidateCoins[i].P47H1
+				p47Cands = append(p47Cands, cp)
+				p47BySym[market.Normalize(cp.Symbol)] = &cp
+			}
+		}
+		p47CandLookup = func(symbol string) (*P47H1Candidate, bool) {
+			c, ok := p47BySym[market.Normalize(symbol)]
+			return c, ok
+		}
+	}
 	decision, err := parseFullDecisionResponse(
 		aiResponse,
 		ctx.Account.TotalEquity,
@@ -230,6 +272,10 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			checksOf:              checksOf,
 			p43HardGates:          riskConfig.P43HardGates,
 			candidateMetaOf:       candidateMetaOf,
+			p47H1Mode:             engineConfig.CoinSource.P47H1Enabled,
+			p47ExitMode:           riskConfig.P47ExitMode,
+			p47H1Candidates:       p47Cands,
+			p47H1CandidateOf:      p47CandLookup,
 		},
 	)
 
@@ -283,6 +329,18 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 		}
 	}
 	primaryTimeframe = resolvePrimaryTimeframe(config.Indicators.Klines)
+	if config.CoinSource.P47H1Enabled {
+		has1h := false
+		for _, tf := range timeframes {
+			if tf == "1h" {
+				has1h = true
+				break
+			}
+		}
+		if !has1h {
+			timeframes = append(append([]string(nil), timeframes...), "1h")
+		}
+	}
 	if klineCount <= 0 {
 		klineCount = 30
 	}
@@ -372,6 +430,13 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	// MinOIValueUSD is unset, $5M otherwise) so non-OI-sampled (#81+) symbols
 	// exempted in Stage 1 are verified against the identical threshold here.
 	oiFloorUSD := ai500SelectionParams(config.CoinSource).EffectiveMinOIValueUSD()
+	// P47 H1 universe rule is strictly 24h quote volume >= $10M (locked by
+	// pre-registration; p47_screen.py applies no OI floor to H1). Honor an
+	// explicit user AI500MinOIValueUSD override if set, otherwise exempt H1
+	// candidates from the AI500 $5M default OI backstop.
+	if config.CoinSource.P47H1Enabled && config.CoinSource.AI500MinOIValueUSD == nil {
+		oiFloorUSD = 0
+	}
 
 	// Apply results deterministically in worklist order.
 	for i, job := range jobs {
@@ -483,14 +548,47 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	// reasons logged.
 	kept := make([]Decision, 0, len(decisions))
 	var dropped []DroppedDecision
+	var vetoed []DroppedDecision
 	var notes []string
+	seenH1Symbols := make(map[string]bool)
 	for i := range decisions {
 		d := decisions[i]
+		if gates.p47H1Mode && gates.p47H1CandidateOf != nil {
+			if cand, ok := gates.p47H1CandidateOf(d.Symbol); ok && cand != nil {
+				seenH1Symbols[cand.Symbol] = true
+				switch strings.ToUpper(strings.TrimSpace(d.Action)) {
+				case "PASS":
+					if strings.EqualFold(cand.Direction, "short") {
+						d.Action = "open_short"
+					} else {
+						d.Action = "open_long"
+					}
+				case "VETO":
+					d.Action = "wait"
+				}
+				if d.Action == "wait" || d.Action == "hold" {
+					reason := strings.TrimSpace(d.Reasoning)
+					if reason == "" {
+						reason = "LLM emitted " + d.Action + " (anomaly veto)"
+					}
+					logger.Infof("🚫 [P47 VETO] %s (%s) vetoed by LLM: %s", cand.Symbol, strings.ToUpper(cand.Direction), reason)
+					vetoed = append(vetoed, DroppedDecision{
+						Action: "veto_" + cand.Direction,
+						Symbol: cand.Symbol,
+						Reason: reason,
+					})
+				}
+			}
+		}
 		orig := d
 		if err := validateDecision(&d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, gates); err != nil {
 			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
 			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error()})
 			continue
+		}
+		if gates.p47H1Mode && (d.Action == "open_long" || d.Action == "open_short") {
+			logger.Infof("✅ [P47 PASS] %s (%s) passed LLM anomaly veto (confidence=%d): %s",
+				d.Symbol, d.Action, d.Confidence, strings.TrimSpace(d.Reasoning))
 		}
 		// P42.1: validation may mutate a kept decision (leverage
 		// clamp, P42 risk-budget trim). Record the adjustment so
@@ -505,6 +603,19 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		notes = append(notes, d.PricingNotes...)
 		kept = append(kept, d)
 	}
+	if gates.p47H1Mode {
+		for _, cand := range gates.p47H1Candidates {
+			if !seenH1Symbols[cand.Symbol] {
+				reason := "omitted from LLM decision array (implicit anomaly veto)"
+				logger.Infof("🚫 [P47 VETO] %s (%s) vetoed by LLM: %s", cand.Symbol, strings.ToUpper(cand.Direction), reason)
+				vetoed = append(vetoed, DroppedDecision{
+					Action: "veto_" + cand.Direction,
+					Symbol: cand.Symbol,
+					Reason: reason,
+				})
+			}
+		}
+	}
 	if len(kept) < len(decisions) {
 		logger.Warnf("⚠️  AI decision batch: %d of %d decisions dropped by validation", len(decisions)-len(kept), len(decisions))
 	}
@@ -514,6 +625,7 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		Decisions:        kept,
 		DroppedDecisions: dropped,
 		ValidationNotes:  notes,
+		VetoedDecisions:  vetoed,
 	}, nil
 }
 

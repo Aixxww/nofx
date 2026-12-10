@@ -8,14 +8,19 @@ import (
 
 // Re-export types for backward compatibility
 type (
-	ClosedPnLRecord   = types.ClosedPnLRecord
-	TradeRecord       = types.TradeRecord
-	Trader            = types.Trader
-	OpenOrder         = types.OpenOrder
-	LimitOrderRequest = types.LimitOrderRequest
-	LimitOrderResult  = types.LimitOrderResult
-	GridTrader        = types.GridTrader
+	ClosedPnLRecord     = types.ClosedPnLRecord
+	TradeRecord         = types.TradeRecord
+	Trader              = types.Trader
+	OpenOrder           = types.OpenOrder
+	LimitOrderRequest   = types.LimitOrderRequest
+	LimitOrderResult    = types.LimitOrderResult
+	GridTrader          = types.GridTrader
+	PostOnlyOrderResult = types.PostOnlyOrderResult
+	PostOnlyEntryTrader = types.PostOnlyEntryTrader
+	SizedStopLossTrader = types.SizedStopLossTrader
 )
+
+var ErrPostOnlyRejected = types.ErrPostOnlyRejected
 
 // GridTraderAdapter wraps a basic Trader to provide GridTrader interface
 // Uses stop orders as a fallback when limit orders aren't directly available

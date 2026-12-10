@@ -22,6 +22,8 @@ const (
 
 	LifecycleOriginIntent  = "intent"
 	LifecycleOriginAdopted = "adopted"
+
+	LifecycleExitModeP47 = "p47"
 )
 
 // PositionLifecycle is one row per position, intent → open → closed.
@@ -70,6 +72,11 @@ type PositionLifecycle struct {
 	ProtectorStopPrice float64 `gorm:"column:protector_stop_price;default:0" json:"protector_stop_price"`
 	ProtectorPeakR     float64 `gorm:"column:protector_peak_r;default:0" json:"protector_peak_r"`
 
+	// P47 right-tail exit mode state (empty/0 when p47_exit_mode is off).
+	ExitMode   string `gorm:"column:exit_mode;default:''" json:"exit_mode"`     // "" | "p47"
+	TimeExitAt int64  `gorm:"column:time_exit_at;default:0" json:"time_exit_at"` // Unix milliseconds UTC
+	SLOrderID  string `gorm:"column:sl_order_id;default:''" json:"sl_order_id"`   // Reconciled exchange SL order/algo ID
+
 	// Close, mirrored from the matched trader_positions row when it closes
 	// (or marked closed_external when the position vanishes from the live
 	// book without a book row — exit price is then the last observed mark
@@ -111,7 +118,10 @@ func (s *PositionLifecycleStore) initTables() error {
 			return s.db.Exec(`ALTER TABLE position_lifecycles
 				ADD COLUMN IF NOT EXISTS protector_stage INTEGER NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS protector_stop_price DOUBLE PRECISION NOT NULL DEFAULT 0,
-				ADD COLUMN IF NOT EXISTS protector_peak_r DOUBLE PRECISION NOT NULL DEFAULT 0`).Error
+				ADD COLUMN IF NOT EXISTS protector_peak_r DOUBLE PRECISION NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS exit_mode TEXT NOT NULL DEFAULT '',
+				ADD COLUMN IF NOT EXISTS time_exit_at BIGINT NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS sl_order_id TEXT NOT NULL DEFAULT ''`).Error
 		}
 	}
 	return s.db.AutoMigrate(&PositionLifecycle{})
@@ -222,14 +232,17 @@ func (s *PositionLifecycleStore) update(id int64, fields map[string]interface{})
 // MarkFilled transitions an intent (or an unlinked adopted row) to open with
 // the fill data reconciled from the position book.
 func (s *PositionLifecycleStore) MarkFilled(id int64, positionID int64, entryPrice, quantity float64, entryTimeMs int64, entryOrderID string) error {
-	return s.update(id, map[string]interface{}{
-		"state":          LifecycleStateOpen,
-		"position_id":    positionID,
-		"entry_price":    entryPrice,
-		"quantity":       quantity,
-		"entry_time":     entryTimeMs,
-		"entry_order_id": entryOrderID,
-	})
+	fields := map[string]interface{}{
+		"state":       LifecycleStateOpen,
+		"position_id": positionID,
+		"entry_price": entryPrice,
+		"quantity":    quantity,
+		"entry_time":  entryTimeMs,
+	}
+	if entryOrderID != "" {
+		fields["entry_order_id"] = entryOrderID
+	}
+	return s.update(id, fields)
 }
 
 // LinkPosition attaches a trader_positions row to an open lifecycle that was
@@ -286,4 +299,28 @@ func (s *PositionLifecycleStore) UpdatePeak(id int64, peakPnLPct, peakPricePnLPc
 		"peak_price":         peakPrice,
 		"peak_updated_at":    time.Now().UTC(),
 	})
+}
+
+// UpdateEntryOrderID records the exchange order ID on an intent row immediately
+// after order submission (e.g. a resting P47 Post-Only limit order) so a restart
+// can locate or cancel it cleanly.
+func (s *PositionLifecycleStore) UpdateEntryOrderID(id int64, entryOrderID string) error {
+	return s.update(id, map[string]interface{}{
+		"entry_order_id": entryOrderID,
+	})
+}
+
+// UpdateP47State persists P47 right-tail exit metadata (exit mode marker,
+// time-exit deadline, reconciled SL algo order ID, and optionally the
+// fill-anchored 1R stop price when stopLoss > 0).
+func (s *PositionLifecycleStore) UpdateP47State(id int64, exitMode string, timeExitAt int64, slOrderID string, stopLoss float64) error {
+	fields := map[string]interface{}{
+		"exit_mode":    exitMode,
+		"time_exit_at": timeExitAt,
+		"sl_order_id":  slOrderID,
+	}
+	if stopLoss > 0 {
+		fields["stop_loss"] = stopLoss
+	}
+	return s.update(id, fields)
 }

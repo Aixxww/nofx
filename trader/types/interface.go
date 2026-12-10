@@ -1,6 +1,7 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"nofx/logger"
 	"time"
@@ -228,4 +229,36 @@ func (a *GridTraderAdapter) CancelOrder(symbol, orderID string) error {
 func (a *GridTraderAdapter) GetOrderBook(symbol string, depth int) (bids, asks [][]float64, err error) {
 	// Not supported, return empty
 	return nil, nil, nil
+}
+
+// ErrPostOnlyRejected indicates that a Post-Only (GTX) limit entry order was
+// rejected or immediately expired by the exchange because it would have crossed
+// the book and executed as a taker.
+var ErrPostOnlyRejected = errors.New("post-only order rejected (would cross book)")
+
+// PostOnlyOrderResult describes the exchange response to a Post-Only limit entry.
+type PostOnlyOrderResult struct {
+	OrderID      string  `json:"order_id"`
+	Symbol       string  `json:"symbol"`
+	Side         string  `json:"side"`          // BUY / SELL
+	PositionSide string  `json:"position_side"` // LONG / SHORT
+	Price        float64 `json:"price"`
+	Quantity     float64 `json:"quantity"`
+	ExecutedQty  float64 `json:"executed_qty"`
+	AvgPrice     float64 `json:"avg_price"`
+	Status       string  `json:"status"` // NEW, PARTIALLY_FILLED, FILLED, EXPIRED, CANCELED, REJECTED
+}
+
+// PostOnlyEntryTrader is an optional capability interface implemented by
+// exchanges that support native Post-Only (GTX) limit entry orders (P47).
+type PostOnlyEntryTrader interface {
+	PlacePostOnlyOrder(symbol, side, positionSide string, price, quantity float64, leverage int) (*PostOnlyOrderResult, error)
+	CancelOrder(symbol, orderID string) error
+}
+
+// SizedStopLossTrader is an optional capability interface implemented by
+// exchanges that support exchange-side algo stop-loss orders explicitly sized
+// to a filled quantity rather than closePosition=true (P47 Deliverable 2).
+type SizedStopLossTrader interface {
+	SetSizedStopLoss(symbol, positionSide string, quantity, stopPrice float64) (orderID string, err error)
 }

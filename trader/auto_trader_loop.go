@@ -208,6 +208,10 @@ func (at *AutoTrader) runCycle() error {
 		for _, note := range aiDecision.ValidationNotes {
 			record.ExecutionLog = append(record.ExecutionLog, "✂️ "+note)
 		}
+		for _, veto := range aiDecision.VetoedDecisions {
+			record.ExecutionLog = append(record.ExecutionLog,
+				fmt.Sprintf("🚫 [P47 Veto] %s %s — %s", veto.Action, veto.Symbol, veto.Reason))
+		}
 	}
 
 	// Save chain of thought, decisions, and input prompt even if there's an error (for debugging)
@@ -229,7 +233,8 @@ func (at *AutoTrader) runCycle() error {
 	funnelEnabled := false
 	at.configMu.RLock()
 	if at.strategyEngine != nil && at.strategyEngine.GetConfig() != nil {
-		funnelEnabled = at.strategyEngine.GetConfig().CoinSource.AI500FunnelEnabled
+		cs := at.strategyEngine.GetConfig().CoinSource
+		funnelEnabled = cs.AI500FunnelEnabled || cs.P47H1Enabled
 	}
 	at.configMu.RUnlock()
 	finalizeRecordCandidates(record, initialCandidates, ctx, funnelEnabled)
@@ -403,7 +408,7 @@ func (at *AutoTrader) runCycle() error {
 			continue
 		}
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
-			if IsPriceDriftBlocked(err) {
+			if IsPriceDriftBlocked(err) || IsMakerEntryAbandoned(err) {
 				at.logWarnf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err)
 				actionRecord.Error = err.Error()
 				actionRecord.Blocked = true

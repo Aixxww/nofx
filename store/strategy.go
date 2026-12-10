@@ -347,6 +347,20 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.StagnationFloorR > 0 {
 		c.RiskControl.StagnationFloorR = 0
 	}
+	// P47 right-tail exit & maker entry: ceiling clamps only (0 = default
+	// 12h / 10m once the corresponding boolean mode flag is enabled).
+	if c.RiskControl.P47TimeExitHours < 0 {
+		c.RiskControl.P47TimeExitHours = 0
+	}
+	if c.RiskControl.P47TimeExitHours > 168 {
+		c.RiskControl.P47TimeExitHours = 168
+	}
+	if c.RiskControl.P47MakerTimeoutMinutes < 0 {
+		c.RiskControl.P47MakerTimeoutMinutes = 0
+	}
+	if c.RiskControl.P47MakerTimeoutMinutes > 120 {
+		c.RiskControl.P47MakerTimeoutMinutes = 120
+	}
 
 	// Clamp grid trading parameters (P32/#22). ClampLimits previously
 	// never looked at GridConfig at all: leverage, grid count,
@@ -956,10 +970,19 @@ func (c StrategyConfig) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON accepts both the new nested schema and old flat configs. Old
 // top-level AI fields are normalized into the Go compatibility fields.
 func (c *StrategyConfig) UnmarshalJSON(data []byte) error {
+	type rawAIConfig struct {
+		AIStrategyConfig
+		P47H1Enabled           *bool    `json:"p47_h1_enabled"`
+		P47ExitMode            *bool    `json:"p47_exit_mode"`
+		P47TimeExitHours       *float64 `json:"p47_time_exit_hours"`
+		P47WideTrailingEnabled *bool    `json:"p47_wide_trailing_enabled"`
+		P47MakerEntry          *bool    `json:"p47_maker_entry"`
+		P47MakerTimeoutMinutes *float64 `json:"p47_maker_timeout_minutes"`
+	}
 	type rawStrategyConfig struct {
 		StrategyType  string                 `json:"strategy_type"`
 		Language      string                 `json:"language"`
-		AIConfig      *AIStrategyConfig      `json:"ai_config"`
+		AIConfig      *rawAIConfig           `json:"ai_config"`
 		GridConfig    *GridStrategyConfig    `json:"grid_config"`
 		PublishConfig *PublishStrategyConfig `json:"publish_config"`
 
@@ -986,6 +1009,26 @@ func (c *StrategyConfig) UnmarshalJSON(data []byte) error {
 		c.CustomPrompt = raw.AIConfig.CustomPrompt
 		c.RiskControl = raw.AIConfig.RiskControl
 		c.PromptSections = raw.AIConfig.PromptSections
+		// Allow top-level ai_config.p47_* shorthand in addition to
+		// ai_config.coin_source.p47_h1_enabled and ai_config.risk_control.p47_*.
+		if raw.AIConfig.P47H1Enabled != nil && !c.CoinSource.P47H1Enabled {
+			c.CoinSource.P47H1Enabled = *raw.AIConfig.P47H1Enabled
+		}
+		if raw.AIConfig.P47ExitMode != nil && !c.RiskControl.P47ExitMode {
+			c.RiskControl.P47ExitMode = *raw.AIConfig.P47ExitMode
+		}
+		if raw.AIConfig.P47TimeExitHours != nil && c.RiskControl.P47TimeExitHours == 0 {
+			c.RiskControl.P47TimeExitHours = *raw.AIConfig.P47TimeExitHours
+		}
+		if raw.AIConfig.P47WideTrailingEnabled != nil && !c.RiskControl.P47WideTrailingEnabled {
+			c.RiskControl.P47WideTrailingEnabled = *raw.AIConfig.P47WideTrailingEnabled
+		}
+		if raw.AIConfig.P47MakerEntry != nil && !c.RiskControl.P47MakerEntry {
+			c.RiskControl.P47MakerEntry = *raw.AIConfig.P47MakerEntry
+		}
+		if raw.AIConfig.P47MakerTimeoutMinutes != nil && c.RiskControl.P47MakerTimeoutMinutes == 0 {
+			c.RiskControl.P47MakerTimeoutMinutes = *raw.AIConfig.P47MakerTimeoutMinutes
+		}
 	} else {
 		if raw.CoinSource != nil {
 			c.CoinSource = *raw.CoinSource
@@ -1108,6 +1151,10 @@ type CoinSourceConfig struct {
 	AI500FunnelPromptLimit    int     `json:"ai500_funnel_prompt_limit,omitempty"`
 	AI500FunnelMinRoomATR     float64 `json:"ai500_funnel_min_room_atr,omitempty"`
 	AI500FunnelBTCRegimeGate  bool    `json:"ai500_funnel_btc_regime_gate,omitempty"`
+	// P47 H1 1h microstructure crowding selector + minimal pure-Veto prompt
+	// (opt-in; default false = exact pre-P47 behavior). When true, replaces
+	// AI500 candidate selection with hourly-evaluated H1 crowding triggers.
+	P47H1Enabled bool `json:"p47_h1_enabled,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count
@@ -1402,6 +1449,20 @@ type RiskControlConfig struct {
 	// below PriceDriftMinRR. Recommended: 0.35 / 1.35.
 	PriceDriftMaxATR float64 `json:"price_drift_max_atr"`
 	PriceDriftMinRR  float64 `json:"price_drift_min_rr"`
+
+	// P47 right-tail exit mode + Post-Only maker entry (all opt-in, default OFF).
+	// P47ExitMode: exchange-side algo SL at entry ∓ 2.0*ATR14(1h) sized to filled
+	// quantity, no +1R partial, no take-profit order, gates off P44 protector &
+	// P45 stagnation & 5% drawdown close, and closes at market after
+	// P47TimeExitHours (default 12h when 0).
+	P47ExitMode            bool    `json:"p47_exit_mode,omitempty"`
+	P47TimeExitHours       float64 `json:"p47_time_exit_hours,omitempty"`
+	P47WideTrailingEnabled bool    `json:"p47_wide_trailing_enabled,omitempty"`
+	// P47MakerEntry (meaningful with P47H1Enabled): Post-Only GTX limit order
+	// at the H1 entry reference price; unfilled/remainder cancelled after
+	// P47MakerTimeoutMinutes (default 10m when 0) with no taker fallback.
+	P47MakerEntry          bool    `json:"p47_maker_entry,omitempty"`
+	P47MakerTimeoutMinutes float64 `json:"p47_maker_timeout_minutes,omitempty"`
 }
 
 // NewStrategyStore creates a new StrategyStore
@@ -2068,6 +2129,9 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 
 // getEffectiveCoinCount returns the estimated number of coins that will be analyzed
 func (c *StrategyConfig) getEffectiveCoinCount() int {
+	if c.CoinSource.P47H1Enabled {
+		return DefaultAI500FunnelPromptLimit
+	}
 	if c.CoinSource.AI500FunnelEnabled {
 		count := c.CoinSource.AI500FunnelPromptLimit
 		if count <= 0 {

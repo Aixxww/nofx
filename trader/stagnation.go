@@ -190,7 +190,7 @@ func evaluateStagnation(ev stagnationEval, p stagnationParams) stagnationDecisio
 // decouples the annotation from ActiveStop so it remains true after the
 // floor stop arms).
 func (at *AutoTrader) positionStalled(symbol, side string, entryPrice, markPrice float64) bool {
-	if at.store == nil {
+	if at.store == nil || at.p47ExitModeEnabled() {
 		return false
 	}
 	p, ok := at.stagnationConfig()
@@ -198,7 +198,7 @@ func (at *AutoTrader) positionStalled(symbol, side string, entryPrice, markPrice
 		return false
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
-	if err != nil || lc == nil || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.EntryTime <= 0 {
+	if err != nil || lc == nil || lc.ExitMode == store.LifecycleExitModeP47 || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.EntryTime <= 0 {
 		return false
 	}
 	if lc.ProtectorStage > 0 {
@@ -220,7 +220,7 @@ func (at *AutoTrader) positionStalled(symbol, side string, entryPrice, markPrice
 // stagnation guard. Called from the drawdown monitor's tick, after
 // the P44 protector.
 func (at *AutoTrader) checkStagnation(pos map[string]interface{}, p stagnationParams) {
-	if at.store == nil {
+	if at.store == nil || at.p47ExitModeEnabled() {
 		return
 	}
 	symbol, _ := pos["symbol"].(string)
@@ -235,7 +235,7 @@ func (at *AutoTrader) checkStagnation(pos map[string]interface{}, p stagnationPa
 		return
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
-	if err != nil || lc == nil {
+	if err != nil || lc == nil || lc.ExitMode == store.LifecycleExitModeP47 {
 		return
 	}
 	if lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.EntryTime <= 0 {

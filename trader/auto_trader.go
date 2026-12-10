@@ -202,6 +202,14 @@ type AutoTrader struct {
 	// Daily-loss circuit breaker (nil when no limit is configured, in which
 	// case it has zero effect on the trading loop).
 	dailyLossBreaker *DailyLossBreaker
+
+	// P47 runtime hooks & in-flight Post-Only maker intent tracking (unused when
+	// P47 flags are default OFF).
+	inFlightP47MakerMu      sync.Mutex
+	inFlightP47MakerIntents map[int64]bool
+	p47NowFunc              func() time.Time
+	p47SleepFunc            func(time.Duration) bool
+	p47PollInterval         time.Duration
 }
 
 // NewAutoTrader creates an automatic trader
@@ -355,6 +363,13 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		return nil, fmt.Errorf("[%s] strategy not configured", config.Name)
 	}
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
+	if config.StrategyConfig.CoinSource.P47H1Enabled {
+		var p47KV kernel.P47CooldownKV
+		if st != nil {
+			p47KV = st
+		}
+		strategyEngine.ConfigureP47H1Runtime(nil, true, p47KV, config.ID)
+	}
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
 
 	// Daily-loss circuit breaker: only constructed when a limit is set, so
@@ -430,6 +445,14 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 
 	newEngine := kernel.NewStrategyEngine(strategyConfig)
 	at.configMu.Lock()
+	newEngine.CarryOverP47State(at.strategyEngine)
+	if strategyConfig.CoinSource.P47H1Enabled {
+		var p47KV kernel.P47CooldownKV
+		if at.store != nil {
+			p47KV = at.store
+		}
+		newEngine.ConfigureP47H1Runtime(nil, true, p47KV, at.id)
+	}
 	newEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
 	at.config.StrategyConfig = strategyConfig
 	at.config.StrategyConfigRaw = strategy.Config
@@ -552,6 +575,26 @@ func (at *AutoTrader) Run() error {
 	ticker := time.NewTicker(at.config.ScanInterval)
 	defer ticker.Stop()
 
+	var p47HourTimer *time.Timer
+	var p47HourCh <-chan time.Time
+	armP47HourTimer := func() {
+		if p47HourTimer != nil {
+			p47HourTimer.Stop()
+			p47HourTimer = nil
+			p47HourCh = nil
+		}
+		if !isGridStrategy && at.isP47H1Enabled() {
+			p47HourTimer = time.NewTimer(nextP47UTCHourDelay(at.p47Now()))
+			p47HourCh = p47HourTimer.C
+		}
+	}
+	armP47HourTimer()
+	defer func() {
+		if p47HourTimer != nil {
+			p47HourTimer.Stop()
+		}
+	}()
+
 	for {
 		at.isRunningMutex.RLock()
 		running := at.isRunning
@@ -571,7 +614,13 @@ func (at *AutoTrader) Run() error {
 				if err := at.runCycle(); err != nil {
 					at.logErrorf("❌ Execution failed: %v", err)
 				}
+				armP47HourTimer()
 			}
+		case <-p47HourCh:
+			if err := at.runCycle(); err != nil {
+				at.logErrorf("❌ Execution failed (P47 UTC hour tick): %v", err)
+			}
+			armP47HourTimer()
 		case <-at.stopMonitorCh:
 			at.logInfof("⏹ Stop signal received, exiting automatic trading main loop")
 			return nil

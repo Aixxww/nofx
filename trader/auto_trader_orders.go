@@ -30,26 +30,36 @@ var fetchOrderMarketDataFunc = market.GetWithExchange
 
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
-	// Serialize order execution against the 1-minute monitor's
-	// protector / drawdown closes (audit F-05).
-	at.orderMu.Lock()
-	defer at.orderMu.Unlock()
 	var err error
-	switch decision.Action {
-	case "open_long":
-		err = at.executeOpenLongWithRecord(decision, actionRecord)
-	case "open_short":
-		err = at.executeOpenShortWithRecord(decision, actionRecord)
-	case "close_long":
-		err = at.executeCloseLongWithRecord(decision, actionRecord)
-	case "close_short":
-		err = at.executeCloseShortWithRecord(decision, actionRecord)
-	case "hold":
-		return nil
-	case "wait":
-		return nil
-	default:
-		return fmt.Errorf("unknown action: %s", decision.Action)
+	if (decision.Action == "open_long" || decision.Action == "open_short") && at.p47MakerEntryEnabled() {
+		// P47 Post-Only (GTX) maker entry manages orderMu internally around
+		// submission and finalization so orderMu is never held across the 10m
+		// maker fill-wait window.
+		err = at.executeP47MakerOpen(decision, actionRecord)
+	} else {
+		// Serialize order execution against the 1-minute monitor's
+		// protector / drawdown closes (audit F-05).
+		at.orderMu.Lock()
+		switch decision.Action {
+		case "open_long":
+			err = at.executeOpenLongWithRecord(decision, actionRecord)
+		case "open_short":
+			err = at.executeOpenShortWithRecord(decision, actionRecord)
+		case "close_long":
+			err = at.executeCloseLongWithRecord(decision, actionRecord)
+		case "close_short":
+			err = at.executeCloseShortWithRecord(decision, actionRecord)
+		case "hold":
+			at.orderMu.Unlock()
+			return nil
+		case "wait":
+			at.orderMu.Unlock()
+			return nil
+		default:
+			at.orderMu.Unlock()
+			return fmt.Errorf("unknown action: %s", decision.Action)
+		}
+		at.orderMu.Unlock()
 	}
 	// Trade-open notification (P24b): fire-and-forget, emitted only after
 	// the open fully succeeded (order placed + protection set). Closes are
@@ -103,8 +113,19 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
-	if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
-		return err
+	p47Exit := at.p47ExitModeEnabled()
+	if p47Exit {
+		if err := validateP47StopLossPrice(decision.Action, marketData.CurrentPrice, decision.StopLoss); err != nil {
+			return err
+		}
+	} else {
+		if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
+			return err
+		}
+	}
+	driftCfg := at.priceDriftConfig()
+	if p47Exit {
+		driftCfg.MinLiveRR = 0
 	}
 	if blocked, reason := evaluatePriceDrift(priceDriftEval{
 		Action:     decision.Action,
@@ -114,7 +135,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		ATR14:      decision.DecisionATR14,
 		StopLoss:   decision.StopLoss,
 		TakeProfit: decision.TakeProfit,
-	}, at.priceDriftConfig()); blocked {
+	}, driftCfg); blocked {
 		return &PriceDriftBlockedError{Reason: reason}
 	}
 
@@ -177,6 +198,9 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
 	// plan survives any crash between fill and bookkeeping.
 	intentID := at.recordLifecycleIntent("open_long", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
+	if p47Exit && intentID > 0 && at.store != nil {
+		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+	}
 
 	// Open position
 	order, err := at.trader.OpenLong(decision.Symbol, quantity, decision.Leverage)
@@ -195,6 +219,13 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 
 	// Record order to database and poll for confirmation
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+
+	if p47Exit {
+		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "long", quantity, marketData.CurrentPrice)
+		actionRecord.Quantity = filledQty
+		actionRecord.Price = fillPrice
+		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
+	}
 
 	// Record position opening time
 	posKey := decision.Symbol + "_long"
@@ -238,8 +269,19 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
-	if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
-		return err
+	p47Exit := at.p47ExitModeEnabled()
+	if p47Exit {
+		if err := validateP47StopLossPrice(decision.Action, marketData.CurrentPrice, decision.StopLoss); err != nil {
+			return err
+		}
+	} else {
+		if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
+			return err
+		}
+	}
+	driftCfg := at.priceDriftConfig()
+	if p47Exit {
+		driftCfg.MinLiveRR = 0
 	}
 	if blocked, reason := evaluatePriceDrift(priceDriftEval{
 		Action:     decision.Action,
@@ -249,7 +291,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		ATR14:      decision.DecisionATR14,
 		StopLoss:   decision.StopLoss,
 		TakeProfit: decision.TakeProfit,
-	}, at.priceDriftConfig()); blocked {
+	}, driftCfg); blocked {
 		return &PriceDriftBlockedError{Reason: reason}
 	}
 
@@ -312,6 +354,9 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
 	// plan survives any crash between fill and bookkeeping.
 	intentID := at.recordLifecycleIntent("open_short", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
+	if p47Exit && intentID > 0 && at.store != nil {
+		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+	}
 
 	// Open position
 	order, err := at.trader.OpenShort(decision.Symbol, quantity, decision.Leverage)
@@ -330,6 +375,13 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 
 	// Record order to database and poll for confirmation
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+
+	if p47Exit {
+		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "short", quantity, marketData.CurrentPrice)
+		actionRecord.Quantity = filledQty
+		actionRecord.Price = fillPrice
+		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
+	}
 
 	// Record position opening time
 	posKey := decision.Symbol + "_short"

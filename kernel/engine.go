@@ -57,8 +57,9 @@ type CandidateCoin struct {
 	// P30: pattern tags matched by an ai500 read-time selection, and
 	// which board side the candidate came from ("long"/"short"). Empty
 	// for non-ai500 sources and for the stored-board fallback path.
-	PatternTags []string `json:"pattern_tags,omitempty"`
-	BoardSide   string   `json:"board_side,omitempty"`
+	PatternTags []string        `json:"pattern_tags,omitempty"`
+	BoardSide   string          `json:"board_side,omitempty"`
+	P47H1       *P47H1Candidate `json:"p47_h1,omitempty"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -163,6 +164,9 @@ type Decision struct {
 	// so execution can enforce the price-drift guard against live fills.
 	DecisionRefPrice float64 `json:"-"`
 	DecisionATR14    float64 `json:"-"`
+	// P47: locked 1R stop distance (2.0 * ATR14(1h)) captured at validation
+	// time so right-tail exit mode anchors exchange SL at actualFill ∓ 1R.
+	DecisionStopDist float64 `json:"-"`
 }
 
 // FullDecision AI's complete decision (including chain of thought)
@@ -195,6 +199,8 @@ type FullDecision struct {
 	// trim existed only in the container log while the cycle record
 	// silently showed the adjusted size (Gemini audit item D).
 	ValidationNotes []string `json:"-"`
+	// P47: per-candidate LLM anomaly vetoes logged in H1 mode.
+	VetoedDecisions []DroppedDecision `json:"-"`
 }
 
 // DroppedDecision records one AI decision the kernel validation
@@ -251,6 +257,7 @@ type StrategyEngine struct {
 	// strategy-scoped by design.
 	traderPrompt         string
 	traderPromptOverride bool
+	p47State             *P47H1RuntimeState
 }
 
 // NewStrategyEngine creates a strategy execution engine. Market-wide data
@@ -323,6 +330,9 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 	var candidates []CandidateCoin
 
 	coinSource := e.config.CoinSource
+	if coinSource.P47H1Enabled {
+		return e.selectP47H1Candidates()
+	}
 
 	switch coinSource.SourceType {
 	case "static":

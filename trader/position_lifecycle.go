@@ -274,6 +274,9 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 		}
 		side := strings.ToUpper(pos["side"].(string))
 		if intent := intentByKey[key]; intent != nil {
+			if at.isInFlightP47MakerIntent(intent.ID) {
+				continue // active P47 post-only polling owns this intent until fill or timeout
+			}
 			if time.Since(intent.CreatedAt) < lifecycleIntentFillGrace {
 				continue // give OrderSync a chance to land the book row first
 			}
@@ -312,6 +315,9 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 	for _, lc := range active {
 		switch lc.State {
 		case store.LifecycleStateIntent:
+			if at.isInFlightP47MakerIntent(lc.ID) {
+				continue
+			}
 			if now.Sub(lc.CreatedAt) > lifecycleIntentTTL {
 				if _, isLive := liveByKey[lifecycleKey(lc.Symbol, lc.Side)]; !isLive {
 					if err := ls.MarkFailed(lc.ID, fmt.Sprintf("no fill reconciled within %s", lifecycleIntentTTL)); err != nil {
@@ -427,5 +433,15 @@ func (at *AutoTrader) startLifecycleSync() {
 	}
 	at.syncLifecycles(live)
 	at.hydratePeakCacheFromLifecycles()
+	at.reconcileP47RestingMakerIntents()
+	for _, pos := range live {
+		sym, _ := pos["symbol"].(string)
+		sd, _ := pos["side"].(string)
+		if sym != "" && sd != "" {
+			if _, p47Active := at.isP47Position(sym, sd); p47Active {
+				at.checkP47PositionExit(pos)
+			}
+		}
+	}
 	logger.Info("📒 Position lifecycle sync complete (intents reconciled, orphans adopted, peaks restored)")
 }

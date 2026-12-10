@@ -286,7 +286,7 @@ type protectorShadowSim struct {
 // Returns (closed, remainingQty) so checkPositionDrawdown skips
 // stagnation or passes updated quantity when reduced (D-03).
 func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorParams) (bool, float64) {
-	if at.store == nil {
+	if at.store == nil || at.p47ExitModeEnabled() {
 		return false, 0
 	}
 	symbol, _ := pos["symbol"].(string)
@@ -301,7 +301,7 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		return false, 0
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
-	if err != nil || lc == nil {
+	if err != nil || lc == nil || lc.ExitMode == store.LifecycleExitModeP47 {
 		return false, 0
 	}
 	// Only planned system opens are protected: adopted/manual rows

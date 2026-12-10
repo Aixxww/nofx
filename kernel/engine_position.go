@@ -2,9 +2,11 @@ package kernel
 
 import (
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
+	"strings"
 )
 
 // ============================================================================
@@ -82,6 +84,11 @@ type decisionGateParams struct {
 	// candidateMetaOf supplies screener board/pattern metadata for
 	// the H1 gate.
 	candidateMetaOf candidateMetaLookup
+	// P47 H1 pure-veto & right-tail exit mode (all opt-in, default false).
+	p47H1Mode        bool
+	p47ExitMode      bool
+	p47H1Candidates  []P47H1Candidate
+	p47H1CandidateOf func(symbol string) (*P47H1Candidate, bool)
 }
 
 // rrPricingHardFloor is the R:R below which even guard pricing mode
@@ -231,6 +238,10 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		return fmt.Errorf("invalid action: %s", d.Action)
 	}
 
+	if gates.p47H1Mode && gates.p47ExitMode && (d.Action == "close_long" || d.Action == "close_short") {
+		return fmt.Errorf("discretionary %s for %s disabled in P47 H1 + right-tail exit mode (exits are mechanical 1R SL + 12h time exit)", d.Action, d.Symbol)
+	}
+
 	if d.Action == "open_long" || d.Action == "open_short" {
 		// P46-1: record decision-time reference price and primary-TF ATR14
 		// for execution-side price-drift protection (best-effort, non-blocking).
@@ -242,6 +253,41 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		if gates.checksOf != nil {
 			if checks := gates.checksOf(d.Symbol); checks != nil && checks.ATR14 > 0 {
 				d.DecisionATR14 = checks.ATR14
+			}
+		}
+
+		// P47 H1 pure-Veto enforcement: direction, candidate membership,
+		// locked 1R = 2.0*ATR14(1h) stop distance, and fixed confidence (85).
+		var h1Cand *P47H1Candidate
+		if gates.p47H1Mode {
+			if gates.p47H1CandidateOf == nil {
+				return fmt.Errorf("cannot verify P47 H1 candidate for %s (fail-closed)", d.Symbol)
+			}
+			cand, ok := gates.p47H1CandidateOf(d.Symbol)
+			if !ok || cand == nil {
+				return fmt.Errorf("%s is not a pre-selected P47 H1 candidate this cycle (no alternative candidates allowed)", d.Symbol)
+			}
+			wantAction := "open_long"
+			if strings.EqualFold(cand.Direction, "short") {
+				wantAction = "open_short"
+			}
+			if d.Action != wantAction {
+				return fmt.Errorf("%s direction is locked to %s by P47 H1 selector, rejecting %s", d.Symbol, strings.ToUpper(cand.Direction), d.Action)
+			}
+			h1Cand = cand
+			d.Symbol = cand.Symbol
+			d.Confidence = P47VetoFixedConfidence
+			if cand.EntryRefPrice > 0 {
+				d.DecisionRefPrice = cand.EntryRefPrice
+			}
+			if cand.ATR14_1h > 0 {
+				d.DecisionATR14 = cand.ATR14_1h
+			}
+			if cand.StopDistance > 0 {
+				d.DecisionStopDist = cand.StopDistance
+			}
+			if cand.StopLoss > 0 {
+				d.StopLoss = cand.StopLoss
 			}
 		}
 		// Asset tiering for validation:
@@ -259,6 +305,23 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			maxLeverage = btcEthLeverage
 			posRatio = btcEthPosRatio
 			maxPositionValue = accountEquity * posRatio
+		}
+
+		if gates.p47H1Mode && h1Cand != nil {
+			if d.Leverage <= 0 && maxLeverage > 0 {
+				d.Leverage = maxLeverage
+			}
+			if d.PositionSizeUSD <= 0 && accountEquity > 0 {
+				if gates.maxRiskPerTradePct > 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
+					d.PositionSizeUSD = math.Min(maxPositionValue, accountEquity*gates.maxRiskPerTradePct/100/(h1Cand.StopDistance/h1Cand.EntryRefPrice+riskFeeSlipBuffer))
+				} else {
+					fallbackMin := gates.minPositionSize
+					if fallbackMin <= 0 {
+						fallbackMin = store.MinPositionSize
+					}
+					d.PositionSizeUSD = math.Min(maxPositionValue, math.Max(fallbackMin, accountEquity*0.20))
+				}
+			}
 		}
 
 		if d.Leverage <= 0 {
@@ -326,21 +389,28 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		// prompt's Playbook-B (looser) bounds where the playbooks
 		// differ — the kernel cannot tell which playbook the model
 		// claims, so the tighter Playbook-A bounds stay prompt-side.
-		if gates.p43HardGates && d.Action == "open_long" {
+		if gates.p43HardGates && !gates.p47H1Mode && d.Action == "open_long" {
 			if err := validateP43LongGates(d, gates); err != nil {
 				return err
 			}
 		}
 
-		// P42 execution guards. Like the confidence gate they do not
-		// depend on take-profit, so they sit BEFORE the
-		// signalManagedExit early return. All three are opt-in; with
-		// none configured this block never runs. When any guard IS
-		// configured, verification data (current price, computed
-		// checks) must exist — fail-closed, same doctrine as the
-		// risk/reward gate: an unverifiable guard must not pass on
-		// invented data.
-		if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
+		// P47 H1 risk-budget sizing on the locked 2.0*ATR14(1h) stop distance,
+		// gating around legacy 15m swing/ATR structural checks without editing them.
+		if gates.p47H1Mode && h1Cand != nil {
+			if gates.maxRiskPerTradePct > 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
+				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (h1Cand.StopDistance/h1Cand.EntryRefPrice + riskFeeSlipBuffer)
+				if d.PositionSizeUSD > maxNotional {
+					if maxNotional < minPositionSize {
+						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at H1 stop distance, below minimum %.2f USDT",
+							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
+					}
+					logger.Infof("✂️  [P47 Risk Budget Trim] %s size %.2f trimmed to %.2f USDT (%.1f%% equity risk at 1R=%.2f%%)",
+						d.Symbol, d.PositionSizeUSD, maxNotional, gates.maxRiskPerTradePct, (h1Cand.StopDistance/h1Cand.EntryRefPrice)*100)
+					d.PositionSizeUSD = maxNotional
+				}
+			}
+		} else if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
 			entryPrice, ok := 0.0, false
 			if gates.priceOf != nil {
 				entryPrice, ok = gates.priceOf(d.Symbol)
@@ -436,6 +506,36 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at effective risk distance %.2f%% (stop %.2f%% + fee/slip buffer %.2f%%), trimming to %.2f USDT",
 						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, (riskDist/entryPrice+riskFeeSlipBuffer)*100, riskDist/entryPrice*100, riskFeeSlipBuffer*100, maxNotional)
 					d.PositionSizeUSD = maxNotional
+				}
+			}
+		}
+		if gates.p47ExitMode {
+			// P47 right-tail exit mode: validated exit is 1R stop-loss + 12h
+			// time exit with NO take-profit cap.
+			if d.DecisionStopDist <= 0 && d.DecisionRefPrice > 0 && d.StopLoss > 0 {
+				if d.Action == "open_long" && d.DecisionRefPrice > d.StopLoss {
+					d.DecisionStopDist = d.DecisionRefPrice - d.StopLoss
+				} else if d.Action == "open_short" && d.StopLoss > d.DecisionRefPrice {
+					d.DecisionStopDist = d.StopLoss - d.DecisionRefPrice
+				}
+			}
+			d.TakeProfit = 0
+			return nil
+		}
+		if gates.p47H1Mode && h1Cand != nil && d.TakeProfit <= 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
+			// Compatibility fallback when p47_h1_enabled is tested with legacy
+			// TP/SL exit mode (p47_exit_mode=false): synthesize a target clearing
+			// min_risk_reward_ratio (floored at 3.0R).
+			rr := gates.minRiskRewardRatio
+			if rr < 3.0 {
+				rr = 3.0
+			}
+			if d.Action == "open_long" {
+				d.TakeProfit = h1Cand.EntryRefPrice + rr*h1Cand.StopDistance
+			} else {
+				tp := h1Cand.EntryRefPrice - rr*h1Cand.StopDistance
+				if tp > 0 {
+					d.TakeProfit = tp
 				}
 			}
 		}
