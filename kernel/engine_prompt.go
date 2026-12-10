@@ -803,7 +803,19 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		positionSymbols[normalizedSymbol] = true
 	}
 
-	sb.WriteString(fmt.Sprintf("## Candidate Coins (%d coins)\n\n", len(ctx.MarketDataMap)))
+	candidateHeaderCount := len(ctx.MarketDataMap)
+	if e.config != nil && e.config.CoinSource.AI500FunnelEnabled {
+		candidateHeaderCount = 0
+		for _, coin := range ctx.CandidateCoins {
+			if positionSymbols[market.Normalize(coin.Symbol)] {
+				continue
+			}
+			if _, hasData := ctx.MarketDataMap[coin.Symbol]; hasData {
+				candidateHeaderCount++
+			}
+		}
+	}
+	sb.WriteString(fmt.Sprintf("## Candidate Coins (%d coins)\n\n", candidateHeaderCount))
 	displayedCount := 0
 	for _, coin := range ctx.CandidateCoins {
 		// Skip if this coin is already a position (data already shown in positions section)
@@ -834,7 +846,11 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		// P42: code-computed primary-timeframe checks (dist to EMA20
 		// in ATR, swing points, volume ratio) — the model cites these
 		// instead of hand-computing them.
-		if line := formatComputedChecks(computePrimaryChecks(marketData, resolvePrimaryTimeframe(e.config.Indicators.Klines))); line != "" {
+		checks := computePrimaryChecks(marketData, resolvePrimaryTimeframe(e.config.Indicators.Klines))
+		if e.config != nil && e.config.CoinSource.AI500FunnelEnabled {
+			populateFunnelRoomCheck(marketData, checks, coin.BoardSide)
+		}
+		if line := formatComputedChecks(checks); line != "" {
 			sb.WriteString(line)
 		}
 

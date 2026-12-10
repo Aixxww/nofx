@@ -24,6 +24,10 @@ const (
 	positionSizeSafetyFactor = 0.98
 )
 
+// fetchOrderMarketDataFunc is indirection for execution-path unit tests;
+// defaults to market.GetWithExchange.
+var fetchOrderMarketDataFunc = market.GetWithExchange
+
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	// Serialize order execution against the 1-minute monitor's
@@ -95,7 +99,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	}
 
 	// Get current price and reject invalid protection before opening exposure.
-	marketData, err := market.GetWithExchange(decision.Symbol, at.exchange)
+	marketData, err := fetchOrderMarketDataFunc(decision.Symbol, at.exchange)
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
@@ -230,7 +234,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	}
 
 	// Get current price and reject invalid protection before opening exposure.
-	marketData, err := market.GetWithExchange(decision.Symbol, at.exchange)
+	marketData, err := fetchOrderMarketDataFunc(decision.Symbol, at.exchange)
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}

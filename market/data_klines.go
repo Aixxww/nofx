@@ -161,6 +161,7 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 	data := &TimeframeSeriesData{
 		Timeframe:   timeframe,
 		Klines:      make([]KlineBar, 0, count),
+		FullKlines:  make([]KlineBar, len(klines)),
 		MidPrices:   make([]float64, 0, count),
 		EMA20Values: make([]float64, 0, count),
 		EMA50Values: make([]float64, 0, count),
@@ -171,6 +172,17 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 		BOLLUpper:   make([]float64, 0, count),
 		BOLLMiddle:  make([]float64, 0, count),
 		BOLLLower:   make([]float64, 0, count),
+	}
+
+	for i := range klines {
+		data.FullKlines[i] = KlineBar{
+			Time:   klines[i].OpenTime,
+			Open:   klines[i].Open,
+			High:   klines[i].High,
+			Low:    klines[i].Low,
+			Close:  klines[i].Close,
+			Volume: klines[i].Volume,
+		}
 	}
 
 	// Get latest N data points based on count from config

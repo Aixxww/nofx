@@ -321,7 +321,6 @@ func (e *StrategyEngine) GetConfig() *store.StrategyConfig {
 // GetCandidateCoins gets candidate coins based on strategy configuration
 func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 	var candidates []CandidateCoin
-	symbolSources := make(map[string][]string)
 
 	coinSource := e.config.CoinSource
 
@@ -449,13 +448,49 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 		return nil, fmt.Errorf("coin source type %q is no longer supported: the Vergex signal service was removed; switch the strategy to another coin source", coinSource.SourceType)
 
 	case "mixed":
+		// Preserve deterministic insertion order, PatternTags, and BoardSide
+		// across combined coin sources (P46 F-05, F-09).
+		var symbolOrder []string
+		bySymbol := make(map[string]*CandidateCoin)
+		addMixed := func(coin CandidateCoin, src string) {
+			sym := market.Normalize(coin.Symbol)
+			existing, ok := bySymbol[sym]
+			if !ok {
+				cp := CandidateCoin{
+					Symbol:      sym,
+					Sources:     []string{src},
+					PatternTags: append([]string(nil), coin.PatternTags...),
+					BoardSide:   coin.BoardSide,
+				}
+				bySymbol[sym] = &cp
+				symbolOrder = append(symbolOrder, sym)
+				return
+			}
+			hasSrc := false
+			for _, s := range existing.Sources {
+				if s == src {
+					hasSrc = true
+					break
+				}
+			}
+			if !hasSrc {
+				existing.Sources = append(existing.Sources, src)
+			}
+			if existing.BoardSide == "" && coin.BoardSide != "" {
+				existing.BoardSide = coin.BoardSide
+			}
+			if len(existing.PatternTags) == 0 && len(coin.PatternTags) > 0 {
+				existing.PatternTags = append([]string(nil), coin.PatternTags...)
+			}
+		}
+
 		if coinSource.UseAI500 {
 			poolCoins, err := e.getAI500Coins(coinSource.AI500Limit)
 			if err != nil {
 				logger.Infof("⚠️  Failed to get AI500 coins: %v", err)
 			} else {
 				for _, coin := range poolCoins {
-					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "ai500")
+					addMixed(coin, "ai500")
 				}
 			}
 		}
@@ -466,7 +501,7 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 				logger.Infof("⚠️  Failed to get OI Top: %v", err)
 			} else {
 				for _, coin := range oiCoins {
-					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "oi_top")
+					addMixed(coin, "oi_top")
 				}
 			}
 		}
@@ -477,7 +512,7 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 				logger.Infof("⚠️  Failed to get OI Low: %v", err)
 			} else {
 				for _, coin := range oiLowCoins {
-					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "oi_low")
+					addMixed(coin, "oi_low")
 				}
 			}
 		}
@@ -488,7 +523,7 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 				logger.Infof("⚠️  Failed to get Hyperliquid All coins: %v", err)
 			} else {
 				for _, coin := range hyperCoins {
-					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "hyper_all")
+					addMixed(coin, "hyper_all")
 				}
 			}
 		}
@@ -499,25 +534,17 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 				logger.Infof("⚠️  Failed to get Hyperliquid Main coins: %v", err)
 			} else {
 				for _, coin := range hyperMainCoins {
-					symbolSources[coin.Symbol] = append(symbolSources[coin.Symbol], "hyper_main")
+					addMixed(coin, "hyper_main")
 				}
 			}
 		}
 
 		for _, symbol := range coinSource.StaticCoins {
-			symbol = market.Normalize(symbol)
-			if _, exists := symbolSources[symbol]; !exists {
-				symbolSources[symbol] = []string{"static"}
-			} else {
-				symbolSources[symbol] = append(symbolSources[symbol], "static")
-			}
+			addMixed(CandidateCoin{Symbol: market.Normalize(symbol)}, "static")
 		}
 
-		for symbol, sources := range symbolSources {
-			candidates = append(candidates, CandidateCoin{
-				Symbol:  symbol,
-				Sources: sources,
-			})
+		for _, sym := range symbolOrder {
+			candidates = append(candidates, *bySymbol[sym])
 		}
 		return e.filterExcludedCoins(candidates), nil
 

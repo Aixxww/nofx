@@ -37,8 +37,15 @@ func Kline(ctx context.Context, symbol string, exchange coinank_enum.Exchange, t
 	if !result.Success {
 		return nil, coinank.HttpError
 	}
-	klines := make([]coinank.KlineResult, len(result.Data))
-	for i, k := range result.Data {
+	return parseCoinankKlineRows(result.Data)
+}
+
+func parseCoinankKlineRows(rows [][]float64) ([]coinank.KlineResult, error) {
+	klines := make([]coinank.KlineResult, len(rows))
+	for i, k := range rows {
+		if len(k) < 9 {
+			return nil, fmt.Errorf("invalid coinank kline row %d: expected >=9 elements, got %d", i, len(k))
+		}
 		klines[i].StartTime = int64(k[0] + 0.001)
 		klines[i].EndTime = int64(k[1] + 0.001)
 		klines[i].Open = k[2]

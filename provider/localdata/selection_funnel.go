@@ -3,6 +3,8 @@ package localdata
 import (
 	"log"
 	"time"
+
+	"nofx/store"
 )
 
 // ============================================================================
@@ -38,16 +40,24 @@ const (
 	funnelLongFundingMax = 0.0003 // +0.03% / 8h
 
 	// Short corridor (absolute %): clean downtrend OR exhausted rally breakdown.
-	funnelShortMom24Min       = -18.0
-	funnelShortMom24Max       = -3.0
-	funnelShortDistMom24Min   = 12.0 // distribution short: prior pump > +12%
-	funnelShortDistMom1hMax   = -1.5 // ...and already rolling over on 1h
-	funnelShortMom1hMin       = -3.5
-	funnelShortMom1hMax       = 1.5
-	funnelShortCLVMin         = 0.12
-	funnelShortCLVMax         = 0.45
-	funnelShortDistCLVMax     = 0.85
-	funnelShortFundingMin     = -0.0003 // -0.03% / 8h
+	funnelShortMom24Min     = -18.0
+	funnelShortMom24Max     = -3.0
+	funnelShortDistMom24Min = 12.0 // distribution short: prior pump > +12%
+	funnelShortDistMom1hMax = -1.5 // ...and already rolling over on 1h
+	funnelShortMom1hMin     = -3.5
+	funnelShortMom1hMax     = 1.5
+	funnelShortCLVMin       = 0.12
+	funnelShortCLVMax       = 0.45
+	funnelShortDistCLVMax   = 0.85
+	funnelShortFundingMin   = -0.0003 // -0.03% / 8h
+
+	// funnelFlowWindow anchors Stage-1 order-flow evaluation to the actual
+	// trailing 1-hour interval [roundAt - 1h, roundAt] (P46 F-06).
+	funnelFlowWindow = time.Hour
+	// funnelFlowMaxStaleness exempts symbols whose newest computed flow bucket
+	// at or before roundAt is >30 minutes old so stale flow is never evaluated
+	// as current 1h distribution/absorption (P46 F-06).
+	funnelFlowMaxStaleness = 30 * time.Minute
 )
 
 // flowHint summarizes a symbol's 1h taker net flow and CVD slope from
@@ -138,6 +148,58 @@ func passesFunnelShort(s SymbolSnapshot, mom1h *float64, flow *flowHint) bool {
 	return true
 }
 
+// funnelShortScore computes a direction-aware [0, 100] score for Stage-1 short
+// candidates so shorts are ranked best-first rather than picked from the
+// illiquid/oversold tail of a long-oriented composite score (P46 F-05).
+//   - Liquidity & Volatility: higher percentile = deeper book & active range.
+//   - Momentum1h: (1 - pct) rewards active 1h downward rollover / breakdown.
+//   - Momentum24h: distribution shorts (24h >= +12%) use pcts.mom24 (larger
+//     prior rally = stronger mean-reversion fuel); downtrend shorts
+//     ([-18%, -3%]) score by remaining unexhausted corridor above -18% so
+//     deeply oversold -17.9% coins rank below healthy mid-corridor downtrends.
+//   - OIDelta1h: distribution rollovers reward active OI shift (unwinding or
+//     new short build); downtrend shorts reward rising OI participation.
+func funnelShortScore(f symbolFeatures, pcts factorPcts, i int, w ScoreWeights) (score float64, ok bool) {
+	sum, wsum := 0.0, 0.0
+	add := func(weight, val float64, available bool) {
+		if !available || weight <= 0 {
+			return
+		}
+		sum += weight * val
+		wsum += weight
+	}
+	isDist := f.momentum24h >= funnelShortDistMom24Min
+	var mom24Val float64
+	if isDist {
+		mom24Val = pcts.mom24[i]
+	} else {
+		span := funnelShortMom24Max - funnelShortMom24Min
+		if span > 0 {
+			mom24Val = (f.momentum24h - funnelShortMom24Min) / span
+			if mom24Val < 0 {
+				mom24Val = 0
+			}
+			if mom24Val > 1 {
+				mom24Val = 1
+			}
+		}
+	}
+	oiVal := pcts.oi[i]
+	if isDist && (1.0-pcts.oi[i]) > oiVal {
+		oiVal = 1.0 - pcts.oi[i]
+	}
+
+	add(w.Liquidity, pcts.liq[i], true)
+	add(w.Momentum24h, mom24Val, true)
+	add(w.Volatility, pcts.vol[i], true)
+	add(w.Momentum1h, 1.0-pcts.mom1h[i], f.momentum1h != nil)
+	add(w.OIDelta1h, oiVal, f.oiDelta1h != nil)
+	if wsum == 0 {
+		return 0, false
+	}
+	return 100 * sum / wsum, true
+}
+
 // filterSnapshotsForFunnel applies the P46-2 Stage 1 coarse funnel to the
 // snapshot universe according to params.Direction and optional CoinFlow hints.
 // Returns the surviving snapshots and a per-symbol side map ("long" | "short").
@@ -149,17 +211,15 @@ func filterSnapshotsForFunnel(
 ) ([]SymbolSnapshot, map[string]string) {
 	kept := make([]SymbolSnapshot, 0, len(current))
 	sideOf := make(map[string]string, len(current))
-	oiFloor := FunnelDefaultMinOIValueUSD
-	if params.MinOIValueUSD < 0 {
-		oiFloor = 0
-	} else if params.MinOIValueUSD > 0 {
-		oiFloor = params.MinOIValueUSD
-	}
+	oiFloor := params.EffectiveMinOIValueUSD()
 
 	for _, s := range current {
 		if s.LastPrice <= 0 || s.QuoteVolume < FunnelMinQuoteVolume {
 			continue
 		}
+		// Unsampled OI (OpenInterestVal == nil, e.g. rank #81+ by quote volume
+		// in localdata) is exempt in Stage 1 and verified against the identical
+		// EffectiveMinOIValueUSD floor during live market-data fetch (F-09).
 		if oiFloor > 0 && s.OpenInterestVal != nil && *s.OpenInterestVal < oiFloor {
 			continue
 		}
@@ -175,11 +235,6 @@ func filterSnapshotsForFunnel(
 		fh := flowHints[s.Symbol]
 
 		switch params.Direction {
-		case DirectionLongOnly:
-			if passesFunnelLong(s, m1, o1, fh) {
-				kept = append(kept, s)
-				sideOf[s.Symbol] = "long"
-			}
 		case DirectionLongShortSplit:
 			if passesFunnelLong(s, m1, o1, fh) {
 				kept = append(kept, s)
@@ -188,50 +243,117 @@ func filterSnapshotsForFunnel(
 				kept = append(kept, s)
 				sideOf[s.Symbol] = "short"
 			}
-		default: // "both" / ""
+		default: // DirectionLongOnly, DirectionBoth, "" — only explicit long_short_split emits [board: short] (P30 / P46 F-05)
 			if passesFunnelLong(s, m1, o1, fh) {
 				kept = append(kept, s)
 				sideOf[s.Symbol] = "long"
-			} else if passesFunnelShort(s, m1, fh) {
-				kept = append(kept, s)
-				sideOf[s.Symbol] = "short"
 			}
 		}
 	}
 	return kept, sideOf
 }
 
-// loadFunnelFlowHints loads recent Binance OrderFlow hints for a set of
-// symbols from the local repository. Errors or missing history degrade
-// gracefully (symbol omitted from map, never fails selection).
+// computeFunnelFlowHint evaluates one symbol's trailing 1h taker net flow and
+// trailing 1h CVD slope strictly anchored at roundAt (P46 F-06):
+//   - Rows with ts > roundAt are excluded (no lookahead).
+//   - If the symbol's newest computed row <= roundAt is >30m older than
+//     roundAt, returns nil (stale flow treated as no-flow / exempt).
+//   - 1h net flow sums buckets in (roundAt - 1h, roundAt].
+//   - CVD slope per hour is computed from the earliest and latest CVDQuote
+//     points within [roundAt - 1h, roundAt] (requiring >= 30m span).
+func computeFunnelFlowHint(rows []store.FlowStatsSnapshot, roundAt time.Time) *flowHint {
+	if len(rows) == 0 || roundAt.IsZero() {
+		return nil
+	}
+	roundUnix := roundAt.Unix()
+	windowStartUnix := roundAt.Add(-funnelFlowWindow).Unix()
+	maxStaleSec := int64(funnelFlowMaxStaleness.Seconds())
+
+	var newestTs int64
+	hasComputed := false
+	var netSum float64
+	var netCount int
+	var firstCVD, lastCVD *store.FlowStatsSnapshot
+
+	for i := range rows {
+		r := &rows[i]
+		if r.Ts > roundUnix {
+			continue
+		}
+		if r.NetFlowQuote == nil && r.CVDQuote == nil {
+			continue
+		}
+		if !hasComputed || r.Ts > newestTs {
+			newestTs = r.Ts
+			hasComputed = true
+		}
+		if r.NetFlowQuote != nil && r.Ts > windowStartUnix {
+			netSum += *r.NetFlowQuote
+			netCount++
+		}
+		if r.CVDQuote != nil && r.Ts >= windowStartUnix {
+			if firstCVD == nil || r.Ts < firstCVD.Ts {
+				firstCVD = r
+			}
+			if lastCVD == nil || r.Ts > lastCVD.Ts {
+				lastCVD = r
+			}
+		}
+	}
+	if !hasComputed || roundUnix-newestTs > maxStaleSec {
+		return nil
+	}
+
+	h := &flowHint{}
+	if netCount > 0 {
+		h.Has1hNet = true
+		h.Net1h = netSum
+	}
+	if firstCVD != nil && lastCVD != nil && lastCVD.Ts > firstCVD.Ts {
+		spanHours := float64(lastCVD.Ts-firstCVD.Ts) / 3600.0
+		if spanHours >= 0.5 {
+			h.HasSlope = true
+			h.Slope = (*lastCVD.CVDQuote - *firstCVD.CVDQuote) / spanHours
+		}
+	}
+	if !h.Has1hNet && !h.HasSlope {
+		return nil
+	}
+	return h
+}
+
+// loadFunnelFlowHints batch-loads trailing-1h Binance OrderFlow hints bounded
+// by [roundAt - 1h, roundAt] from the local repository (P46 F-06). Errors,
+// missing history, or stale rows (>30m older than roundAt) degrade gracefully
+// (symbol omitted from map / exempt, never fails selection).
 func (p *Provider) loadFunnelFlowHints(symbols []string, roundAt time.Time) map[string]*flowHint {
 	if p == nil || p.repo == nil || len(symbols) == 0 {
 		return nil
 	}
-	since := roundAt.Add(-flowLookback)
 	if roundAt.IsZero() {
-		since = time.Now().UTC().Add(-flowLookback)
+		roundAt = time.Now().UTC()
 	}
-	hints := make(map[string]*flowHint, len(symbols))
+	since := roundAt.Add(-funnelFlowWindow)
+
+	normSyms := make([]string, 0, len(symbols))
+	seenNorm := make(map[string]bool, len(symbols))
 	for _, sym := range symbols {
-		rows, err := p.repo.FlowStatsSince("binance", NormalizeSymbol(sym), since)
-		if err != nil || len(rows) == 0 {
-			continue
+		ns := NormalizeSymbol(sym)
+		if !seenNorm[ns] {
+			seenNorm[ns] = true
+			normSyms = append(normSyms, ns)
 		}
-		of := assembleOrderFlow(rows)
-		if of == nil {
-			continue
-		}
-		h := &flowHint{}
-		if v, ok := of.NetFlowQuote["1h"]; ok {
-			h.Has1hNet = true
-			h.Net1h = v
-		}
-		if of.CVDSlopePerHour != nil {
-			h.HasSlope = true
-			h.Slope = *of.CVDSlopePerHour
-		}
-		if h.Has1hNet || h.HasSlope {
+	}
+
+	batch, err := p.repo.FlowStatsWindowBatch("binance", normSyms, since, roundAt)
+	if err != nil || len(batch) == 0 {
+		return nil
+	}
+
+	hints := make(map[string]*flowHint, len(batch))
+	for _, sym := range symbols {
+		rows := batch[NormalizeSymbol(sym)]
+		if h := computeFunnelFlowHint(rows, roundAt); h != nil {
 			hints[sym] = h
 		}
 	}

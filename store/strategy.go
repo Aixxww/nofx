@@ -47,6 +47,10 @@ const (
 // of 3 — the evaluation only covered ai500.
 const DefaultAI500Limit = 10
 
+// DefaultAI500FunnelPromptLimit is the default Stage-2 prompt candidate cap
+// when AI500FunnelEnabled is true and AI500FunnelPromptLimit is unset (P46-2, F-09).
+const DefaultAI500FunnelPromptLimit = 6
+
 const (
 	AutopilotDefaultMaxPositions          = 8
 	AutopilotMaxPositionValueRatio        = 5.0
@@ -2064,6 +2068,16 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 
 // getEffectiveCoinCount returns the estimated number of coins that will be analyzed
 func (c *StrategyConfig) getEffectiveCoinCount() int {
+	if c.CoinSource.AI500FunnelEnabled {
+		count := c.CoinSource.AI500FunnelPromptLimit
+		if count <= 0 {
+			count = DefaultAI500FunnelPromptLimit
+		}
+		if count > MaxCandidateCoins {
+			count = MaxCandidateCoins
+		}
+		return count
+	}
 	count := 0
 	switch c.CoinSource.SourceType {
 	case "static":

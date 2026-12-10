@@ -3,6 +3,7 @@ package localdata
 import (
 	"errors"
 	"math"
+	"sort"
 	"testing"
 	"time"
 
@@ -25,6 +26,26 @@ func (f *fakeRepo) FlowStatsSince(exchange, symbol string, since time.Time) ([]s
 		if r.Exchange == exchange && r.Symbol == symbol && r.Ts >= since.Unix() {
 			out = append(out, r)
 		}
+	}
+	return out, nil
+}
+
+func (f *fakeRepo) FlowStatsWindowBatch(exchange string, symbols []string, since, until time.Time) (map[string][]store.FlowStatsSnapshot, error) {
+	want := make(map[string]bool, len(symbols))
+	for _, s := range symbols {
+		want[s] = true
+	}
+	out := make(map[string][]store.FlowStatsSnapshot, len(symbols))
+	sinceUnix, untilUnix := since.Unix(), until.Unix()
+	for _, r := range f.flow {
+		if r.Exchange == exchange && want[r.Symbol] && r.Ts >= sinceUnix && r.Ts <= untilUnix {
+			out[r.Symbol] = append(out[r.Symbol], r)
+		}
+	}
+	for sym := range out {
+		rows := out[sym]
+		sort.Slice(rows, func(i, j int) bool { return rows[i].Ts < rows[j].Ts })
+		out[sym] = rows
 	}
 	return out, nil
 }

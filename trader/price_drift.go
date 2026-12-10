@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// minRemainingStopRatio is the minimum fraction of the decision-time stop
+// distance (RefPrice to StopLoss) that must remain at execution time when
+// the price-drift guard is enabled (P46 F-07). If an adverse move shrinks
+// live stop distance below half the planned stop distance, executing at full
+// pre-crash notional would both enter right against StopLoss and destroy the
+// 1R denominator that the P44 profit protector and stagnation guard anchor to
+// EntryPrice - StopLoss.
+const minRemainingStopRatio = 0.50
+
 // PriceDriftBlockedError signals that an open order was intentionally
 // skipped because live market price drifted too far during LLM inference
 // (P46-1). auto_trader_loop classifies it as Blocked (amber), not a fault.
@@ -52,21 +61,20 @@ func (at *AutoTrader) priceDriftConfig() priceDriftParams {
 }
 
 // evaluatePriceDrift checks whether execution latency eroded the entry
-// geometry between LLM decision time and live order placement (P46-1).
+// geometry between LLM decision time and live order placement (P46-1, F-07).
 //
-// Two independent opt-in checks:
-//  1. MaxDriftATR: blocks when live price moved FAVORABLY away from
-//     RefPrice by more than MaxDriftATR * ATR14 (chasing a move that
-//     already happened during inference). Adverse pullbacks toward the
-//     stop (still above stop) are NOT blocked by drift alone — MinLiveRR
-//     and validateProtectionPrices govern those.
-//  2. MinLiveRR: recomputes reward/risk at LivePrice and blocks if it
-//     degraded below MinLiveRR.
+// When either threshold (MaxDriftATR > 0 or MinLiveRR > 0) is enabled:
+//  1. Fail-closed verification: blocks if RefPrice <= 0, ATR14 <= 0,
+//     LivePrice <= 0, or StopLoss geometry is missing/invalid.
+//  2. Adverse stop-collapse guard: blocks when live stop distance has shrunk
+//     below minRemainingStopRatio (50%) of the decision-time stop distance,
+//     preventing knife-catching near StopLoss and 1R collapse.
+//  3. MaxDriftATR (when > 0): blocks when live price moved FAVORABLY away from
+//     RefPrice by more than MaxDriftATR * ATR14 (chasing a stale move).
+//  4. MinLiveRR (when > 0): recomputes reward/risk at LivePrice and blocks if
+//     it degraded below MinLiveRR.
 func evaluatePriceDrift(ev priceDriftEval, cfg priceDriftParams) (bool, string) {
 	if cfg.MaxDriftATR <= 0 && cfg.MinLiveRR <= 0 {
-		return false, ""
-	}
-	if ev.LivePrice <= 0 {
 		return false, ""
 	}
 	isLong := strings.EqualFold(ev.Action, "open_long")
@@ -75,7 +83,50 @@ func evaluatePriceDrift(ev priceDriftEval, cfg priceDriftParams) (bool, string) 
 		return false, ""
 	}
 
-	if cfg.MaxDriftATR > 0 && ev.RefPrice > 0 && ev.ATR14 > 0 {
+	// 1. Fail-closed when verification inputs are missing (F-07).
+	if ev.RefPrice <= 0 || ev.ATR14 <= 0 {
+		return true, fmt.Sprintf(
+			"price drift guard: %s %s missing decision reference inputs (ref=%.6g, atr14=%.6g) — blocking open (fail-closed)",
+			ev.Symbol, ev.Action, ev.RefPrice, ev.ATR14,
+		)
+	}
+	if ev.LivePrice <= 0 {
+		return true, fmt.Sprintf(
+			"price drift guard: %s %s missing live market price (%.6g) — blocking open (fail-closed)",
+			ev.Symbol, ev.Action, ev.LivePrice,
+		)
+	}
+	if ev.StopLoss <= 0 {
+		return true, fmt.Sprintf(
+			"price drift guard: %s %s missing stop loss (%.6g) — blocking open (fail-closed)",
+			ev.Symbol, ev.Action, ev.StopLoss,
+		)
+	}
+
+	// 2. Adverse drift protection: preserve at least half of decision-time 1R (F-07).
+	var refStopDist, liveStopDist float64
+	if isLong {
+		refStopDist = ev.RefPrice - ev.StopLoss
+		liveStopDist = ev.LivePrice - ev.StopLoss
+	} else {
+		refStopDist = ev.StopLoss - ev.RefPrice
+		liveStopDist = ev.StopLoss - ev.LivePrice
+	}
+	if refStopDist <= 0 {
+		return true, fmt.Sprintf(
+			"price drift guard: %s %s invalid decision stop geometry (ref %.6g vs SL %.6g) — blocking open (fail-closed)",
+			ev.Symbol, ev.Action, ev.RefPrice, ev.StopLoss,
+		)
+	}
+	if liveStopDist < minRemainingStopRatio*refStopDist {
+		return true, fmt.Sprintf(
+			"price drift guard: %s %s adverse drift collapsed stop distance to %.4g (%.0f%% of planned %.4g, below %.0f%% floor; ref %.6g -> live %.6g, SL %.6g) — skipping collapsed-R entry",
+			ev.Symbol, ev.Action, liveStopDist, (liveStopDist/refStopDist)*100, refStopDist, minRemainingStopRatio*100, ev.RefPrice, ev.LivePrice, ev.StopLoss,
+		)
+	}
+
+	// 3. Favorable drift cap (stale-chase protection).
+	if cfg.MaxDriftATR > 0 {
 		var favorableDrift float64
 		if isLong {
 			favorableDrift = ev.LivePrice - ev.RefPrice
@@ -91,7 +142,14 @@ func evaluatePriceDrift(ev priceDriftEval, cfg priceDriftParams) (bool, string) 
 		}
 	}
 
-	if cfg.MinLiveRR > 0 && ev.StopLoss > 0 && ev.TakeProfit > 0 {
+	// 4. Live R:R floor.
+	if cfg.MinLiveRR > 0 {
+		if ev.TakeProfit <= 0 {
+			return true, fmt.Sprintf(
+				"price drift guard: %s %s missing take profit (%.6g) for live R:R check — blocking open (fail-closed)",
+				ev.Symbol, ev.Action, ev.TakeProfit,
+			)
+		}
 		var risk, reward float64
 		if isLong {
 			risk = ev.LivePrice - ev.StopLoss

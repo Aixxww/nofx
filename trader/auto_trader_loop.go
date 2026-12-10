@@ -137,7 +137,8 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	logger.Info(strings.Repeat("=", 70))
-	for _, coin := range ctx.CandidateCoins {
+	initialCandidates := append([]kernel.CandidateCoin(nil), ctx.CandidateCoins...)
+	for _, coin := range initialCandidates {
 		record.CandidateCoins = append(record.CandidateCoins, coin.Symbol)
 		// Persist which coin source(s) produced each candidate so the
 		// post-hoc scorer (P9b) can grade performance per source.
@@ -221,37 +222,17 @@ func (at *AutoTrader) runCycle() error {
 		}
 	}
 
-	// P38: annotate which screener candidates actually reached the
-	// prompt and why the others were dropped by the engine's
-	// market-data/OI filters. record.CandidateCoins deliberately keeps
-	// the pre-filter screener list (the post-hoc scorer seeds from
-	// it); ctx.CandidateCoins now holds the post-filter prompt set and
-	// ctx.CandidateDrops the per-symbol reasons.
-	if len(record.CandidateCoins) > 0 {
-		promptSet := make(map[string]bool, len(ctx.CandidateCoins))
-		for _, coin := range ctx.CandidateCoins {
-			promptSet[coin.Symbol] = true
-		}
-		for _, sym := range record.CandidateCoins {
-			if record.CandidateMeta == nil {
-				record.CandidateMeta = make(map[string]store.CandidateMeta)
-			}
-			meta := record.CandidateMeta[sym]
-			// P40: a recorded drop reason wins over prompt membership,
-			// and Prompt requires actual market data — on a failed or
-			// 0-survivor cycle ctx.CandidateCoins may still list coins
-			// that never reached the prompt, and marking them
-			// prompt:true would invert the record's truth.
-			if reason := ctx.CandidateDrops[sym]; reason != "" {
-				meta.DropReason = reason
-			} else if promptSet[sym] {
-				if _, hasData := ctx.MarketDataMap[sym]; hasData {
-					meta.Prompt = true
-				}
-			}
-			record.CandidateMeta[sym] = meta
-		}
+	// P38 / P46 F-09: annotate per-candidate prompt membership and drop reasons,
+	// and when AI500FunnelEnabled is on, restrict record.CandidateCoins (which
+	// tracker.seedRecord iterates) to the post-Stage-2 prompt set rather than
+	// seeding all ~35 Stage-1 coarse candidates.
+	funnelEnabled := false
+	at.configMu.RLock()
+	if at.strategyEngine != nil && at.strategyEngine.GetConfig() != nil {
+		funnelEnabled = at.strategyEngine.GetConfig().CoinSource.AI500FunnelEnabled
 	}
+	at.configMu.RUnlock()
+	finalizeRecordCandidates(record, initialCandidates, ctx, funnelEnabled)
 
 	if err != nil {
 		at.consecutiveAIFailures++
@@ -558,6 +539,65 @@ func canonicalUniverseSymbolForBase(ctx *kernel.Context, base string) string {
 	return ""
 }
 
+// finalizeRecordCandidates annotates CandidateMeta (prompt membership + drop
+// reasons) across initialCandidates and, when funnelEnabled is true, updates
+// record.CandidateCoins and record.CandidateSources to the surviving
+// post-Stage-2 prompt set so tracker.Service seeds signal_scores ONLY for
+// post-Stage-2 prompt candidates rather than 3.5x rejected Stage-1 coins (F-09).
+func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []kernel.CandidateCoin, ctx *kernel.Context, funnelEnabled bool) {
+	if record == nil || ctx == nil || len(initialCandidates) == 0 {
+		return
+	}
+	promptSet := make(map[string]bool, len(ctx.CandidateCoins))
+	for _, coin := range ctx.CandidateCoins {
+		promptSet[coin.Symbol] = true
+	}
+	for _, coin := range initialCandidates {
+		sym := coin.Symbol
+		if record.CandidateMeta == nil {
+			record.CandidateMeta = make(map[string]store.CandidateMeta)
+		}
+		meta := record.CandidateMeta[sym]
+		if reason := ctx.CandidateDrops[sym]; reason != "" {
+			meta.DropReason = reason
+		} else if promptSet[sym] && ctx.MarketDataMap != nil {
+			if _, hasData := ctx.MarketDataMap[sym]; hasData {
+				meta.Prompt = true
+			}
+		}
+		record.CandidateMeta[sym] = meta
+	}
+
+	if !funnelEnabled {
+		return
+	}
+
+	if ctx.MarketDataMap == nil {
+		record.CandidateCoins = []string{}
+		record.CandidateSources = nil
+		return
+	}
+	postCoins := make([]string, 0, len(ctx.CandidateCoins))
+	var postSources map[string][]string
+	for _, coin := range ctx.CandidateCoins {
+		if ctx.CandidateDrops[coin.Symbol] != "" {
+			continue
+		}
+		if _, hasData := ctx.MarketDataMap[coin.Symbol]; !hasData {
+			continue
+		}
+		postCoins = append(postCoins, coin.Symbol)
+		if len(coin.Sources) > 0 {
+			if postSources == nil {
+				postSources = make(map[string][]string)
+			}
+			postSources[coin.Symbol] = coin.Sources
+		}
+	}
+	record.CandidateCoins = postCoins
+	record.CandidateSources = postSources
+}
+
 // buildTradingContext builds trading context
 func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	// 1. Get account information
@@ -809,25 +849,33 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		at.logWarnf("⚠️ Store is nil, cannot get recent trades")
 	}
 
-	// 8. Get quantitative data (if enabled in strategy config)
+	// 8. Get quantitative data (if enabled in strategy config).
+	// P46 F-09: when AI500FunnelEnabled is active, candidateCoins holds up to
+	// ~35 Stage-1 symbols before Stage 2 prunes them to ~6; defer candidate
+	// QuantData queries to GetFullDecisionWithStrategy post-Stage-2 so we do
+	// not query ~29 Stage-2-rejected coins every cycle.
 	if strategyConfig.Indicators.EnableQuantData {
-		// Collect symbols to query (candidate coins + position coins)
+		// Collect symbols to query (candidate coins when funnel is off + position coins)
 		symbolsToQuery := make(map[string]bool)
-		for _, coin := range candidateCoins {
-			symbolsToQuery[coin.Symbol] = true
+		if !strategyConfig.CoinSource.AI500FunnelEnabled {
+			for _, coin := range candidateCoins {
+				symbolsToQuery[coin.Symbol] = true
+			}
 		}
 		for _, pos := range positionInfos {
 			symbolsToQuery[pos.Symbol] = true
 		}
 
-		symbols := make([]string, 0, len(symbolsToQuery))
-		for sym := range symbolsToQuery {
-			symbols = append(symbols, sym)
-		}
+		if len(symbolsToQuery) > 0 {
+			symbols := make([]string, 0, len(symbolsToQuery))
+			for sym := range symbolsToQuery {
+				symbols = append(symbols, sym)
+			}
 
-		logger.Infof("📊 [%s] Fetching quantitative data for %d symbols...", at.name, len(symbols))
-		ctx.QuantDataMap = at.strategyEngine.FetchQuantDataBatch(symbols)
-		logger.Infof("📊 [%s] Successfully fetched quantitative data for %d symbols", at.name, len(ctx.QuantDataMap))
+			logger.Infof("📊 [%s] Fetching quantitative data for %d symbols...", at.name, len(symbols))
+			ctx.QuantDataMap = at.strategyEngine.FetchQuantDataBatch(symbols)
+			logger.Infof("📊 [%s] Successfully fetched quantitative data for %d symbols", at.name, len(ctx.QuantDataMap))
+		}
 	}
 
 	// 9. Get OI ranking data (market-wide position changes)

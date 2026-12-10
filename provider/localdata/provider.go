@@ -16,6 +16,7 @@ type Repository interface {
 	SnapshotsNear(t time.Time) ([]store.MarketSnapshot, error)
 	LatestPool() ([]store.AI500PoolEntry, error)
 	FlowStatsSince(exchange, symbol string, since time.Time) ([]store.FlowStatsSnapshot, error)
+	FlowStatsWindowBatch(exchange string, symbols []string, since, until time.Time) (map[string][]store.FlowStatsSnapshot, error)
 }
 
 // Provider serves the local AI500 board, OI/price rankings and per-coin

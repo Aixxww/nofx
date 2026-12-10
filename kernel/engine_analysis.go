@@ -6,7 +6,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/mcp"
-	"nofx/provider/localdata"
+	"nofx/safe"
 	"nofx/store"
 	"regexp"
 	"strings"
@@ -122,6 +122,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 	pruneCandidateCoinsWithoutMarketData(ctx)
 	// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
 	applyP46Stage2Funnel(ctx, engine)
+	populateFunnelQuantData(ctx, engine)
 
 	// P38: nothing to decide — every candidate was dropped by the
 	// market-data/OI filters and there are no open positions to
@@ -289,34 +290,45 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	logger.Infof("📊 Strategy timeframes: %v, Primary: %s, Kline count: %d", timeframes, primaryTimeframe, klineCount)
 
 	// Build deduplicated fetch worklist: positions first, then candidates.
+	// Track both isPosition and isCandidate so an overlapping symbol that
+	// fails fetch retries once and records "market_data_fetch_failed" (F-02).
 	type fetchJob struct {
-		symbol     string
-		isPosition bool
+		symbol      string
+		isPosition  bool
+		isCandidate bool
 	}
 	positionSymbols := make(map[string]bool, len(ctx.Positions))
-	seen := make(map[string]bool, len(ctx.Positions)+len(ctx.CandidateCoins))
-	jobs := make([]fetchJob, 0, len(ctx.Positions)+len(ctx.CandidateCoins))
+	jobIdx := make(map[string]int, len(ctx.Positions)+len(ctx.CandidateCoins)+1)
+	jobs := make([]fetchJob, 0, len(ctx.Positions)+len(ctx.CandidateCoins)+1)
 
 	for _, pos := range ctx.Positions {
 		positionSymbols[pos.Symbol] = true
-		if !seen[pos.Symbol] {
-			seen[pos.Symbol] = true
+		if idx, exists := jobIdx[pos.Symbol]; exists {
+			jobs[idx].isPosition = true
+		} else {
+			jobIdx[pos.Symbol] = len(jobs)
 			jobs = append(jobs, fetchJob{symbol: pos.Symbol, isPosition: true})
 		}
 	}
 	for _, coin := range ctx.CandidateCoins {
-		if !seen[coin.Symbol] {
-			seen[coin.Symbol] = true
-			jobs = append(jobs, fetchJob{symbol: coin.Symbol, isPosition: false})
+		if idx, exists := jobIdx[coin.Symbol]; exists {
+			jobs[idx].isCandidate = true
+		} else {
+			jobIdx[coin.Symbol] = len(jobs)
+			jobs = append(jobs, fetchJob{symbol: coin.Symbol, isCandidate: true})
 		}
 	}
 	// P46-2: ensure BTCUSDT is fetched when the BTC regime gate is active.
-	if config.CoinSource.AI500FunnelEnabled && config.CoinSource.AI500FunnelBTCRegimeGate && !seen["BTCUSDT"] {
-		seen["BTCUSDT"] = true
-		jobs = append(jobs, fetchJob{symbol: "BTCUSDT", isPosition: true})
+	if config.CoinSource.AI500FunnelEnabled && config.CoinSource.AI500FunnelBTCRegimeGate {
+		if _, exists := jobIdx["BTCUSDT"]; !exists {
+			jobIdx["BTCUSDT"] = len(jobs)
+			jobs = append(jobs, fetchJob{symbol: "BTCUSDT"})
+		}
 	}
 
-	// P46-1: bounded concurrent multi-timeframe fetch across positions and candidates.
+	// P46-1 / F-02: bounded concurrent multi-timeframe fetch wrapped in safe.Must
+	// so any upstream parsing panic becomes a per-symbol fetch error rather than
+	// crashing the server process.
 	type fetchRes struct {
 		data *market.Data
 		err  error
@@ -326,21 +338,40 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	var wg sync.WaitGroup
 	for i, job := range jobs {
 		wg.Add(1)
-		go func(idx int, sym string) {
+		go func(idx int, jb fetchJob) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			data, err := fetchMarketDataFunc(sym, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
+
+			fetchOnce := func() (*market.Data, error) {
+				var d *market.Data
+				var e error
+				if pErr := safe.Must(func() {
+					d, e = fetchMarketDataFunc(jb.symbol, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
+				}); pErr != nil {
+					logger.Errorf("🔥 [P46] recovered panic fetching market data for %s: %v", jb.symbol, pErr)
+					return nil, pErr
+				}
+				return d, e
+			}
+
+			data, err := fetchOnce()
+			if err != nil && jb.isPosition && jb.isCandidate {
+				// Overlap parity with d36fea6d: a symbol in both Positions and
+				// CandidateCoins gets one retry for the candidate slot.
+				logger.Infof("⚠️  Failed to fetch market data for position %s: %v — retrying for candidate slot", jb.symbol, err)
+				data, err = fetchOnce()
+			}
 			results[idx] = fetchRes{data: data, err: err}
-		}(i, job.symbol)
+		}(i, job)
 	}
 	wg.Wait()
 
-	// P39: fetch-stage backstop for the OI value floor. The ai500
-	// selection screen already applied it before the limit; this net
-	// covers candidates from every other source, at the same
-	// strategy-configured value (default $5M).
-	oiFloorUSD := localdata.ResolveMinOIValueUSD(ai500SelectionParams(config.CoinSource).MinOIValueUSD)
+	// P39 / F-09: fetch-stage backstop for the OI value floor. Uses the exact
+	// same effective floor as Stage 1 ($8M when AI500FunnelEnabled is true and
+	// MinOIValueUSD is unset, $5M otherwise) so non-OI-sampled (#81+) symbols
+	// exempted in Stage 1 are verified against the identical threshold here.
+	oiFloorUSD := ai500SelectionParams(config.CoinSource).EffectiveMinOIValueUSD()
 
 	// Apply results deterministically in worklist order.
 	for i, job := range jobs {
@@ -348,13 +379,17 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 		if res.err != nil {
 			if job.isPosition {
 				logger.Infof("⚠️  Failed to fetch market data for position %s: %v", job.symbol, res.err)
-			} else {
+			}
+			if job.isCandidate {
 				logger.Infof("⚠️  Failed to fetch market data for %s: %v", job.symbol, res.err)
 				recordCandidateDrop(ctx, job.symbol, "market_data_fetch_failed")
 			}
+			if !job.isPosition && !job.isCandidate {
+				logger.Infof("⚠️  Failed to fetch auxiliary BTC regime data (%s): %v", job.symbol, res.err)
+			}
 			continue
 		}
-		if !job.isPosition && skipLowOpenInterest(job.symbol, res.data, positionSymbols[job.symbol], oiFloorUSD) {
+		if job.isCandidate && skipLowOpenInterest(job.symbol, res.data, positionSymbols[job.symbol], oiFloorUSD) {
 			recordCandidateDrop(ctx, job.symbol, "oi_below_threshold")
 			continue
 		}

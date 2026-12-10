@@ -112,6 +112,47 @@ func (s *MarketDataStore) FlowStatsSince(exchange, symbol string, since time.Tim
 	return rows, nil
 }
 
+// FlowStatsWindow returns one (exchange, symbol)'s flow rows within the closed
+// timestamp interval [since, until] (since <= ts <= until), oldest first (P46 F-06).
+func (s *MarketDataStore) FlowStatsWindow(exchange, symbol string, since, until time.Time) ([]FlowStatsSnapshot, error) {
+	var rows []FlowStatsSnapshot
+	err := s.db.Where("exchange = ? AND symbol = ? AND ts >= ? AND ts <= ?", exchange, symbol, since.Unix(), until.Unix()).
+		Order("ts ASC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to load bounded flow stats for %s/%s: %w", exchange, symbol, err)
+	}
+	return rows, nil
+}
+
+// FlowStatsWindowBatch returns flow rows across multiple symbols on one
+// exchange within the closed timestamp interval [since, until], grouped by
+// symbol with rows ordered oldest-first (P46 F-06).
+func (s *MarketDataStore) FlowStatsWindowBatch(exchange string, symbols []string, since, until time.Time) (map[string][]FlowStatsSnapshot, error) {
+	out := make(map[string][]FlowStatsSnapshot, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	sinceUnix, untilUnix := since.Unix(), until.Unix()
+	for start := 0; start < len(symbols); start += chunkSize {
+		end := start + chunkSize
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		var rows []FlowStatsSnapshot
+		err := s.db.Where("exchange = ? AND symbol IN ? AND ts >= ? AND ts <= ?",
+			exchange, symbols[start:end], sinceUnix, untilUnix).
+			Order("symbol ASC, ts ASC").Find(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to batch-load flow stats for %s: %w", exchange, err)
+		}
+		for _, r := range rows {
+			out[r.Symbol] = append(out[r.Symbol], r)
+		}
+	}
+	return out, nil
+}
+
 // FlowCVDAnchor returns the CVDQuote of the newest row for (exchange,
 // symbol) strictly before t that carries a CVD value — the continuation
 // point the kline-flow writer resumes its cumulative sum from. ok=false

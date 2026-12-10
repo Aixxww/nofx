@@ -131,11 +131,24 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 	}
 	c.FundingRate = data.FundingRate
 	c.FundingKnown = data.FundingRateKnown
-	if room, _, ok := computeRoomAndSqueeze(data, c, "long"); ok {
+	return c
+}
+
+// populateFunnelRoomCheck attaches P46-2 room_atr to checks for the candidate's
+// board side ("long" when empty). Invoked ONLY when AI500FunnelEnabled is true
+// so default-off prompts stay byte-identical to pre-P46 (F-01, F-05).
+func populateFunnelRoomCheck(data *market.Data, c *primaryChecks, boardSide string) {
+	if c == nil || !c.OK {
+		return
+	}
+	side := strings.ToLower(strings.TrimSpace(boardSide))
+	if side == "" {
+		side = "long"
+	}
+	if room, _, ok := computeRoomAndSqueeze(data, c, side); ok {
 		c.RoomATR = room
 		c.RoomKnown = true
 	}
-	return c
 }
 
 // tfAlignment reports whether price sits above the series' EMA20

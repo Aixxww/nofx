@@ -152,6 +152,26 @@ func ResolveMinOIValueUSD(v float64) float64 {
 	return v
 }
 
+// EffectiveMinOIValueUSD returns the effective OI floor in USDT for p,
+// raising the unset (0) default from $5M to $8M (FunnelDefaultMinOIValueUSD)
+// when FunnelMode is enabled while honoring explicit positive overrides and
+// negative disablement (P46 F-09). Shared by Stage 1 and the kernel fetch
+// backstop so symbols without pre-sampled snapshot OI (OpenInterestVal == nil,
+// rank #81+ by quote volume) are exempted in Stage 1 and checked against the
+// identical floor once live OI is fetched.
+func (p SelectionParams) EffectiveMinOIValueUSD() float64 {
+	if p.MinOIValueUSD < 0 {
+		return 0
+	}
+	if p.MinOIValueUSD > 0 {
+		return p.MinOIValueUSD
+	}
+	if p.FunnelMode {
+		return FunnelDefaultMinOIValueUSD
+	}
+	return DefaultMinOIValueUSD
+}
+
 // IsDefault reports whether the params reproduce today's behavior
 // exactly (global weights, pooled percentiles, both directions, no
 // pattern screens).
@@ -255,13 +275,10 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 	if limit <= 0 {
 		return nil
 	}
-	var funnelSide map[string]string
-	if params.FunnelMode {
-		current, funnelSide = filterSnapshotsForFunnel(current, priceDelta1hPct, oiDelta1hPct, flowHints, params)
-		if len(current) == 0 {
-			return nil
-		}
-	}
+	// P46 F-04: compute features, cross-sectional percentiles, top_gainer,
+	// overheated, and pattern tags on the FULL eligible universe BEFORE
+	// applying the Stage-1 funnel filter so production pattern/exclusion
+	// flags behave identically to non-funnel mode.
 	features := extractFeatures(current, priceDelta1hPct, oiDelta1hPct, DefaultScoreConfig.MinQuoteVolume)
 	if len(features) == 0 {
 		return nil
@@ -270,9 +287,33 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 	w := params.weights()
 	gainers := topGainerSymbols(features)
 
+	var funnelSide map[string]string
+	if params.FunnelMode {
+		_, funnelSide = filterSnapshotsForFunnel(current, priceDelta1hPct, oiDelta1hPct, flowHints, params)
+		if len(funnelSide) == 0 {
+			return nil
+		}
+	}
+
 	ranked := make([]rankedCoin, 0, len(features))
 	for i, f := range features {
-		score, ok := weightedScore(f, pcts, i, w)
+		var (
+			score float64
+			ok    bool
+		)
+		if funnelSide != nil {
+			side := funnelSide[f.symbol]
+			if side == "" {
+				continue
+			}
+			if side == "short" {
+				score, ok = funnelShortScore(f, pcts, i, w)
+			} else {
+				score, ok = weightedScore(f, pcts, i, w)
+			}
+		} else {
+			score, ok = weightedScore(f, pcts, i, w)
+		}
 		if !ok {
 			continue
 		}
@@ -307,12 +348,11 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 		return ranked[a].symbol < ranked[b].symbol
 	})
 
-	// P39: the OI value floor runs as a screen at selection time
-	// (before the limit), replacing the kernel's former hard-coded
-	// $15M fetch-stage skip — slots refill from passing coins instead
-	// of being wasted on candidates the prompt would never see.
-	// Unsampled OI (nil) is exempt, mirroring the kernel backstop.
-	if floor := ResolveMinOIValueUSD(params.MinOIValueUSD); floor > 0 {
+	// P39 / F-09: the OI value floor runs as a screen at selection time
+	// (before the limit), using EffectiveMinOIValueUSD ($8M default under
+	// FunnelMode, $5M default otherwise). Unsampled OI (nil) is exempt,
+	// mirroring the kernel fetch-stage backstop.
+	if floor := params.EffectiveMinOIValueUSD(); floor > 0 {
 		kept := ranked[:0]
 		dropped := 0
 		for _, c := range ranked {
@@ -420,20 +460,29 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 			used[c.symbol] = true
 		}
 		shorts := 0
-		for i := len(ranked) - 1; i >= 0 && shorts < shortN; i-- {
-			c := ranked[i]
-			if used[c.symbol] {
-				continue
-			}
-			if funnelSide != nil {
-				if funnelSide[c.symbol] != "short" {
+		if funnelSide != nil {
+			// P46 F-05: funnel shorts carry direction-aware funnelShortScore
+			// sorted best-first, so walk forward to select highest-quality
+			// distribution / downtrend shorts first.
+			for _, c := range ranked {
+				if shorts >= shortN {
+					break
+				}
+				if used[c.symbol] || funnelSide[c.symbol] != "short" {
 					continue
 				}
-			} else if c.mom24Raw >= 0 {
-				continue
+				out = append(out, toSelected(c, "short"))
+				shorts++
 			}
-			out = append(out, toSelected(c, "short"))
-			shorts++
+		} else {
+			for i := len(ranked) - 1; i >= 0 && shorts < shortN; i-- {
+				c := ranked[i]
+				if used[c.symbol] || c.mom24Raw >= 0 {
+					continue
+				}
+				out = append(out, toSelected(c, "short"))
+				shorts++
+			}
 		}
 		return out
 	default: // both

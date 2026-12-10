@@ -109,4 +109,17 @@ func TestGetEffectiveCoinCount(t *testing.T) {
 	if got := config.getEffectiveCoinCount(); got != 5 {
 		t.Errorf("ai500 coin count = %d, want 5", got)
 	}
+
+	// P46 F-09: when AI500FunnelEnabled is true, EstimateTokens / getEffectiveCoinCount
+	// uses AI500FunnelPromptLimit (defaulting to DefaultAI500FunnelPromptLimit = 6).
+	config.CoinSource.AI500Limit = 3
+	config.CoinSource.AI500FunnelEnabled = true
+	config.CoinSource.AI500FunnelPromptLimit = 0
+	if got := config.getEffectiveCoinCount(); got != DefaultAI500FunnelPromptLimit {
+		t.Errorf("funnel default coin count = %d, want %d", got, DefaultAI500FunnelPromptLimit)
+	}
+	config.CoinSource.AI500FunnelPromptLimit = 9
+	if got := config.getEffectiveCoinCount(); got != 9 {
+		t.Errorf("funnel custom coin count = %d, want 9", got)
+	}
 }

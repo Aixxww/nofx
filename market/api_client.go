@@ -1,6 +1,7 @@
 package market
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,21 +9,104 @@ import (
 	"net/http"
 	"nofx/hook"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	baseURL = "https://fapi.binance.com"
+
+	// marketBinanceMinInterval paces public fapi.binance.com calls from the
+	// market fetch path to 4 req/s (250ms minimum spacing). Alongside
+	// localdata.Service's 5 req/s background refresh loop, aggregate egress
+	// stays strictly under the codebase's documented 10 req/s HTTP-418 IP-ban
+	// ceiling (P46 F-02).
+	marketBinanceMinInterval = 250 * time.Millisecond
+
+	// marketMaxIdleConnsPerHost sizes connection pooling across concurrent
+	// market-data workers (http.DefaultTransport defaults to only 2).
+	marketMaxIdleConnsPerHost = 16
 )
+
+// binanceRateLimiter enforces minimum spacing between requests hitting
+// fapi.binance.com across all concurrent market-data workers (P46 F-02).
+type binanceRateLimiter struct {
+	mu       sync.Mutex
+	interval time.Duration
+	last     time.Time
+}
+
+func (r *binanceRateLimiter) wait(ctx context.Context) error {
+	if r == nil || r.interval <= 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.last.IsZero() {
+		if d := r.interval - time.Since(r.last); d > 0 {
+			timer := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	r.last = time.Now()
+	return nil
+}
+
+type binancePacingTransport struct {
+	base    http.RoundTripper
+	limiter *binanceRateLimiter
+}
+
+func (t *binancePacingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.limiter != nil && req != nil && req.URL != nil && strings.EqualFold(req.URL.Hostname(), "fapi.binance.com") {
+		if err := t.limiter.wait(req.Context()); err != nil {
+			return nil, err
+		}
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+var (
+	sharedBinanceLimiter    = &binanceRateLimiter{interval: marketBinanceMinInterval}
+	sharedBinanceHTTPClient = newSharedBinanceHTTPClient()
+)
+
+func newSharedBinanceHTTPClient() *http.Client {
+	var base http.RoundTripper = http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := dt.Clone()
+		if cloned.MaxIdleConns < 64 {
+			cloned.MaxIdleConns = 64
+		}
+		cloned.MaxIdleConnsPerHost = marketMaxIdleConnsPerHost
+		cloned.IdleConnTimeout = 90 * time.Second
+		base = cloned
+	}
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &binancePacingTransport{
+			base:    base,
+			limiter: sharedBinanceLimiter,
+		},
+	}
+}
 
 type APIClient struct {
 	client *http.Client
 }
 
 func NewAPIClient() *APIClient {
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
+	client := sharedBinanceHTTPClient
 
 	hookRes := hook.HookExec[hook.SetHttpClientResult](hook.SET_HTTP_CLIENT, client)
 	if hookRes != nil && hookRes.Error() == nil {
@@ -100,6 +184,28 @@ func (c *APIClient) GetKlines(symbol, interval string, limit int) ([]Kline, erro
 	return klines, nil
 }
 
+func klineElemFloat(v interface{}) (float64, error) {
+	switch val := v.(type) {
+	case float64:
+		return val, nil
+	case string:
+		return strconv.ParseFloat(val, 64)
+	default:
+		return 0, fmt.Errorf("unexpected numeric kline element %T", v)
+	}
+}
+
+func klineElemStringFloat(v interface{}) (float64, error) {
+	switch val := v.(type) {
+	case string:
+		return strconv.ParseFloat(val, 64)
+	case float64:
+		return val, nil
+	default:
+		return 0, fmt.Errorf("unexpected string-float kline element %T", v)
+	}
+}
+
 func parseKline(kr KlineResponse) (Kline, error) {
 	var kline Kline
 
@@ -107,18 +213,62 @@ func parseKline(kr KlineResponse) (Kline, error) {
 		return kline, fmt.Errorf("invalid kline data")
 	}
 
-	// Parse each field
-	kline.OpenTime = int64(kr[0].(float64))
-	kline.Open, _ = strconv.ParseFloat(kr[1].(string), 64)
-	kline.High, _ = strconv.ParseFloat(kr[2].(string), 64)
-	kline.Low, _ = strconv.ParseFloat(kr[3].(string), 64)
-	kline.Close, _ = strconv.ParseFloat(kr[4].(string), 64)
-	kline.Volume, _ = strconv.ParseFloat(kr[5].(string), 64)
-	kline.CloseTime = int64(kr[6].(float64))
-	kline.QuoteVolume, _ = strconv.ParseFloat(kr[7].(string), 64)
-	kline.Trades = int(kr[8].(float64))
-	kline.TakerBuyBaseVolume, _ = strconv.ParseFloat(kr[9].(string), 64)
-	kline.TakerBuyQuoteVolume, _ = strconv.ParseFloat(kr[10].(string), 64)
+	openTime, err := klineElemFloat(kr[0])
+	if err != nil {
+		return kline, fmt.Errorf("openTime: %w", err)
+	}
+	openPrice, err := klineElemStringFloat(kr[1])
+	if err != nil {
+		return kline, fmt.Errorf("open: %w", err)
+	}
+	highPrice, err := klineElemStringFloat(kr[2])
+	if err != nil {
+		return kline, fmt.Errorf("high: %w", err)
+	}
+	lowPrice, err := klineElemStringFloat(kr[3])
+	if err != nil {
+		return kline, fmt.Errorf("low: %w", err)
+	}
+	closePrice, err := klineElemStringFloat(kr[4])
+	if err != nil {
+		return kline, fmt.Errorf("close: %w", err)
+	}
+	vol, err := klineElemStringFloat(kr[5])
+	if err != nil {
+		return kline, fmt.Errorf("volume: %w", err)
+	}
+	closeTime, err := klineElemFloat(kr[6])
+	if err != nil {
+		return kline, fmt.Errorf("closeTime: %w", err)
+	}
+	quoteVol, err := klineElemStringFloat(kr[7])
+	if err != nil {
+		return kline, fmt.Errorf("quoteVolume: %w", err)
+	}
+	trades, err := klineElemFloat(kr[8])
+	if err != nil {
+		return kline, fmt.Errorf("trades: %w", err)
+	}
+	takerBase, err := klineElemStringFloat(kr[9])
+	if err != nil {
+		return kline, fmt.Errorf("takerBuyBase: %w", err)
+	}
+	takerQuote, err := klineElemStringFloat(kr[10])
+	if err != nil {
+		return kline, fmt.Errorf("takerBuyQuote: %w", err)
+	}
+
+	kline.OpenTime = int64(openTime)
+	kline.Open = openPrice
+	kline.High = highPrice
+	kline.Low = lowPrice
+	kline.Close = closePrice
+	kline.Volume = vol
+	kline.CloseTime = int64(closeTime)
+	kline.QuoteVolume = quoteVol
+	kline.Trades = int(trades)
+	kline.TakerBuyBaseVolume = takerBase
+	kline.TakerBuyQuoteVolume = takerQuote
 
 	return kline, nil
 }

@@ -114,3 +114,42 @@ func TestFlowCVDAnchorAndPrune(t *testing.T) {
 		t.Fatalf("rows after prune = %+v", rows)
 	}
 }
+
+func TestFlowStatsWindowAndBatchUpperBound(t *testing.T) {
+	s := newMarketDataStore(t)
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var rows []FlowStatsSnapshot
+	for _, off := range []time.Duration{-60 * time.Minute, -30 * time.Minute, 0, 5 * time.Minute, 10 * time.Minute} {
+		r1 := flowRow("binance", "SOLUSDT", t0.Add(off))
+		r1.NetFlowQuote = f64(100)
+		r2 := flowRow("binance", "AVAXUSDT", t0.Add(off))
+		r2.NetFlowQuote = f64(200)
+		rows = append(rows, r1, r2)
+	}
+	if err := s.SaveFlowStats(rows, FlowStatsComputedColumns); err != nil {
+		t.Fatalf("SaveFlowStats: %v", err)
+	}
+
+	win, err := s.FlowStatsWindow("binance", "SOLUSDT", t0.Add(-time.Hour), t0)
+	if err != nil {
+		t.Fatalf("FlowStatsWindow: %v", err)
+	}
+	if len(win) != 3 || win[len(win)-1].Ts != t0.Unix() {
+		t.Fatalf("FlowStatsWindow leaked future rows or missed boundary: %+v", win)
+	}
+
+	batch, err := s.FlowStatsWindowBatch("binance", []string{"SOLUSDT", "AVAXUSDT"}, t0.Add(-time.Hour), t0)
+	if err != nil {
+		t.Fatalf("FlowStatsWindowBatch: %v", err)
+	}
+	if len(batch["SOLUSDT"]) != 3 || len(batch["AVAXUSDT"]) != 3 {
+		t.Fatalf("FlowStatsWindowBatch counts = %d / %d, want 3 / 3", len(batch["SOLUSDT"]), len(batch["AVAXUSDT"]))
+	}
+	for _, sym := range []string{"SOLUSDT", "AVAXUSDT"} {
+		for _, r := range batch[sym] {
+			if r.Ts > t0.Unix() {
+				t.Fatalf("future row %d > %d leaked for %s", r.Ts, t0.Unix(), sym)
+			}
+		}
+	}
+}
