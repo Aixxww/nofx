@@ -160,7 +160,7 @@ func (s *PositionLifecycleStore) OpenBySymbolSide(traderID, symbol, side string)
 	var lc PositionLifecycle
 	err := s.db.Where("trader_id = ? AND symbol = ? AND side = ? AND state = ?",
 		traderID, symbol, side, LifecycleStateOpen).
-		Order("created_at ASC").First(&lc).Error
+		Order("created_at DESC, id DESC").First(&lc).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}

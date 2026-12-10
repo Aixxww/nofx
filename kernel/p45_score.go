@@ -30,8 +30,9 @@ import (
 //   - +6 strong_breakout tag.
 //   - Volume points are playbook-conditional (P42.5): breakout
 //     wants expansion (>= 1.5 → +5); pullback wants quiet (< 0.6 →
-//     +5) or normal (0.6–1.0 → +3). A chase-band ratio (1.0–1.5) on
-//     a pullback, or a sub-1.0 ratio on a breakout, is a soft fail.
+//     +5) or normal (0.6–1.0 → +3). A chase-or-distribution ratio
+//     (>= 1.0) on a pullback, or a non-expansion ratio (< 1.5) on a
+//     breakout, is a soft fail.
 //   - +4 when 1h and 4h OI changes are both > 0 (unknown OI scores
 //     nothing, either way).
 //   - +3 when dist_to_ema20 sits in the playbook's home band
@@ -41,12 +42,11 @@ import (
 //     entry) / (entry − swing low) on the primary timeframe — the
 //     only R:R the kernel can compute without trusting the model's
 //     own target.
-//   - −5 when exactly ONE soft condition fails (the rubric's H8
-//     arithmetic; two or more soft fails are a prompt-side wait,
-//     the code score simply doesn't subtract further).
+//   - −5 per soft condition failure (monotonic: −5 * softFails when
+//     softFails >= 1).
 
 func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64) (int, bool) {
-	if checks == nil || !checks.OK || meta == nil || entryPrice <= 0 {
+	if checks == nil || !checks.OK || !checks.HTFOK || meta == nil || entryPrice <= 0 {
 		return 0, false
 	}
 	breakout := false
@@ -78,10 +78,10 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 		score += 5
 	case !breakout && vol >= 0.6 && vol < 1.0:
 		score += 3
-	case breakout && vol < 1.0:
-		softFails++ // breakout without expansion
-	case !breakout && vol >= 1.0 && vol < 1.5:
-		softFails++ // chase-band volume on a pullback
+	case breakout && vol < 1.5:
+		softFails++ // breakout without expansion (covers <1.0 and 1.0..1.5)
+	case !breakout && vol >= 1.0:
+		softFails++ // chase or distribution volume on a pullback (covers 1.0..1.5 and >=1.5)
 	}
 	if checks.OIChange1h != nil && checks.OIChange4h != nil && *checks.OIChange1h > 0 && *checks.OIChange4h > 0 {
 		score += 4
@@ -103,8 +103,8 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 			score += 3
 		}
 	}
-	if softFails == 1 {
-		score -= 5
+	if softFails >= 1 {
+		score -= 5 * softFails
 	}
 	if score < 0 {
 		score = 0

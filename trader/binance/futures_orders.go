@@ -2,15 +2,22 @@ package binance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"nofx/logger"
 	"nofx/trader/execution"
 	"nofx/trader/types"
 	"strconv"
+	"strings"
 
 	"github.com/adshao/go-binance/v2/futures"
 )
+
+// ErrStopListFailed indicates that CancelStopLossOrders /
+// CancelStopLossOrdersForSide failed while querying open orders before
+// cancelling anything (D-04: the prior working stop is still intact).
+var ErrStopListFailed = errors.New("failed to list open stop orders")
 
 // OpenLong opens a long position
 func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) (map[string]interface{}, error) {
@@ -59,6 +66,7 @@ func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) 
 
 	logger.Infof("✓ Opened long position successfully: %s quantity: %s", symbol, quantityStr)
 	logger.Infof("  Order ID: %d", order.OrderID)
+	t.InvalidatePositionCache()
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
@@ -114,6 +122,7 @@ func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int)
 
 	logger.Infof("✓ Opened short position successfully: %s quantity: %s", symbol, quantityStr)
 	logger.Infof("  Order ID: %d", order.OrderID)
+	t.InvalidatePositionCache()
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
@@ -124,8 +133,10 @@ func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int)
 
 // CloseLong closes a long position
 func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]interface{}, error) {
-	// If quantity is 0, get current position quantity
+	// If quantity is 0, get current position quantity from a fresh book
+	// read so a 15s cached position cannot cause an over/duplicate close.
 	if quantity == 0 {
+		t.InvalidatePositionCache()
 		positions, err := t.GetPositions()
 		if err != nil {
 			return nil, err
@@ -164,6 +175,7 @@ func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]i
 	}
 
 	logger.Infof("✓ Closed long position successfully: %s quantity: %s", symbol, quantityStr)
+	t.InvalidatePositionCache()
 
 	// After closing position, cancel all pending orders for this symbol (stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
@@ -179,8 +191,10 @@ func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]i
 
 // CloseShort closes a short position
 func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]interface{}, error) {
-	// If quantity is 0, get current position quantity
+	// If quantity is 0, get current position quantity from a fresh book
+	// read so a 15s cached position cannot cause an over/duplicate close.
 	if quantity == 0 {
+		t.InvalidatePositionCache()
 		positions, err := t.GetPositions()
 		if err != nil {
 			return nil, err
@@ -219,6 +233,7 @@ func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]
 	}
 
 	logger.Infof("✓ Closed short position successfully: %s quantity: %s", symbol, quantityStr)
+	t.InvalidatePositionCache()
 
 	// After closing position, cancel all pending orders for this symbol (stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
@@ -235,62 +250,82 @@ func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]
 // CancelStopLossOrders cancels only stop-loss orders (doesn't affect take-profit orders)
 // Now uses both legacy API and new Algo Order API
 func (t *FuturesTrader) CancelStopLossOrders(symbol string) error {
+	return t.CancelStopLossOrdersForSide(symbol, "")
+}
+
+// CancelStopLossOrdersForSide cancels stop-loss orders (legacy + Algo),
+// optionally filtered by positionSide ("LONG", "SHORT", or "" for all).
+// D-04: lists both legacy and Algo orders BEFORE cancelling anything
+// and returns an error wrapping ErrStopListFailed if either list fails,
+// or an error if any matching order fails to cancel.
+func (t *FuturesTrader) CancelStopLossOrdersForSide(symbol, positionSide string) error {
+	wantSide := strings.ToUpper(strings.TrimSpace(positionSide))
+	matchesSide := func(orderPosSide string) bool {
+		if wantSide == "" {
+			return true
+		}
+		ps := strings.ToUpper(strings.TrimSpace(orderPosSide))
+		return ps == "" || ps == "BOTH" || ps == wantSide
+	}
+
+	orders, err := t.client.NewListOpenOrdersService().
+		Symbol(symbol).
+		Do(context.Background())
+	if err != nil {
+		return fmt.Errorf("%w (legacy %s): %v", ErrStopListFailed, symbol, err)
+	}
+
+	algoOrders, err := t.client.NewListOpenAlgoOrdersService().
+		Symbol(symbol).
+		Do(context.Background())
+	if err != nil {
+		return fmt.Errorf("%w (algo %s): %v", ErrStopListFailed, symbol, err)
+	}
+
 	canceledCount := 0
 	var cancelErrors []error
 
 	// 1. Cancel legacy stop-loss orders
-	orders, err := t.client.NewListOpenOrdersService().
-		Symbol(symbol).
-		Do(context.Background())
+	for _, order := range orders {
+		orderType := string(order.Type)
 
-	if err == nil {
-		for _, order := range orders {
-			orderType := string(order.Type)
+		// Only cancel stop-loss orders (don't cancel take-profit orders)
+		// Use string comparison since OrderType constants were removed in v2.8.9
+		if (orderType == "STOP_MARKET" || orderType == "STOP") && matchesSide(string(order.PositionSide)) {
+			_, err := t.client.NewCancelOrderService().
+				Symbol(symbol).
+				OrderID(order.OrderID).
+				Do(context.Background())
 
-			// Only cancel stop-loss orders (don't cancel take-profit orders)
-			// Use string comparison since OrderType constants were removed in v2.8.9
-			if orderType == "STOP_MARKET" || orderType == "STOP" {
-				_, err := t.client.NewCancelOrderService().
-					Symbol(symbol).
-					OrderID(order.OrderID).
-					Do(context.Background())
-
-				if err != nil {
-					errMsg := fmt.Sprintf("Order ID %d: %v", order.OrderID, err)
-					cancelErrors = append(cancelErrors, fmt.Errorf("%s", errMsg))
-					logger.Infof("  ⚠ Failed to cancel legacy stop-loss order: %s", errMsg)
-					continue
-				}
-
-				canceledCount++
-				logger.Infof("  ✓ Canceled legacy stop-loss order (Order ID: %d, Type: %s, Side: %s)", order.OrderID, orderType, order.PositionSide)
+			if err != nil {
+				errMsg := fmt.Sprintf("Order ID %d: %v", order.OrderID, err)
+				cancelErrors = append(cancelErrors, fmt.Errorf("%s", errMsg))
+				logger.Infof("  ⚠ Failed to cancel legacy stop-loss order: %s", errMsg)
+				continue
 			}
+
+			canceledCount++
+			logger.Infof("  ✓ Canceled legacy stop-loss order (Order ID: %d, Type: %s, Side: %s)", order.OrderID, orderType, order.PositionSide)
 		}
 	}
 
 	// 2. Cancel Algo stop-loss orders
-	algoOrders, err := t.client.NewListOpenAlgoOrdersService().
-		Symbol(symbol).
-		Do(context.Background())
+	for _, algoOrder := range algoOrders {
+		// Only cancel stop-loss orders
+		if (algoOrder.OrderType == futures.AlgoOrderTypeStopMarket || algoOrder.OrderType == futures.AlgoOrderTypeStop) && matchesSide(string(algoOrder.PositionSide)) {
+			_, err := t.client.NewCancelAlgoOrderService().
+				AlgoID(algoOrder.AlgoId).
+				Do(context.Background())
 
-	if err == nil {
-		for _, algoOrder := range algoOrders {
-			// Only cancel stop-loss orders
-			if algoOrder.OrderType == futures.AlgoOrderTypeStopMarket || algoOrder.OrderType == futures.AlgoOrderTypeStop {
-				_, err := t.client.NewCancelAlgoOrderService().
-					AlgoID(algoOrder.AlgoId).
-					Do(context.Background())
-
-				if err != nil {
-					errMsg := fmt.Sprintf("Algo ID %d: %v", algoOrder.AlgoId, err)
-					cancelErrors = append(cancelErrors, fmt.Errorf("%s", errMsg))
-					logger.Infof("  ⚠ Failed to cancel Algo stop-loss order: %s", errMsg)
-					continue
-				}
-
-				canceledCount++
-				logger.Infof("  ✓ Canceled Algo stop-loss order (Algo ID: %d, Type: %s)", algoOrder.AlgoId, algoOrder.OrderType)
+			if err != nil {
+				errMsg := fmt.Sprintf("Algo ID %d: %v", algoOrder.AlgoId, err)
+				cancelErrors = append(cancelErrors, fmt.Errorf("%s", errMsg))
+				logger.Infof("  ⚠ Failed to cancel Algo stop-loss order: %s", errMsg)
+				continue
 			}
+
+			canceledCount++
+			logger.Infof("  ✓ Canceled Algo stop-loss order (Algo ID: %d, Type: %s)", algoOrder.AlgoId, algoOrder.OrderType)
 		}
 	}
 
@@ -300,9 +335,8 @@ func (t *FuturesTrader) CancelStopLossOrders(symbol string) error {
 		logger.Infof("  ✓ Canceled %d stop-loss order(s) for %s", canceledCount, symbol)
 	}
 
-	// If all cancellations failed, return error
-	if len(cancelErrors) > 0 && canceledCount == 0 {
-		return fmt.Errorf("failed to cancel stop-loss orders: %v", cancelErrors)
+	if len(cancelErrors) > 0 {
+		return fmt.Errorf("failed to cancel stop-loss orders for %s: %v", symbol, cancelErrors)
 	}
 
 	return nil

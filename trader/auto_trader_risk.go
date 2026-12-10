@@ -65,9 +65,16 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		return
 	}
 
-	// P44 shadow housekeeping (audit F-11): drop simulation state
-	// for positions that have left the book.
-	if len(at.protectorShadowState) > 0 {
+	// Reconcile lifecycle rows against the book and the live positions
+	// BEFORE peak/protector/stagnation evaluation (D-07): ensures
+	// newly filled intents are open before peak persistence and any
+	// closed row clears its stale peakPnLCache entry first.
+	at.syncLifecycles(positions)
+
+	// P44/P45 shadow and partial-guard housekeeping (audit F-11, D-09):
+	// prune whenever any tracked map has entries/exceeds bounds, even
+	// when protectorShadowState itself is empty.
+	if len(at.protectorShadowState) > 0 || len(at.protectorShadowSeen) > 512 || len(at.stagnationShadowSeen) > 512 || len(at.protectorPartialDone) > 0 {
 		liveKeys := make(map[string]bool, len(positions))
 		for _, pos := range positions {
 			if s, _ := pos["symbol"].(string); s != "" {
@@ -118,25 +125,23 @@ func (at *AutoTrader) checkPositionDrawdown() {
 
 		// Get historical peak profit for this position
 		at.peakPnLCacheMutex.RLock()
-		peakPnLPct, exists := at.peakPnLCache[posKey]
+		prevPeak, exists := at.peakPnLCache[posKey]
 		at.peakPnLCacheMutex.RUnlock()
 
-		if !exists {
-			// If no historical peak record, use current P&L as initial value
+		peakImproved := !exists || currentPnLPct > prevPeak
+		peakPnLPct := prevPeak
+		if peakImproved {
 			peakPnLPct = currentPnLPct
-			at.UpdatePeakPnL(symbol, side, currentPnLPct)
-		} else {
-			// Update peak cache
 			at.UpdatePeakPnL(symbol, side, currentPnLPct)
 		}
 
-		// Persist the peak into the position's lifecycle row (P9a) so a
-		// restart resumes from the stored peak instead of re-arming from
-		// the current tick. Only writes when the peak actually moved.
-		at.peakPnLCacheMutex.RLock()
-		persistedPeak := at.peakPnLCache[posKey]
-		at.peakPnLCacheMutex.RUnlock()
-		at.persistLifecyclePeak(symbol, side, persistedPeak, pricePnLPct, markPrice)
+		// Persist the peak into the position's lifecycle row (P9a) ONLY
+		// when THIS tick's currentPnLPct set a new peak (D-07), so a
+		// prior tick's cached ROE is never paired with a later tick's
+		// underwater markPrice.
+		if peakImproved && currentPnLPct > 0 {
+			at.persistLifecyclePeak(symbol, side, currentPnLPct, pricePnLPct, markPrice)
+		}
 
 		// Calculate drawdown (magnitude of decline from peak)
 		var drawdownPct float64
@@ -173,21 +178,33 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		// P44 profit protector (R-denominated partial + breakeven +
 		// trail). Runs on this monitor's tick, outside the LLM
 		// throttle; disabled unless the strategy opts in.
+		stagPos := pos
 		if pp, ok := at.protectorConfig(); ok {
-			at.checkProtector(pos, pp)
+			closed, updatedQty := at.checkProtector(pos, pp)
+			if closed {
+				continue
+			}
+			if updatedQty > 0 && updatedQty != quantity {
+				cp := make(map[string]interface{}, len(pos))
+				for k, v := range pos {
+					cp[k] = v
+				}
+				if strings.EqualFold(side, "short") {
+					cp["positionAmt"] = -updatedQty
+				} else {
+					cp["positionAmt"] = updatedQty
+				}
+				stagPos = cp
+			}
 		}
 
 		// P45/P1-2 stagnation exit: positions that never developed
 		// get their stop tightened to a floor (or a market exit when
 		// already through it). Same tick, after the protector.
 		if sp, ok := at.stagnationConfig(); ok {
-			at.checkStagnation(pos, sp)
+			at.checkStagnation(stagPos, sp)
 		}
 	}
-
-	// Reconcile lifecycle rows against the book and the live positions we
-	// just read (fills, closes, adoptions, intent expiry) — P9a.
-	at.syncLifecycles(positions)
 }
 
 // emergencyClosePosition emergency close position function
@@ -209,6 +226,7 @@ func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
 		return fmt.Errorf("unknown position direction: %s", side)
 	}
 
+	at.invalidatePositionCache()
 	return nil
 }
 
@@ -247,8 +265,8 @@ func (at *AutoTrader) ClearPeakPnLCache(symbol, side string) {
 	at.peakPnLCacheMutex.Lock()
 	defer at.peakPnLCacheMutex.Unlock()
 
-	posKey := symbol + "_" + side
-	delete(at.peakPnLCache, posKey)
+	delete(at.peakPnLCache, symbol+"_"+strings.ToLower(side))
+	delete(at.peakPnLCache, symbol+"_"+side)
 }
 
 // ============================================================================
@@ -333,6 +351,7 @@ func (at *AutoTrader) enforceMinPositionSize(positionSizeUSD float64) error {
 	if positionSizeUSD < minSize {
 		return fmt.Errorf("❌ [RISK CONTROL] Position %.2f USDT below minimum (%.2f USDT)", positionSizeUSD, minSize)
 	}
+	at.invalidatePositionCache()
 	return nil
 }
 
@@ -350,6 +369,7 @@ func (at *AutoTrader) enforceMaxPositions(currentPositionCount int) error {
 	if currentPositionCount >= maxPositions {
 		return fmt.Errorf("❌ [RISK CONTROL] Already at max positions (%d/%d)", currentPositionCount, maxPositions)
 	}
+	at.invalidatePositionCache()
 	return nil
 }
 

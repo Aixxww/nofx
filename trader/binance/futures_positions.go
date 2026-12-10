@@ -325,6 +325,34 @@ func (t *FuturesTrader) GetSymbolTickSize(symbol string) (float64, int, error) {
 	return 0, 0, fmt.Errorf("tick size not found for symbol %s", symbol)
 }
 
+// GetSymbolStepSize returns the symbol's LOT_SIZE stepSize (D-05).
+// Any failure — transport error, unknown symbol, missing or unparsable
+// filter — is an error so callers can fail closed rather than emitting
+// off-step partial quantities.
+func (t *FuturesTrader) GetSymbolStepSize(symbol string) (float64, error) {
+	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	if err != nil {
+		return 0, fmt.Errorf("failed to get trading rules: %w", err)
+	}
+
+	for _, s := range exchangeInfo.Symbols {
+		if s.Symbol == symbol {
+			for _, filter := range s.Filters {
+				if filter["filterType"] == "LOT_SIZE" {
+					stepText, _ := filter["stepSize"].(string)
+					step, perr := strconv.ParseFloat(stepText, 64)
+					if perr != nil || step <= 0 {
+						return 0, fmt.Errorf("invalid step size %q for symbol %s", stepText, symbol)
+					}
+					return step, nil
+				}
+			}
+		}
+	}
+
+	return 0, fmt.Errorf("step size not found for symbol %s", symbol)
+}
+
 // FormatPrice formats price to correct precision
 func (t *FuturesTrader) FormatPrice(symbol string, price float64) (string, error) {
 	precision, err := t.GetSymbolPricePrecision(symbol)

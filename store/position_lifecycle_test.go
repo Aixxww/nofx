@@ -121,3 +121,32 @@ func TestLifecycleAdoptedAndFailed(t *testing.T) {
 		t.Fatalf("active set wrong: %v", active)
 	}
 }
+
+func TestOpenBySymbolSideReturnsNewest(t *testing.T) {
+	s := newLifecycleStore(t)
+
+	older := &PositionLifecycle{
+		TraderID: "trader-1", Symbol: "EDENUSDT", Side: "LONG",
+		EntryPrice: 1.0, Quantity: 10, EntryTime: time.Now().UTC().Add(-2 * time.Hour).UnixMilli(),
+	}
+	if err := s.CreateAdopted(older); err != nil {
+		t.Fatalf("create older: %v", err)
+	}
+	s.db.Model(&PositionLifecycle{}).Where("id = ?", older.ID).Update("created_at", time.Now().UTC().Add(-2*time.Hour))
+
+	newer := &PositionLifecycle{
+		TraderID: "trader-1", Symbol: "EDENUSDT", Side: "LONG",
+		EntryPrice: 2.0, Quantity: 20, EntryTime: time.Now().UTC().UnixMilli(),
+	}
+	if err := s.CreateAdopted(newer); err != nil {
+		t.Fatalf("create newer: %v", err)
+	}
+
+	got, err := s.OpenBySymbolSide("trader-1", "EDENUSDT", "LONG")
+	if err != nil || got == nil {
+		t.Fatalf("OpenBySymbolSide: got=%v err=%v", got, err)
+	}
+	if got.ID != newer.ID {
+		t.Fatalf("OpenBySymbolSide returned ID %d (entry=%.1f), want newest ID %d (entry=%.1f)", got.ID, got.EntryPrice, newer.ID, newer.EntryPrice)
+	}
+}

@@ -165,3 +165,79 @@ func TestPersistAndHydratePeak(t *testing.T) {
 		t.Fatalf("peak not hydrated after restart: cache=%v", fresh.peakPnLCache)
 	}
 }
+
+// D-07: closing a lifecycle row clears peakPnLCache so a later trade on the
+// same symbol+side does not inherit the old trade's peak.
+func TestPeakCacheClearedOnLifecycleClose(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	at.peakPnLCache = map[string]float64{"BTCUSDT_long": 45.0}
+	at.protectorPartialDone = map[int64]bool{}
+
+	lc := &store.PositionLifecycle{
+		TraderID: "trader-1", Symbol: "BTCUSDT", Side: "LONG",
+		EntryPrice: 60000, Quantity: 0.5, EntryTime: time.Now().UTC().UnixMilli(),
+	}
+	if err := at.store.Lifecycle().CreateAdopted(lc); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	at.protectorPartialDone[lc.ID] = true
+
+	// Empty (non-nil) live slice: adopted row is missing from live book -> closed_external.
+	at.syncLifecycles([]map[string]interface{}{})
+
+	at.peakPnLCacheMutex.RLock()
+	_, stillCached := at.peakPnLCache["BTCUSDT_long"]
+	at.peakPnLCacheMutex.RUnlock()
+	if stillCached {
+		t.Fatal("expected BTCUSDT_long cleared from peakPnLCache on lifecycle close")
+	}
+	if at.protectorPartialDone[lc.ID] {
+		t.Fatal("expected protectorPartialDone cleared on lifecycle close")
+	}
+}
+
+// D-07: tick 1 spikes while intent is not yet open (populating peakPnLCache);
+// tick 2 fills the intent when mark is underwater. PeakPrice must NOT be
+// poisoned with tick 2's underwater markPrice.
+func TestCheckPositionDrawdownDoesNotPoisonPeakPriceWithUnderwaterMark(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	at.peakPnLCache = make(map[string]float64)
+	mock := &p45MockTrader{
+		positions: []map[string]interface{}{
+			{
+				"symbol":      "ETHUSDT",
+				"side":        "long",
+				"entryPrice":  100.0,
+				"markPrice":   101.8, // +0.9R spike on tick 1
+				"positionAmt": 1.0,
+				"leverage":    10.0,
+			},
+		},
+	}
+	at.trader = mock
+
+	// Intent exists on tick 1, book row not synced yet (still within grace).
+	_ = at.recordLifecycleIntent("open_long", "ETHUSDT", 98, 106, 100, 1, 10)
+	at.checkPositionDrawdown()
+
+	// Book row lands before tick 2, and mark drops underwater to 99.6 (-0.2R).
+	pos := &store.TraderPosition{
+		TraderID: "trader-1", ExchangeID: "ex-1", ExchangeType: "binance",
+		Symbol: "ETHUSDT", Side: "LONG", Quantity: 1, EntryPrice: 100,
+		EntryOrderID: "ord-1", EntryTime: time.Now().UTC().UnixMilli(),
+		Leverage: 10, Status: "OPEN",
+	}
+	if err := at.store.Position().Create(pos); err != nil {
+		t.Fatalf("create book pos: %v", err)
+	}
+	mock.positions[0]["markPrice"] = 99.6
+	at.checkPositionDrawdown()
+
+	lc, err := at.store.Lifecycle().OpenBySymbolSide("trader-1", "ETHUSDT", "LONG")
+	if err != nil || lc == nil {
+		t.Fatalf("open lc: %v %v", lc, err)
+	}
+	if lc.PeakPrice != 0 {
+		t.Fatalf("underwater mark 99.6 poisoned PeakPrice = %v, want 0", lc.PeakPrice)
+	}
+}

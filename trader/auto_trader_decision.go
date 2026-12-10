@@ -111,10 +111,13 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 	}
 
 	// Add strategy info
-	if at.config.StrategyConfig != nil {
-		result["strategy_type"] = at.config.StrategyConfig.StrategyType
-		if at.config.StrategyConfig.GridConfig != nil {
-			result["grid_symbol"] = at.config.StrategyConfig.GridConfig.Symbol
+	at.configMu.RLock()
+	cfg := at.config.StrategyConfig
+	at.configMu.RUnlock()
+	if cfg != nil {
+		result["strategy_type"] = cfg.StrategyType
+		if cfg.GridConfig != nil {
+			result["grid_symbol"] = cfg.GridConfig.Symbol
 		}
 	}
 

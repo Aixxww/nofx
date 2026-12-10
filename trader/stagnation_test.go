@@ -99,3 +99,81 @@ func TestStagnationConfigDefaultsAndOff(t *testing.T) {
 		t.Fatal("empty mode must disable the guard")
 	}
 }
+
+func TestStagnationConfigSafetyFloors(t *testing.T) {
+	cfg := &store.StrategyConfig{}
+	cfg.RiskControl.StagnationMode = "live"
+	cfg.RiskControl.StagnationHoldMinutes = 1
+	cfg.RiskControl.StagnationPeakMaxR = 0.05
+	cfg.RiskControl.StagnationFloorR = -0.01
+	at := &AutoTrader{config: AutoTraderConfig{StrategyConfig: cfg}}
+	p, ok := at.stagnationConfig()
+	if !ok {
+		t.Fatal("stagnation should be enabled")
+	}
+	if p.HoldMinutes != 15 {
+		t.Fatalf("HoldMinutes = %d, want safety floor 15", p.HoldMinutes)
+	}
+	if p.PeakMaxR != 0.2 {
+		t.Fatalf("PeakMaxR = %v, want safety floor 0.2", p.PeakMaxR)
+	}
+	if p.FloorR != -0.15 {
+		t.Fatalf("FloorR = %v, want safety floor -0.15", p.FloorR)
+	}
+}
+
+func TestPositionStalledShadowAndLive(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	cfg := &store.StrategyConfig{}
+	at.config.StrategyConfig = cfg
+
+	// Create an intent-origin open lifecycle that has been held 120m with
+	// peak 100.5 (+0.25R < 0.8R) and current 100.1 (+0.05R < 0.25R).
+	lc := &store.PositionLifecycle{
+		TraderID: "trader-1", Symbol: "BTCUSDT", Side: "LONG",
+		StopLoss: 98, TakeProfit: 106,
+	}
+	if err := at.store.Lifecycle().CreateIntent(lc); err != nil {
+		t.Fatalf("create intent: %v", err)
+	}
+	entryMs := time.Now().Add(-120 * time.Minute).UnixMilli()
+	if err := at.store.Lifecycle().MarkFilled(lc.ID, 1, 100, 1, entryMs, "ord-1"); err != nil {
+		t.Fatalf("mark filled: %v", err)
+	}
+	_ = at.store.Lifecycle().UpdatePeak(lc.ID, 5.0, 0.5, 100.5)
+
+	// 1. Shadow mode MUST produce NO prompt annotation (D-01).
+	cfg.RiskControl.StagnationMode = "shadow"
+	if at.positionStalled("BTCUSDT", "long", 100, 100.1) {
+		t.Fatal("shadow mode must never set Stalled=true on live LLM prompts")
+	}
+
+	// 2. Off mode MUST return false.
+	cfg.RiskControl.StagnationMode = ""
+	if at.positionStalled("BTCUSDT", "long", 100, 100.1) {
+		t.Fatal("disabled stagnation must return false")
+	}
+
+	// 3. Live mode BEFORE floor stop placed: Stalled=true.
+	cfg.RiskControl.StagnationMode = "live"
+	if !at.positionStalled("BTCUSDT", "long", 100, 100.1) {
+		t.Fatal("live mode stalled position must return true before guard fires")
+	}
+
+	// 4. Live mode AFTER floor stop armed (ProtectorStopPrice = 99.2, Stage = 0):
+	// annotation is decoupled from ActiveStop so it MUST remain true (D-01).
+	if err := at.store.Lifecycle().UpdateProtector(lc.ID, 0, 99.2, 0.25); err != nil {
+		t.Fatalf("update protector: %v", err)
+	}
+	if !at.positionStalled("BTCUSDT", "long", 100, 100.1) {
+		t.Fatal("live mode stalled position must remain Stalled=true even after -0.4R floor stop is armed")
+	}
+
+	// 5. Once ProtectorStage > 0 (protector took over), Stalled=false.
+	if err := at.store.Lifecycle().UpdateProtector(lc.ID, 1, 100.1, 1.1); err != nil {
+		t.Fatalf("update protector stage 1: %v", err)
+	}
+	if at.positionStalled("BTCUSDT", "long", 100, 100.1) {
+		t.Fatal("position with ProtectorStage > 0 must not be marked stalled")
+	}
+}

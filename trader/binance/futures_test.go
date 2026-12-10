@@ -214,6 +214,17 @@ func NewBinanceFuturesTestSuite(t *testing.T) *BinanceFuturesTestSuite {
 		case path == "/fapi/v1/openOrders":
 			respBody = []map[string]interface{}{}
 
+		// Mock ListOpenAlgoOrders - /fapi/v1/openAlgoOrders
+		case path == "/fapi/v1/openAlgoOrders":
+			respBody = []map[string]interface{}{}
+
+		// Mock CancelAlgoOrder - /fapi/v1/algoOrder (DELETE)
+		case path == "/fapi/v1/algoOrder" && r.Method == "DELETE":
+			respBody = map[string]interface{}{
+				"code": "200",
+				"msg":  "success",
+			}
+
 		// Mock CancelAllOrders - /fapi/v1/allOpenOrders (DELETE)
 		case path == "/fapi/v1/allOpenOrders" && r.Method == "DELETE":
 			respBody = map[string]interface{}{

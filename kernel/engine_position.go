@@ -320,15 +320,6 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 		}
 
-		// P45/P1-1: record the deterministic rubric score next to
-		// the model's self-reported confidence (long opens only —
-		// the rubric encodes the long playbooks). Observational:
-		// runs whether or not the P43 gates are enabled, never
-		// rejects, never resizes.
-		if d.Action == "open_long" {
-			scoreDecisionConfidence(d, gates)
-		}
-
 		// P42 execution guards. Like the confidence gate they do not
 		// depend on take-profit, so they sit BEFORE the
 		// signalManagedExit early return. All three are opt-in; with
@@ -440,6 +431,11 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			if d.TakeProfit != 0 {
 				return fmt.Errorf("take profit must be 0 when exits are signal-managed")
 			}
+			// P45/P1-1: record deterministic code confidence only after
+			// all hard gates pass.
+			if d.Action == "open_long" {
+				scoreDecisionConfidence(d, gates)
+			}
 			return nil
 		}
 		if d.TakeProfit <= 0 {
@@ -519,6 +515,12 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 						riskRewardRatio, gates.minRiskRewardRatio, entryPrice, d.StopLoss, d.TakeProfit)
 				}
 			}
+		}
+
+		// P45/P1-1: record deterministic code confidence only after all
+		// hard gates (including P42, R:R, and TP) pass.
+		if d.Action == "open_long" {
+			scoreDecisionConfidence(d, gates)
 		}
 	}
 

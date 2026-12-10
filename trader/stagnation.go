@@ -76,6 +76,18 @@ func (at *AutoTrader) stagnationConfig() (stagnationParams, bool) {
 	if p.FloorR >= 0 {
 		p.FloorR = stagnationDefaultFloorR
 	}
+	// Safety floors (D-09, mirroring protector F-09): prevent
+	// misconfigured values from turning stagnation into an immediate
+	// emergency-close loop.
+	if p.HoldMinutes < 15 {
+		p.HoldMinutes = 15
+	}
+	if p.PeakMaxR < 0.2 {
+		p.PeakMaxR = 0.2
+	}
+	if p.FloorR > -0.15 {
+		p.FloorR = -0.15
+	}
 	return p, true
 }
 
@@ -172,20 +184,24 @@ func evaluateStagnation(ev stagnationEval, p stagnationParams) stagnationDecisio
 	return dec
 }
 
-// positionStalled reports whether the stagnation guard would fire
-// on this position right now. Used to annotate the LLM prompt
-// (agy P1-2: a single mechanical `stalled: true` signal) whenever
-// the guard is enabled in either mode.
+// positionStalled reports whether the stagnation guard applies to this
+// position right now. Used to annotate the LLM prompt in live mode only
+// (D-01: shadow mode must never mutate live LLM prompts, and live mode
+// decouples the annotation from ActiveStop so it remains true after the
+// floor stop arms).
 func (at *AutoTrader) positionStalled(symbol, side string, entryPrice, markPrice float64) bool {
 	if at.store == nil {
 		return false
 	}
 	p, ok := at.stagnationConfig()
-	if !ok {
+	if !ok || p.Mode != "live" {
 		return false
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
 	if err != nil || lc == nil || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.EntryTime <= 0 {
+		return false
+	}
+	if lc.ProtectorStage > 0 {
 		return false
 	}
 	dec := evaluateStagnation(stagnationEval{
@@ -194,7 +210,7 @@ func (at *AutoTrader) positionStalled(symbol, side string, entryPrice, markPrice
 		MarkPrice:  markPrice,
 		PeakPrice:  lc.PeakPrice,
 		StopLoss:   lc.StopLoss,
-		ActiveStop: lc.ProtectorStopPrice,
+		ActiveStop: 0,
 		HeldFor:    time.Since(time.UnixMilli(lc.EntryTime)),
 	}, p)
 	return dec.Fires
@@ -260,6 +276,63 @@ func (at *AutoTrader) checkStagnation(pos map[string]interface{}, p stagnationPa
 
 	at.orderMu.Lock()
 	defer at.orderMu.Unlock()
+
+	// D-03: re-validate against a fresh exchange position book and fresh
+	// lifecycle row after acquiring orderMu so a stale 15s cache or
+	// concurrent close cannot trigger a duplicate close or orphan stop.
+	fEntry, fMark, fQty, found, ferr := at.findFreshPosition(symbol, side)
+	if ferr != nil {
+		logger.Infof("⚠️ [P45] %s %s fresh position lookup failed: %v (skipping tick)", symbol, side, ferr)
+		return
+	}
+	if !found {
+		at.ClearPeakPnLCache(symbol, strings.ToLower(side))
+		return
+	}
+	if fEntry <= 0 || fMark <= 0 || fQty <= 0 {
+		return
+	}
+	entryPrice, markPrice, quantity = fEntry, fMark, fQty
+
+	lc, err = at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
+	if err != nil || lc == nil || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.EntryTime <= 0 {
+		return
+	}
+	ev = stagnationEval{
+		Side:       side,
+		EntryPrice: entryPrice,
+		MarkPrice:  markPrice,
+		PeakPrice:  lc.PeakPrice,
+		StopLoss:   lc.StopLoss,
+		ActiveStop: lc.ProtectorStopPrice,
+		HeldFor:    time.Since(time.UnixMilli(lc.EntryTime)),
+	}
+	dec = evaluateStagnation(ev, p)
+	if !dec.Fires {
+		return
+	}
+
+	// D-04: verify the floor stop against live contract/last price
+	// before cancelling the working stop. If contract price already
+	// crossed the floor, close at market; if it sits within the
+	// tick/spread buffer, skip this tick rather than triggering -2021.
+	if !dec.CloseNow {
+		contractPrice, perr := at.trader.GetMarketPrice(symbol)
+		if perr != nil {
+			logger.Infof("⚠️ [P45] %s %s contract price check failed: %v (keeping existing stop)", symbol, side, perr)
+			return
+		}
+		long := strings.EqualFold(side, "long")
+		if (long && contractPrice <= dec.FloorStop) || (!long && contractPrice >= dec.FloorStop) {
+			dec.CloseNow = true
+			dec.FloorStop = 0
+		} else if !at.stopSafeAgainstPrices(symbol, side, dec.FloorStop, markPrice, contractPrice) {
+			logger.Infof("⚠️ [P45] %s %s floor %.8f too close to mark %.8f / contract %.8f (keeping existing stop)",
+				symbol, side, dec.FloorStop, markPrice, contractPrice)
+			return
+		}
+	}
+
 	if dec.CloseNow {
 		logger.Infof("🛡️ [P45] %s %s stagnated (%s) and price is through the %.2fR floor — closing at market", symbol, side, dec.Reason, p.FloorR)
 		if cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0); cerr != nil {
@@ -267,10 +340,18 @@ func (at *AutoTrader) checkStagnation(pos map[string]interface{}, p stagnationPa
 		}
 		return
 	}
-	if err := at.replaceProtectorStop(symbol, side, quantity, dec.FloorStop, false); err != nil {
+	stopRemoved, err := at.replaceProtectorStop(symbol, side, quantity, dec.FloorStop, false)
+	if err != nil {
+		if !stopRemoved {
+			logger.Infof("⚠️ [P45] stagnation stop list failed for %s %s: %v (existing stop intact, skipping)", symbol, side, err)
+			return
+		}
 		logger.Infof("🚨 [P45] stagnation stop placement failed for %s %s: %v — emergency closing", symbol, side, err)
 		if cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0); cerr != nil {
 			logger.Infof("❌ [P45] stagnation emergency close ALSO failed for %s %s: %v", symbol, side, cerr)
+			if lc.ProtectorStopPrice > 0 {
+				_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, 0, lc.ProtectorPeakR)
+			}
 		}
 		return
 	}

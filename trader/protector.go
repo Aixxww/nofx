@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
+	"nofx/trader/binance"
 )
 
 // P44 profit protector. The 2026-12-09 full-chain review (15 system
@@ -269,21 +271,23 @@ func evaluateProtector(ev protectorEval, p protectorParams) protectorDecision {
 
 // protectorShadowSim is the in-memory state machine shadow mode
 // runs per position (audit F-11): shadow must observe without
-// writing lifecycle rows or touching the exchange, so the stage,
-// active stop and peak live here and are pruned when the position
-// leaves the book.
+// writing lifecycle rows or touching the exchange, so the lifecycle ID,
+// stage, and active stop live here and are pruned when the position
+// leaves the book (D-09).
 type protectorShadowSim struct {
-	Stage      int
-	ActiveStop float64
-	PeakR      float64
+	LifecycleID int64
+	Stage       int
+	ActiveStop  float64
 }
 
 // checkProtector evaluates one live position against the P44
 // protector and executes (live mode) or logs (shadow mode) the
 // resulting actions. Called from the drawdown monitor's tick.
-func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorParams) {
+// Returns (closed, remainingQty) so checkPositionDrawdown skips
+// stagnation or passes updated quantity when reduced (D-03).
+func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorParams) (bool, float64) {
 	if at.store == nil {
-		return
+		return false, 0
 	}
 	symbol, _ := pos["symbol"].(string)
 	side, _ := pos["side"].(string)
@@ -294,16 +298,16 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		quantity = -quantity
 	}
 	if symbol == "" || entryPrice <= 0 || markPrice <= 0 || quantity <= 0 {
-		return
+		return false, 0
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
 	if err != nil || lc == nil {
-		return
+		return false, 0
 	}
 	// Only planned system opens are protected: adopted/manual rows
 	// carry no planned stop, so there is no R to denominate in.
 	if lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 {
-		return
+		return false, 0
 	}
 	ev := protectorEval{
 		Side:       side,
@@ -319,23 +323,104 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 
 	if p.Mode == "shadow" {
 		at.checkProtectorShadow(symbol, side, lc.ID, ev, p)
-		return
+		return false, 0
 	}
 
 	dec := evaluateProtector(ev, p)
+	needsRecovery := lc.ProtectorStage >= 1 && lc.ProtectorStopPrice <= 0
 	// Persist the peak R whenever it moved (live mode only — it is
 	// protector-owned state; shadow keeps its peak in memory).
 	if dec.PeakR > lc.ProtectorPeakR {
 		_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, lc.ProtectorStopPrice, dec.PeakR)
 	}
-	if !dec.Triggered {
-		return
+	if !dec.Triggered && !needsRecovery {
+		return false, 0
 	}
 
 	// Live execution, serialized against the decision cycle's own
 	// order execution (audit F-05).
 	at.orderMu.Lock()
 	defer at.orderMu.Unlock()
+
+	// D-03: re-validate against a fresh exchange position book and fresh
+	// lifecycle row after acquiring orderMu so a stale 15s cache or
+	// concurrent close cannot trigger a duplicate close or orphan stop.
+	fEntry, fMark, fQty, found, ferr := at.findFreshPosition(symbol, side)
+	if ferr != nil {
+		logger.Infof("⚠️ [P44] %s %s fresh position lookup failed: %v (skipping tick)", symbol, side, ferr)
+		return false, 0
+	}
+	if !found {
+		at.ClearPeakPnLCache(symbol, strings.ToLower(side))
+		return true, 0
+	}
+	if fEntry <= 0 || fMark <= 0 || fQty <= 0 {
+		return false, 0
+	}
+	entryPrice, markPrice, quantity = fEntry, fMark, fQty
+
+	lc, err = at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
+	if err != nil || lc == nil || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 {
+		return false, quantity
+	}
+	ev = protectorEval{
+		Side:       side,
+		EntryPrice: entryPrice,
+		MarkPrice:  markPrice,
+		PeakPrice:  lc.PeakPrice,
+		StopLoss:   lc.StopLoss,
+		TakeProfit: lc.TakeProfit,
+		Quantity:   quantity,
+		Stage:      lc.ProtectorStage,
+		ActiveStop: lc.ProtectorStopPrice,
+	}
+	dec = evaluateProtector(ev, p)
+	needsRecovery = lc.ProtectorStage >= 1 && lc.ProtectorStopPrice <= 0
+	if !dec.Triggered && !needsRecovery {
+		return false, quantity
+	}
+
+	// D-02 recovery helper: when Stage >= 1 && ProtectorStopPrice <= 0
+	// (crash or failure after partial close stripped all stops), never
+	// assume the planned stop still stands. Verify on the exchange via
+	// GetOpenOrders; heal DB if a stop exists, otherwise emergency-close.
+	recoverUnconfirmedStop := func() (bool, float64) {
+		foundStop, hasStop, oerr := at.hasExchangeStopLoss(symbol, side)
+		if oerr == nil && hasStop {
+			if foundStop > 0 {
+				_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, foundStop, math.Max(dec.PeakR, lc.ProtectorPeakR))
+			}
+			logger.Infof("🛡️ [P44] %s %s recovered unconfirmed stage-%d stop from exchange (%.8f)", symbol, side, lc.ProtectorStage, foundStop)
+			return false, quantity
+		}
+		logger.Infof("🚨 [P44] %s %s stage=%d with unconfirmed stop and no exchange SL (oerr=%v) — emergency closing",
+			symbol, side, lc.ProtectorStage, oerr)
+		if cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0); cerr != nil {
+			logger.Infof("❌ [P44] naked-position emergency close failed for %s %s: %v", symbol, side, cerr)
+			return false, quantity
+		}
+		return true, 0
+	}
+
+	if !dec.Triggered {
+		return recoverUnconfirmedStop()
+	}
+
+	// D-04 pre-check: verify NewStop against live contract/last price
+	// (with tick/spread buffer) BEFORE partial closing or cancelling the
+	// existing working stop, preventing -2021 emergency dumps on mark-vs-last
+	// divergence.
+	if dec.NewStop > 0 {
+		contractPrice, perr := at.trader.GetMarketPrice(symbol)
+		if perr != nil || !at.stopSafeAgainstPrices(symbol, side, dec.NewStop, markPrice, contractPrice) {
+			if needsRecovery {
+				return recoverUnconfirmedStop()
+			}
+			logger.Infof("⚠️ [P44] %s %s skipping stop %.8f (mark %.8f, contract %.8f, err=%v) — keeping existing stop",
+				symbol, side, dec.NewStop, markPrice, contractPrice, perr)
+			return false, quantity
+		}
+	}
 
 	remaining := quantity
 	partialFilled := false
@@ -347,11 +432,10 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 			logger.Infof("⚠️ [P44] %s %s partial already filled this session; skipping re-fire, placing stop only", symbol, side)
 			dec.PartialQty = 0
 		} else {
-			// Audit F-08: quantize the partial DOWN to the symbol's
-			// step decimals — the exchange formatter rounds to
-			// nearest, which can turn a 50% close of a 1-lot
-			// position into a 100% close.
-			if q := at.quantizePartialDown(symbol, dec.PartialQty, quantity); q != dec.PartialQty {
+			// Audit F-08 / D-05: quantize the partial DOWN to the
+			// symbol's LOT_SIZE step and re-verify post-floor min
+			// notional on both legs — degrade cleanly on failure.
+			if q := at.quantizePartialDown(symbol, dec.PartialQty, quantity, markPrice); q != dec.PartialQty {
 				if q <= 0 {
 					logger.Infof("🛡️ [P44] %s %s partial %.4f quantizes to %.4f — degrading to breakeven-only", symbol, side, dec.PartialQty, q)
 				}
@@ -363,8 +447,8 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		// Audit F-03 write-ahead: mark the stage transition BEFORE
 		// the close fills, so a crash or a later persistence failure
 		// can never re-fire the partial. The stop price stays 0
-		// ("not yet placed" — evaluation falls back to the planned
-		// stop) until the breakeven stop actually lands below.
+		// ("not yet placed" — D-02 recovery verifies exchange stops)
+		// until the breakeven stop actually lands below.
 		if at.protectorPartialDone == nil {
 			at.protectorPartialDone = make(map[int64]bool)
 		}
@@ -377,34 +461,55 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 			_, err = at.trader.CloseShort(symbol, dec.PartialQty)
 		}
 		if err != nil {
-			// Roll the write-ahead back so a later tick can retry;
-			// if the rollback itself fails, the in-memory guard
-			// above still prevents a double fire in this process.
-			_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, lc.ProtectorStopPrice, dec.PeakR)
-			delete(at.protectorPartialDone, lc.ID)
-			logger.Infof("❌ [P44] partial close failed for %s %s: %v (will retry next tick)", symbol, side, err)
-			return
-		}
-		partialFilled = true
-		logger.Infof("🛡️ [P44] %s %s banked partial %.4f at peak %.2fR — %s", symbol, side, dec.PartialQty, dec.PeakR, dec.Reason)
-		at.invalidatePositionCache()
-		// The close cancels the symbol's pending orders on Binance;
-		// re-read the true remainder before re-placing protections.
-		time.Sleep(1 * time.Second)
-		qty, qerr := at.livePositionQty(symbol, side)
-		if qerr != nil {
-			// Audit F-01: an unreadable book is NOT a flat book.
-			// Fall back to the arithmetic remainder and still place
-			// the stop — SetStopLoss is closePosition-sized anyway.
-			remaining = quantity - dec.PartialQty
-			logger.Infof("⚠️ [P44] %s %s position re-read failed (%v); assuming remainder %.4f and placing stop", symbol, side, qerr, remaining)
-		} else if qty <= 0 {
-			// Confirmed flat (e.g. the planned stop filled in the
-			// same window): nothing left to protect.
-			_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, 0, dec.PeakR)
-			return
+			// D-11: an ambiguous close error (e.g. HTTP timeout after
+			// Binance filled) must verify live exchange quantity before
+			// rolling back Stage or protectorPartialDone.
+			liveQty, qerr := at.livePositionQty(symbol, side)
+			qtyTol := math.Max(1e-8, quantity*1e-4)
+			if qerr != nil {
+				logger.Infof("⚠️ [P44] partial close error for %s %s (%v) and live qty unreadable (%v) — keeping write-ahead guard", symbol, side, err, qerr)
+				return false, quantity
+			}
+			if liveQty <= 0 {
+				_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, 0, dec.PeakR)
+				at.ClearPeakPnLCache(symbol, strings.ToLower(side))
+				logger.Infof("🛡️ [P44] %s %s flat after ambiguous partial error (%v)", symbol, side, err)
+				return true, 0
+			}
+			if math.Abs(liveQty-quantity) <= qtyTol {
+				_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, lc.ProtectorStopPrice, dec.PeakR)
+				delete(at.protectorPartialDone, lc.ID)
+				logger.Infof("❌ [P44] partial close failed for %s %s: %v (qty %.4f unchanged, rolled back)", symbol, side, err, liveQty)
+				return false, liveQty
+			}
+			// Partial actually filled despite the returned error: keep
+			// Stage=1 and protectorPartialDone, and fall through to
+			// protect the remainder.
+			remaining = liveQty
+			logger.Infof("⚠️ [P44] partial close returned error (%v) for %s %s but qty dropped %.4f → %.4f — protecting remainder", err, symbol, side, quantity, liveQty)
 		} else {
-			remaining = qty
+			partialFilled = true
+			logger.Infof("🛡️ [P44] %s %s banked partial %.4f at peak %.2fR — %s", symbol, side, dec.PartialQty, dec.PeakR, dec.Reason)
+			at.invalidatePositionCache()
+			// The close cancels the symbol's pending orders on Binance;
+			// re-read the true remainder before re-placing protections.
+			time.Sleep(1 * time.Second)
+			qty, qerr := at.livePositionQty(symbol, side)
+			if qerr != nil {
+				// Audit F-01: an unreadable book is NOT a flat book.
+				// Fall back to the arithmetic remainder and still place
+				// the stop — SetStopLoss is closePosition-sized anyway.
+				remaining = quantity - dec.PartialQty
+				logger.Infof("⚠️ [P44] %s %s position re-read failed (%v); assuming remainder %.4f and placing stop", symbol, side, qerr, remaining)
+			} else if qty <= 0 {
+				// Confirmed flat (e.g. the planned stop filled in the
+				// same window): nothing left to protect.
+				_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, 0, dec.PeakR)
+				at.ClearPeakPnLCache(symbol, strings.ToLower(side))
+				return true, 0
+			} else {
+				remaining = qty
+			}
 		}
 	}
 	if dec.NewStop > 0 {
@@ -413,16 +518,26 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		// When a partial close just ran, CancelAllOrders already
 		// cleared the symbol, so the first attempt can skip the
 		// cancel round-trip entirely.
-		if err := at.replaceProtectorStop(symbol, side, remaining, dec.NewStop, partialFilled); err != nil {
+		stopRemoved, err := at.replaceProtectorStop(symbol, side, remaining, dec.NewStop, partialFilled)
+		if err != nil {
+			if !stopRemoved && !needsRecovery {
+				logger.Infof("⚠️ [P44] stop list failed for %s %s: %v (existing stop intact, skipping)", symbol, side, err)
+				return false, remaining
+			}
 			// A live position without a working stop is the one
 			// outcome worse than closing early: fail safe. Persist
-			// the stage either way — the partial already banked.
+			// stopPrice=0 (never stale lc.ProtectorStopPrice — D-02)
+			// so a failed emergency close triggers recovery next tick.
 			logger.Infof("🚨 [P44] stop placement failed for %s %s: %v — emergency closing remainder", symbol, side, err)
-			if cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0); cerr != nil {
+			cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0)
+			if cerr != nil {
 				logger.Infof("❌ [P44] emergency close ALSO failed for %s %s: %v", symbol, side, cerr)
 			}
-			_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, lc.ProtectorStopPrice, math.Max(dec.PeakR, lc.ProtectorPeakR))
-			return
+			_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, 0, math.Max(dec.PeakR, lc.ProtectorPeakR))
+			if cerr == nil {
+				return true, 0
+			}
+			return false, remaining
 		}
 		logger.Infof("🛡️ [P44] %s %s stop moved to %.8f (stage %d, peak %.2fR)", symbol, side, dec.NewStop, dec.NewStage, dec.PeakR)
 		if partialFilled && lc.TakeProfit > 0 {
@@ -440,6 +555,7 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 	if err := at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, dec.NewStop, math.Max(dec.PeakR, lc.ProtectorPeakR)); err != nil {
 		at.logWarnf("⚠ [P44] failed to persist protector state for %s %s: %v", symbol, side, err)
 	}
+	return false, remaining
 }
 
 // checkProtectorShadow runs the protector state machine against
@@ -451,16 +567,13 @@ func (at *AutoTrader) checkProtectorShadow(symbol, side string, lcID int64, ev p
 		at.protectorShadowState = make(map[string]*protectorShadowSim)
 	}
 	sim := at.protectorShadowState[key]
-	if sim == nil {
-		sim = &protectorShadowSim{Stage: ev.Stage, ActiveStop: ev.ActiveStop}
+	if sim == nil || sim.LifecycleID != lcID {
+		sim = &protectorShadowSim{LifecycleID: lcID, Stage: ev.Stage, ActiveStop: ev.ActiveStop}
 		at.protectorShadowState[key] = sim
 	}
 	ev.Stage = sim.Stage
 	ev.ActiveStop = sim.ActiveStop
 	dec := evaluateProtector(ev, p)
-	if dec.PeakR > sim.PeakR {
-		sim.PeakR = dec.PeakR
-	}
 	if !dec.Triggered {
 		return
 	}
@@ -484,8 +597,8 @@ func (at *AutoTrader) checkProtectorShadow(symbol, side string, lcID int64, ev p
 }
 
 // pruneProtectorShadow drops shadow-simulation state for positions
-// no longer on the book (audit F-11: unbounded growth). Called from
-// the monitor tick with the set of live symbol|side keys.
+// no longer on the book and bounds dedup / partial-guard maps (audit
+// F-11, D-09). Called from the monitor tick with live symbol|side keys.
 func (at *AutoTrader) pruneProtectorShadow(liveKeys map[string]bool) {
 	for key := range at.protectorShadowState {
 		if !liveKeys[key] {
@@ -502,26 +615,56 @@ func (at *AutoTrader) pruneProtectorShadow(liveKeys map[string]bool) {
 	if len(at.stagnationShadowSeen) > 512 {
 		at.stagnationShadowSeen = make(map[string]bool)
 	}
+	at.orderMu.Lock()
+	if len(at.protectorPartialDone) > 0 {
+		if at.store != nil {
+			if active, err := at.store.Lifecycle().ListActiveByTrader(at.id); err == nil {
+				activeIDs := make(map[int64]bool, len(active))
+				for _, lc := range active {
+					activeIDs[lc.ID] = true
+				}
+				for id := range at.protectorPartialDone {
+					if !activeIDs[id] {
+						delete(at.protectorPartialDone, id)
+					}
+				}
+			}
+		} else if len(at.protectorPartialDone) > 512 {
+			at.protectorPartialDone = make(map[int64]bool)
+		}
+	}
+	at.orderMu.Unlock()
 }
 
-// quantizePartialDown floors a partial-close quantity to the
-// symbol's step decimals (audit F-08). Returns the input unchanged
-// when the trader cannot report precision; returns 0 when the
-// floored quantity is unusable (caller degrades to breakeven-only).
-func (at *AutoTrader) quantizePartialDown(symbol string, qty, fullQty float64) float64 {
-	pp, ok := at.trader.(interface {
+// quantizePartialDown floors a partial-close quantity to the symbol's
+// LOT_SIZE step (D-05, audit F-08) and verifies post-floor min-notional
+// on both legs. Fails closed (returns 0 → degrade to breakeven-only) on
+// step/precision lookup failure or when either leg falls below
+// protectorMinNotionalUSD.
+func (at *AutoTrader) quantizePartialDown(symbol string, qty, fullQty, markPrice float64) float64 {
+	floored := qty
+	if sp, ok := at.trader.(interface {
+		GetSymbolStepSize(string) (float64, error)
+	}); ok {
+		step, err := sp.GetSymbolStepSize(symbol)
+		if err != nil || step <= 0 {
+			return 0
+		}
+		floored = math.Floor(qty/step+1e-9) * step
+	} else if pp, ok := at.trader.(interface {
 		GetSymbolPrecision(string) (int, error)
-	})
-	if !ok {
-		return qty
+	}); ok {
+		prec, err := pp.GetSymbolPrecision(symbol)
+		if err != nil || prec < 0 {
+			return 0
+		}
+		factor := math.Pow(10, float64(prec))
+		floored = math.Floor(qty*factor+1e-9) / factor
 	}
-	prec, err := pp.GetSymbolPrecision(symbol)
-	if err != nil || prec < 0 {
-		return qty
-	}
-	factor := math.Pow(10, float64(prec))
-	floored := math.Floor(qty*factor) / factor
 	if floored <= 0 || floored >= fullQty {
+		return 0
+	}
+	if markPrice <= 0 || floored*markPrice < protectorMinNotionalUSD || (fullQty-floored)*markPrice < protectorMinNotionalUSD {
 		return 0
 	}
 	return floored
@@ -537,30 +680,121 @@ func (at *AutoTrader) invalidatePositionCache() {
 	}
 }
 
+// findFreshPosition fetches a fresh exchange position book and returns
+// the matching symbol+side position metrics (D-03).
+func (at *AutoTrader) findFreshPosition(symbol, side string) (entryPrice, markPrice, qty float64, found bool, err error) {
+	positions, err := getFreshPositions(at.trader)
+	if err != nil {
+		return 0, 0, 0, false, err
+	}
+	wantSym := universeBaseKey(symbol)
+	for _, pos := range positions {
+		sym, _ := pos["symbol"].(string)
+		if (sym == symbol || (wantSym != "" && universeBaseKey(sym) == wantSym)) && strings.EqualFold(fmt.Sprint(pos["side"]), side) {
+			q, _ := pos["positionAmt"].(float64)
+			if q < 0 {
+				q = -q
+			}
+			if q <= 0 {
+				continue
+			}
+			ep, _ := pos["entryPrice"].(float64)
+			mp, _ := pos["markPrice"].(float64)
+			return ep, mp, q, true, nil
+		}
+	}
+	return 0, 0, 0, false, nil
+}
+
+// hasExchangeStopLoss checks whether a working stop-loss order exists
+// on the exchange for symbol+side (D-02).
+func (at *AutoTrader) hasExchangeStopLoss(symbol, side string) (float64, bool, error) {
+	orders, err := at.trader.GetOpenOrders(symbol)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, o := range orders {
+		typ := strings.ToUpper(strings.TrimSpace(o.Type))
+		if typ != "STOP_MARKET" && typ != "STOP" {
+			continue
+		}
+		ps := strings.ToUpper(strings.TrimSpace(o.PositionSide))
+		if ps != "" && ps != "BOTH" && !strings.EqualFold(ps, side) {
+			continue
+		}
+		return o.StopPrice, true, nil
+	}
+	return 0, false, nil
+}
+
+// stopSafeAgainstPrices verifies stopPrice sits strictly on the
+// protective side of both markPrice and contractPrice with a tick/spread
+// buffer (D-04: prevents Binance -2021 immediate-trigger rejections).
+func (at *AutoTrader) stopSafeAgainstPrices(symbol, side string, stopPrice, markPrice, contractPrice float64) bool {
+	if stopPrice <= 0 || markPrice <= 0 || contractPrice <= 0 {
+		return false
+	}
+	long := strings.EqualFold(side, "long")
+	ref := markPrice
+	if long {
+		if contractPrice < ref {
+			ref = contractPrice
+		}
+	} else if contractPrice > ref {
+		ref = contractPrice
+	}
+	buffer := ref * 0.0005 // 5 bps spread buffer
+	if ts, ok := at.trader.(interface {
+		GetSymbolTickSize(string) (float64, int, error)
+	}); ok {
+		if tick, _, err := ts.GetSymbolTickSize(symbol); err == nil && tick > buffer {
+			buffer = tick
+		}
+	}
+	if long {
+		return stopPrice < ref-buffer
+	}
+	return stopPrice > ref+buffer
+}
+
 // replaceProtectorStop swaps the position's stop-loss algo order for
 // one at the protector's price (cancel + place, one retry). When
 // skipCancelFirst is set (a partial close just ran CancelAllOrders),
 // the first attempt places directly, skipping the cancel round-trip
-// (audit F-07).
-func (at *AutoTrader) replaceProtectorStop(symbol, side string, quantity, stopPrice float64, skipCancelFirst bool) error {
+// (audit F-07). Returns (stopRemoved, err) so callers never emergency
+// close when only pre-cancel listing failed (D-04).
+func (at *AutoTrader) replaceProtectorStop(symbol, side string, quantity, stopPrice float64, skipCancelFirst bool) (bool, error) {
 	var lastErr error
+	stopRemoved := skipCancelFirst
+	cancelSL := func() error {
+		if sideCanceler, ok := at.trader.(interface {
+			CancelStopLossOrdersForSide(symbol, positionSide string) error
+		}); ok {
+			return sideCanceler.CancelStopLossOrdersForSide(symbol, strings.ToUpper(side))
+		}
+		return at.trader.CancelStopLossOrders(symbol)
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			time.Sleep(1 * time.Second)
 		}
 		if !(attempt == 0 && skipCancelFirst) {
-			if err := at.trader.CancelStopLossOrders(symbol); err != nil {
+			if err := cancelSL(); err != nil {
 				lastErr = err
+				if !errors.Is(err, binance.ErrStopListFailed) {
+					stopRemoved = true
+				}
 				continue
 			}
+			stopRemoved = true
 		}
 		if err := at.trader.SetStopLoss(symbol, strings.ToUpper(side), quantity, stopPrice); err != nil {
 			lastErr = err
 			continue
 		}
-		return nil
+		return true, nil
 	}
-	return lastErr
+	return stopRemoved, lastErr
 }
 
 // livePositionQty re-reads the exchange book and returns the current

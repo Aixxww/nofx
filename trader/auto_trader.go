@@ -408,7 +408,11 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 		return fmt.Errorf("failed to load strategy %s: %w", at.config.StrategyID, err)
 	}
 
-	if at.strategyEngine != nil && strategy.Config == at.config.StrategyConfigRaw {
+	at.configMu.RLock()
+	hasEngine := at.strategyEngine != nil
+	rawSame := strategy.Config == at.config.StrategyConfigRaw
+	at.configMu.RUnlock()
+	if hasEngine && rawSame {
 		return nil
 	}
 
@@ -424,12 +428,13 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	// ClampLimits above bounds it (ratio 0.5–10, leverage caps), and the
 	// margin auto-reduce at order time keeps the book solvent.
 
+	newEngine := kernel.NewStrategyEngine(strategyConfig)
 	at.configMu.Lock()
+	newEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
 	at.config.StrategyConfig = strategyConfig
 	at.config.StrategyConfigRaw = strategy.Config
+	at.strategyEngine = newEngine
 	at.configMu.Unlock()
-	at.strategyEngine = kernel.NewStrategyEngine(strategyConfig)
-	at.pushTraderPromptToEngine()
 	at.logInfof("🔄 Strategy config refreshed from DB: %s", strategy.Name)
 	return nil
 }
@@ -635,14 +640,22 @@ func (at *AutoTrader) SetShowInCompetition(show bool) {
 
 // SetCustomPrompt sets custom trading strategy prompt
 func (at *AutoTrader) SetCustomPrompt(prompt string) {
+	at.configMu.Lock()
 	at.customPrompt = prompt
-	at.pushTraderPromptToEngine()
+	if at.strategyEngine != nil {
+		at.strategyEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
+	}
+	at.configMu.Unlock()
 }
 
 // SetOverrideBasePrompt sets whether to override base prompt
 func (at *AutoTrader) SetOverrideBasePrompt(override bool) {
+	at.configMu.Lock()
 	at.overrideBasePrompt = override
-	at.pushTraderPromptToEngine()
+	if at.strategyEngine != nil {
+		at.strategyEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
+	}
+	at.configMu.Unlock()
 }
 
 // pushTraderPromptToEngine forwards the trader-level prompt override to the
@@ -651,6 +664,8 @@ func (at *AutoTrader) SetOverrideBasePrompt(override bool) {
 // via the API, never read); the engine is the single consumption point, and
 // every engine (re)creation must re-apply the current values.
 func (at *AutoTrader) pushTraderPromptToEngine() {
+	at.configMu.Lock()
+	defer at.configMu.Unlock()
 	if at.strategyEngine != nil {
 		at.strategyEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
 	}
@@ -658,8 +673,11 @@ func (at *AutoTrader) pushTraderPromptToEngine() {
 
 // GetSystemPromptTemplate gets current system prompt template name (from strategy config)
 func (at *AutoTrader) GetSystemPromptTemplate() string {
-	if at.strategyEngine != nil {
-		config := at.strategyEngine.GetConfig()
+	at.configMu.RLock()
+	engine := at.strategyEngine
+	at.configMu.RUnlock()
+	if engine != nil {
+		config := engine.GetConfig()
 		if config.CustomPrompt != "" {
 			return "custom"
 		}
@@ -669,18 +687,25 @@ func (at *AutoTrader) GetSystemPromptTemplate() string {
 
 // GetCandidateCoins returns the current candidate coin set from the trader's strategy engine.
 func (at *AutoTrader) GetCandidateCoins() ([]kernel.CandidateCoin, error) {
-	if at.strategyEngine == nil {
+	at.configMu.RLock()
+	engine := at.strategyEngine
+	at.configMu.RUnlock()
+	if engine == nil {
 		return nil, fmt.Errorf("strategy engine not configured")
 	}
-	return at.strategyEngine.GetCandidateCoins()
+	return engine.GetCandidateCoins()
 }
 
 // GetStrategyConfig returns the current strategy config used by the trader.
 func (at *AutoTrader) GetStrategyConfig() *store.StrategyConfig {
-	if at.strategyEngine == nil {
-		return at.config.StrategyConfig
+	at.configMu.RLock()
+	engine := at.strategyEngine
+	cfg := at.config.StrategyConfig
+	at.configMu.RUnlock()
+	if engine == nil {
+		return cfg
 	}
-	return at.strategyEngine.GetConfig()
+	return engine.GetConfig()
 }
 
 // GetStore gets data store (for external access to decision records, etc.)

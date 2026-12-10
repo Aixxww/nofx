@@ -843,10 +843,13 @@ func (at *AutoTrader) executeGridDecision(d *kernel.Decision) error {
 
 // IsGridStrategy returns true if current strategy is grid trading
 func (at *AutoTrader) IsGridStrategy() bool {
-	if at.config.StrategyConfig == nil {
+	at.configMu.RLock()
+	cfg := at.config.StrategyConfig
+	at.configMu.RUnlock()
+	if cfg == nil {
 		return false
 	}
-	return at.config.StrategyConfig.StrategyType == "grid_trading" && at.config.StrategyConfig.GridConfig != nil
+	return cfg.StrategyType == "grid_trading" && cfg.GridConfig != nil
 }
 
 // saveGridDecisionRecord saves the grid decision to database.

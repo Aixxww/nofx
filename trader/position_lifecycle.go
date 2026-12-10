@@ -331,6 +331,10 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 						at.logWarnf("⚠ Lifecycle sync: failed to close lifecycle %d: %v", lc.ID, err)
 					} else {
 						at.clearLifecycleMissing(lc.ID)
+						at.ClearPeakPnLCache(lc.Symbol, strings.ToLower(lc.Side))
+						at.orderMu.Lock()
+						delete(at.protectorPartialDone, lc.ID)
+						at.orderMu.Unlock()
 						// Trade-close notification (P24b): row.RealizedPnL is
 						// the authoritative settled P/L from the book.
 						at.emitCloseNotification(lc, row.ExitPrice, row.RealizedPnL, row.Fee, reason)
@@ -373,6 +377,10 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 						at.logWarnf("⚠ Lifecycle sync: failed to close external lifecycle %d: %v", lc.ID, err)
 					} else {
 						at.clearLifecycleMissing(lc.ID)
+						at.ClearPeakPnLCache(lc.Symbol, strings.ToLower(lc.Side))
+						at.orderMu.Lock()
+						delete(at.protectorPartialDone, lc.ID)
+						at.orderMu.Unlock()
 						// Trade-close notification (P24b): external close
 						// (exchange SL/TP or manual close outside the book);
 						// pnl is the gross price-difference estimate computed

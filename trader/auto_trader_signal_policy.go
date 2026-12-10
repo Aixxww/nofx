@@ -81,6 +81,7 @@ func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quant
 					if len(openOrders) != 0 {
 						return fmt.Errorf("position is flat but %d open orders remain for %s", len(openOrders), symbol)
 					}
+					at.ClearPeakPnLCache(symbol, strings.ToLower(side))
 					return nil
 				}
 				lastErr = fmt.Errorf("residual %s position remains after close attempt %d", side, attempt)

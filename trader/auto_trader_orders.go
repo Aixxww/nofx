@@ -169,6 +169,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
 	}
+	at.invalidatePositionCache()
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -292,6 +293,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
 	}
+	at.invalidatePositionCache()
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -369,6 +371,8 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 	if err != nil {
 		return fmt.Errorf("failed to close long position for %s: %w", decision.Symbol, err)
 	}
+	at.invalidatePositionCache()
+	at.ClearPeakPnLCache(decision.Symbol, "long")
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -433,6 +437,8 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 	if err != nil {
 		return fmt.Errorf("failed to close short position for %s: %w", decision.Symbol, err)
 	}
+	at.invalidatePositionCache()
+	at.ClearPeakPnLCache(decision.Symbol, "short")
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {

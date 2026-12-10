@@ -1,11 +1,15 @@
 package trader
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"nofx/kernel"
 	"nofx/store"
+	"nofx/trader/binance"
+	tradertypes "nofx/trader/types"
 )
 
 func p44Params() protectorParams {
@@ -229,4 +233,454 @@ func TestFadeExemptionLongPeakAndHoldFloor(t *testing.T) {
 	if at.positionFadedFromPeak("ETHUSDT", "long", pos, 10*time.Minute) {
 		t.Fatal("fade exemption must respect the 15m hold floor")
 	}
+}
+
+// --- P45 final-audit defect regressions (D-02, D-04, D-05, D-06, D-09, D-11) ---
+
+type p45MockTrader struct {
+	tradertypes.Trader
+	positions        []map[string]interface{}
+	positionsErr     error
+	openOrders       []tradertypes.OpenOrder
+	openOrdersErr    error
+	marketPrice      float64
+	marketPriceErr   error
+	stepSize         float64
+	stepSizeErr      error
+	hasStepSize      bool
+	tickSize         float64
+	tickSizeErr      error
+	hasTickSize      bool
+	closeErr         error
+	closeFn          func(symbol string, qty float64) error
+	cancelSLErr      error
+	setSLErr         error
+	setTPErr         error
+	cancelAllErr     error
+	closeCalls       int
+	closeQtys        []float64
+	cancelSLCalls    int
+	setSLCalls       int
+	setSLQtys        []float64
+	setSLPrices      []float64
+	cancelAllCalls   int
+	invalidations    int
+}
+
+func (m *p45MockTrader) InvalidatePositionCache() { m.invalidations++ }
+func (m *p45MockTrader) GetPositions() ([]map[string]interface{}, error) {
+	if m.positionsErr != nil {
+		return nil, m.positionsErr
+	}
+	return m.positions, nil
+}
+func (m *p45MockTrader) GetOpenOrders(string) ([]tradertypes.OpenOrder, error) {
+	if m.openOrdersErr != nil {
+		return nil, m.openOrdersErr
+	}
+	return m.openOrders, nil
+}
+func (m *p45MockTrader) GetMarketPrice(string) (float64, error) {
+	if m.marketPriceErr != nil {
+		return 0, m.marketPriceErr
+	}
+	return m.marketPrice, nil
+}
+func (m *p45MockTrader) GetSymbolStepSize(symbol string) (float64, error) {
+	if m.stepSizeErr != nil {
+		return 0, m.stepSizeErr
+	}
+	if m.hasStepSize {
+		return m.stepSize, nil
+	}
+	return 0.001, nil
+}
+func (m *p45MockTrader) GetSymbolTickSize(symbol string) (float64, int, error) {
+	if m.tickSizeErr != nil {
+		return 0, 0, m.tickSizeErr
+	}
+	if m.hasTickSize {
+		return m.tickSize, 2, nil
+	}
+	return 0.01, 2, nil
+}
+func (m *p45MockTrader) CloseLong(symbol string, qty float64) (map[string]interface{}, error) {
+	m.closeCalls++
+	m.closeQtys = append(m.closeQtys, qty)
+	if m.closeFn != nil {
+		if err := m.closeFn(symbol, qty); err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"status": "filled"}, nil
+	}
+	if m.closeErr != nil {
+		return nil, m.closeErr
+	}
+	if qty == 0 {
+		m.positions = nil
+	}
+	return map[string]interface{}{"status": "filled"}, nil
+}
+func (m *p45MockTrader) CloseShort(symbol string, qty float64) (map[string]interface{}, error) {
+	return m.CloseLong(symbol, qty)
+}
+func (m *p45MockTrader) CancelStopLossOrders(string) error {
+	m.cancelSLCalls++
+	return m.cancelSLErr
+}
+func (m *p45MockTrader) CancelStopLossOrdersForSide(string, string) error {
+	m.cancelSLCalls++
+	return m.cancelSLErr
+}
+func (m *p45MockTrader) SetStopLoss(_ string, _ string, qty, price float64) error {
+	m.setSLCalls++
+	m.setSLQtys = append(m.setSLQtys, qty)
+	m.setSLPrices = append(m.setSLPrices, price)
+	return m.setSLErr
+}
+func (m *p45MockTrader) SetTakeProfit(string, string, float64, float64) error {
+	return m.setTPErr
+}
+func (m *p45MockTrader) CancelAllOrders(string) error {
+	m.cancelAllCalls++
+	return m.cancelAllErr
+}
+
+func setupProtectorTestLC(t *testing.T, at *AutoTrader, stage int, activeStop, peakR float64) *store.PositionLifecycle {
+	t.Helper()
+	lc := &store.PositionLifecycle{
+		TraderID: "trader-1", Symbol: "BTCUSDT", Side: "LONG",
+		StopLoss: 98, TakeProfit: 110,
+	}
+	if err := at.store.Lifecycle().CreateIntent(lc); err != nil {
+		t.Fatalf("create intent: %v", err)
+	}
+	if err := at.store.Lifecycle().MarkFilled(lc.ID, 1, 100, 100, time.Now().Add(-30*time.Minute).UnixMilli(), "ord-1"); err != nil {
+		t.Fatalf("mark filled: %v", err)
+	}
+	if stage != 0 || activeStop != 0 || peakR != 0 {
+		if err := at.store.Lifecycle().UpdateProtector(lc.ID, stage, activeStop, peakR); err != nil {
+			t.Fatalf("update protector: %v", err)
+		}
+	}
+	row, err := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if err != nil || row == nil {
+		t.Fatalf("reload lc: %v %v", row, err)
+	}
+	return row
+}
+
+// D-02: stage>=1 with ProtectorStopPrice<=0 must verify exchange stop via
+// GetOpenOrders or emergency-close immediately instead of assuming planned SL stands.
+func TestProtectorRecoveryStage1NoStopEmergencyCloses(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 50)},
+		marketPrice: 99.5, // pulled back below BE 100.1
+	}
+	mock.positions[0]["markPrice"] = 99.5
+	at.trader = mock
+	setupProtectorTestLC(t, at, 1, 0, 1.1)
+
+	closed, _ := at.checkProtector(mock.positions[0], p44Params())
+	if !closed {
+		t.Fatal("expected naked stage=1 position with no exchange stop to emergency-close")
+	}
+	if mock.closeCalls != 1 {
+		t.Fatalf("expected 1 emergency close call, got %d", mock.closeCalls)
+	}
+}
+
+func TestProtectorRecoveryStage1ExistingStopHealsDB(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 50)},
+		marketPrice: 99.5,
+		openOrders: []tradertypes.OpenOrder{
+			{Symbol: "BTCUSDT", PositionSide: "LONG", Type: "STOP_MARKET", StopPrice: 100.1},
+		},
+	}
+	mock.positions[0]["markPrice"] = 99.5
+	at.trader = mock
+	lc := setupProtectorTestLC(t, at, 1, 0, 1.1)
+
+	closed, _ := at.checkProtector(mock.positions[0], p44Params())
+	if closed {
+		t.Fatal("must not emergency-close when exchange STOP_MARKET exists")
+	}
+	if mock.closeCalls != 0 {
+		t.Fatalf("expected 0 close calls, got %d", mock.closeCalls)
+	}
+	healed, _ := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if healed == nil || healed.ID != lc.ID || healed.ProtectorStopPrice != 100.1 {
+		t.Fatalf("expected DB healed to ProtectorStopPrice=100.1, got %+v", healed)
+	}
+}
+
+func TestProtectorStopFailurePersistsZeroNotStaleStop(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	p := p44Params()
+	p.PartialRatio = 0
+	mock := &p45MockTrader{
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 100)},
+		marketPrice: 102.5,
+		setSLErr:    errors.New("-2021 immediate trigger"),
+		closeErr:    errors.New("transient close error"),
+	}
+	mock.positions[0]["markPrice"] = 102.5
+	at.trader = mock
+	// Prior stagnation floor stop 99.2 was cancelled by replaceProtectorStop.
+	setupProtectorTestLC(t, at, 0, 99.2, 0.2)
+
+	closed, _ := at.checkProtector(mock.positions[0], p)
+	if closed {
+		t.Fatal("emergency close failed, closed should be false")
+	}
+	after, _ := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if after == nil || after.ProtectorStopPrice != 0 || after.ProtectorStage != 2 {
+		t.Fatalf("expected ProtectorStage=2 and ProtectorStopPrice=0 (not stale 99.2), got %+v", after)
+	}
+}
+
+// D-04: contract price mismatch and list error must not cancel/dump healthy stop.
+func TestProtectorContractPriceMismatchSkipsWithoutCancelling(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 50)},
+		marketPrice: 101.9, // contract/last price below trail stop 102.0
+	}
+	mock.positions[0]["markPrice"] = 102.5
+	at.trader = mock
+	// Peak 103 (1.5R) -> trail stop = 103 - 0.5*2 = 102.0
+	lc := setupProtectorTestLC(t, at, 1, 100.1, 1.5)
+	_ = at.store.Lifecycle().UpdatePeak(lc.ID, 15, 3, 103)
+
+	closed, _ := at.checkProtector(mock.positions[0], p44Params())
+	if closed {
+		t.Fatal("must not close on contract-price mismatch")
+	}
+	if mock.cancelSLCalls != 0 || mock.setSLCalls != 0 || mock.closeCalls != 0 {
+		t.Fatalf("expected zero exchange mutations on contract-price mismatch, got cancel=%d set=%d close=%d",
+			mock.cancelSLCalls, mock.setSLCalls, mock.closeCalls)
+	}
+}
+
+func TestProtectorListErrorDoesNotEmergencyClose(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	p := p44Params()
+	p.PartialRatio = 0
+	mock := &p45MockTrader{
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 100)},
+		marketPrice: 102.5,
+		cancelSLErr: binance.ErrStopListFailed,
+	}
+	mock.positions[0]["markPrice"] = 102.5
+	at.trader = mock
+	setupProtectorTestLC(t, at, 0, 0, 0)
+
+	closed, _ := at.checkProtector(mock.positions[0], p)
+	if closed || mock.closeCalls != 0 {
+		t.Fatalf("list error before cancel must not emergency-close, closed=%v closeCalls=%d", closed, mock.closeCalls)
+	}
+}
+
+// D-05: post-floor min-notional degradation, non-10x stepSize flooring, fail-closed on error.
+func TestQuantizePartialDownPostFloorMinNotional(t *testing.T) {
+	mock := &p45MockTrader{hasStepSize: true, stepSize: 1}
+	at := &AutoTrader{trader: mock}
+	// fullQty=3, qty=1.5, mark=8.20: unquantized $12.30 >= $12, floored 1.0 * $8.20 = $8.20 < $12 -> 0.
+	if got := at.quantizePartialDown("XYZUSDT", 1.5, 3, 8.20); got != 0 {
+		t.Fatalf("post-floor below min notional = %v, want 0 (degrade to BE-only)", got)
+	}
+}
+
+func TestQuantizePartialDownStepSizeFlooring(t *testing.T) {
+	mock := &p45MockTrader{hasStepSize: true, stepSize: 5}
+	at := &AutoTrader{trader: mock}
+	// step=5, fullQty=25, qty=12.5, mark=2.0 -> floors to 10 ($20 >= $12, remain 15 = $30 >= $12).
+	if got := at.quantizePartialDown("FIVEUSDT", 12.5, 25, 2.0); got != 10 {
+		t.Fatalf("step=5 floored = %v, want 10", got)
+	}
+	// step=5, fullQty=15, qty=7.5, mark=2.0 -> floors to 5 ($10 < $12) -> 0.
+	if got := at.quantizePartialDown("FIVEUSDT", 7.5, 15, 2.0); got != 0 {
+		t.Fatalf("step=5 post-floor < $12 = %v, want 0", got)
+	}
+}
+
+func TestQuantizePartialDownStepSizeErrorFailsClosed(t *testing.T) {
+	mock := &p45MockTrader{stepSizeErr: errors.New("exchangeInfo down")}
+	at := &AutoTrader{trader: mock}
+	if got := at.quantizePartialDown("BTCUSDT", 5, 10, 100); got != 0 {
+		t.Fatalf("stepSize lookup error must fail closed (0), got %v", got)
+	}
+}
+
+// D-09: shadow sim resets on lcID change; pruning runs when protector off.
+func TestProtectorShadowStateResetsOnLifecycleIDChange(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	p := p44Params()
+	p.Mode = "shadow"
+	ev := protectorEval{
+		Side: "long", EntryPrice: 100, MarkPrice: 102.5, PeakPrice: 102.5,
+		StopLoss: 98, TakeProfit: 110, Quantity: 10,
+	}
+	at.checkProtectorShadow("BTCUSDT", "long", 101, ev, p)
+	sim1 := at.protectorShadowState["BTCUSDT|long"]
+	if sim1 == nil || sim1.LifecycleID != 101 || sim1.Stage == 0 {
+		t.Fatalf("unexpected initial sim: %+v", sim1)
+	}
+	// New lifecycle ID on same symbol|side must reset the simulation.
+	ev2 := protectorEval{
+		Side: "long", EntryPrice: 100, MarkPrice: 100.2, PeakPrice: 100.2,
+		StopLoss: 98, TakeProfit: 110, Quantity: 10,
+	}
+	at.checkProtectorShadow("BTCUSDT", "long", 202, ev2, p)
+	sim2 := at.protectorShadowState["BTCUSDT|long"]
+	if sim2 == nil || sim2.LifecycleID != 202 || sim2.Stage != 0 || sim2.ActiveStop != 0 {
+		t.Fatalf("sim did not reset on lcID change: %+v", sim2)
+	}
+}
+
+func TestPruneShadowMapsWhenProtectorOff(t *testing.T) {
+	at := &AutoTrader{
+		stagnationShadowSeen: make(map[string]bool, 520),
+	}
+	for i := 0; i < 520; i++ {
+		at.stagnationShadowSeen[string(rune('a'+i%26))+time.Duration(i).String()] = true
+	}
+	at.pruneProtectorShadow(map[string]bool{})
+	if len(at.stagnationShadowSeen) != 0 {
+		t.Fatalf("expected stagnationShadowSeen bounded/cleared, len=%d", len(at.stagnationShadowSeen))
+	}
+}
+
+// D-11: ambiguous partial-close error verifies live quantity before rollback.
+func TestProtectorPartialCloseErrorUnchangedQtyRollsBack(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		hasStepSize: true,
+		stepSize:    1,
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 100)},
+		marketPrice: 102.5,
+		closeErr:    errors.New("order rejected before fill"),
+	}
+	mock.positions[0]["markPrice"] = 102.5
+	at.trader = mock
+	lc := setupProtectorTestLC(t, at, 0, 0, 0)
+
+	closed, _ := at.checkProtector(mock.positions[0], p44Params())
+	if closed {
+		t.Fatal("must not report closed when qty unchanged")
+	}
+	after, _ := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if after == nil || after.ProtectorStage != 0 {
+		t.Fatalf("expected Stage rolled back to 0 when qty confirmed unchanged, got %+v", after)
+	}
+	if at.protectorPartialDone[lc.ID] {
+		t.Fatal("expected protectorPartialDone deleted when qty confirmed unchanged")
+	}
+}
+
+func TestProtectorPartialCloseErrorFilledQtyNoRollbackAndProtects(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		hasStepSize: true,
+		stepSize:    1,
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 100)},
+		marketPrice: 102.1,
+	}
+	mock.positions[0]["markPrice"] = 102.1
+	mock.closeFn = func(_ string, qty float64) error {
+		// Simulate Binance filling the partial (100 -> 50) while HTTP times out.
+		mock.positions[0]["positionAmt"] = 100 - qty
+		return errors.New("context deadline exceeded")
+	}
+	at.trader = mock
+	lc := setupProtectorTestLC(t, at, 0, 0, 0)
+
+	closed, rem := at.checkProtector(mock.positions[0], p44Params())
+	if closed || rem != 50 {
+		t.Fatalf("expected closed=false rem=50, got closed=%v rem=%v", closed, rem)
+	}
+	if !at.protectorPartialDone[lc.ID] {
+		t.Fatal("protectorPartialDone must remain true when partial actually filled")
+	}
+	if mock.setSLCalls != 1 || len(mock.setSLQtys) != 1 || mock.setSLQtys[0] != 50 {
+		t.Fatalf("expected SetStopLoss on remaining 50, got calls=%d qtys=%v", mock.setSLCalls, mock.setSLQtys)
+	}
+	after, _ := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if after == nil || after.ProtectorStage != 1 || after.ProtectorStopPrice != 100.1 {
+		t.Fatalf("expected Stage=1 ProtectorStopPrice=100.1 persisted, got %+v", after)
+	}
+}
+
+func TestProtectorPartialCloseErrorUnreadableQtyNoRollback(t *testing.T) {
+	at := newLifecycleTestTrader(t)
+	mock := &p45MockTrader{
+		hasStepSize: true,
+		stepSize:    1,
+		positions:   []map[string]interface{}{livePos("BTCUSDT", "long", 100, 100)},
+		marketPrice: 102.1,
+		closeFn: func(string, float64) error {
+			// Subsequent livePositionQty calls fail.
+			mockPositionsFail(at.trader.(*p45MockTrader))
+			return errors.New("http timeout")
+		},
+	}
+	mock.positions[0]["markPrice"] = 102.1
+	at.trader = mock
+	lc := setupProtectorTestLC(t, at, 0, 0, 0)
+
+	closed, _ := at.checkProtector(mock.positions[0], p44Params())
+	if closed {
+		t.Fatal("unreadable qty must not report closed")
+	}
+	if !at.protectorPartialDone[lc.ID] {
+		t.Fatal("protectorPartialDone must NOT roll back when live qty is unreadable")
+	}
+	after, _ := at.store.Lifecycle().OpenBySymbolSide("trader-1", "BTCUSDT", "LONG")
+	if after == nil || after.ProtectorStage != 1 {
+		t.Fatalf("Stage must stay 1 (write-ahead) when live qty is unreadable, got %+v", after)
+	}
+}
+
+func mockPositionsFail(m *p45MockTrader) {
+	m.positionsErr = errors.New("network error")
+}
+
+// D-06: verify configMu guards concurrent status/config readers against prompt/engine updates.
+func TestConfigMuConcurrentReadersAndPromptUpdates(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	at := &AutoTrader{
+		id:             "trader-race",
+		config:         AutoTraderConfig{StrategyConfig: &cfg, ScanInterval: 5 * time.Minute},
+		strategyEngine: kernel.NewStrategyEngine(&cfg),
+		startTime:      time.Now(),
+		lastResetTime:  time.Now(),
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if id%2 == 0 {
+					at.SetCustomPrompt("custom")
+					at.SetOverrideBasePrompt(j%2 == 0)
+					newCfg := cfg
+					eng := kernel.NewStrategyEngine(&newCfg)
+					at.configMu.Lock()
+					at.config.StrategyConfig = &newCfg
+					at.strategyEngine = eng
+					at.configMu.Unlock()
+				} else {
+					_ = at.GetStatus()
+					_ = at.GetStrategyConfig()
+					_ = at.GetSystemPromptTemplate()
+					_ = at.IsGridStrategy()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }
