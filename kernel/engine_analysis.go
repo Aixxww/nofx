@@ -120,6 +120,8 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 	}
 	pruneCandidateCoinsWithoutMarketData(ctx)
+	// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
+	applyP46Stage2Funnel(ctx, engine)
 
 	// P38: nothing to decide — every candidate was dropped by the
 	// market-data/OI filters and there are no open positions to
@@ -307,6 +309,11 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 			seen[coin.Symbol] = true
 			jobs = append(jobs, fetchJob{symbol: coin.Symbol, isPosition: false})
 		}
+	}
+	// P46-2: ensure BTCUSDT is fetched when the BTC regime gate is active.
+	if config.CoinSource.AI500FunnelEnabled && config.CoinSource.AI500FunnelBTCRegimeGate && !seen["BTCUSDT"] {
+		seen["BTCUSDT"] = true
+		jobs = append(jobs, fetchJob{symbol: "BTCUSDT", isPosition: true})
 	}
 
 	// P46-1: bounded concurrent multi-timeframe fetch across positions and candidates.

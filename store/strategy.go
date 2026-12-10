@@ -106,6 +106,24 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.CoinSource.AI500Limit > MaxCandidateCoins {
 		c.CoinSource.AI500Limit = MaxCandidateCoins
 	}
+	if c.CoinSource.AI500FunnelStage1Limit < 0 {
+		c.CoinSource.AI500FunnelStage1Limit = 0
+	}
+	if c.CoinSource.AI500FunnelStage1Limit > 50 {
+		c.CoinSource.AI500FunnelStage1Limit = 50
+	}
+	if c.CoinSource.AI500FunnelPromptLimit < 0 {
+		c.CoinSource.AI500FunnelPromptLimit = 0
+	}
+	if c.CoinSource.AI500FunnelPromptLimit > MaxCandidateCoins {
+		c.CoinSource.AI500FunnelPromptLimit = MaxCandidateCoins
+	}
+	if c.CoinSource.AI500FunnelMinRoomATR < 0 {
+		c.CoinSource.AI500FunnelMinRoomATR = 0
+	}
+	if c.CoinSource.AI500FunnelMinRoomATR > 10.0 {
+		c.CoinSource.AI500FunnelMinRoomATR = 10.0
+	}
 	if c.CoinSource.OITopLimit > MaxCandidateCoins {
 		c.CoinSource.OITopLimit = MaxCandidateCoins
 	}
@@ -1075,6 +1093,17 @@ type CoinSourceConfig struct {
 	// default ($5M); an explicit 0 disables the gate; negative values
 	// are clamped to 0 (disabled) at normalization.
 	AI500MinOIValueUSD *float64 `json:"ai500_min_oi_value_usd,omitempty"`
+	// P46-2 two-stage AI500 funnel (opt-in; false = exact pre-P46 behavior).
+	// Stage 1 applies absolute momentum corridors, CLV range location,
+	// raised liquidity/OI floors, and CoinFlow CVD divergence filters to
+	// pull up to AI500FunnelStage1Limit candidates; Stage 2 pre-filters
+	// on multi-TF structure, RoomATR, and BTC regime, passing only the
+	// top AI500FunnelPromptLimit strike-zone candidates to the LLM.
+	AI500FunnelEnabled        bool    `json:"ai500_funnel_enabled,omitempty"`
+	AI500FunnelStage1Limit    int     `json:"ai500_funnel_stage1_limit,omitempty"`
+	AI500FunnelPromptLimit    int     `json:"ai500_funnel_prompt_limit,omitempty"`
+	AI500FunnelMinRoomATR     float64 `json:"ai500_funnel_min_room_atr,omitempty"`
+	AI500FunnelBTCRegimeGate  bool    `json:"ai500_funnel_btc_regime_gate,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count

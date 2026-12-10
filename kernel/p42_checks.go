@@ -44,6 +44,9 @@ type primaryChecks struct {
 	OIChange4h   *float64
 	FundingRate  float64
 	FundingKnown bool
+	// P46-2: unobstructed HTF room in primary-TF ATR14 units (long-side default).
+	RoomATR   float64
+	RoomKnown bool
 }
 
 // resolvePrimaryTimeframe returns the effective primary timeframe for a
@@ -128,6 +131,10 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 	}
 	c.FundingRate = data.FundingRate
 	c.FundingKnown = data.FundingRateKnown
+	if room, _, ok := computeRoomAndSqueeze(data, c, "long"); ok {
+		c.RoomATR = room
+		c.RoomKnown = true
+	}
 	return c
 }
 
@@ -241,6 +248,9 @@ func formatComputedChecks(c *primaryChecks) string {
 		}
 		sb.WriteString(fmt.Sprintf(" | 4h_aligned = %s | 1h_aligned = %s | 1h dist_to_ema20 = %+.2f ATR | 1h RSI14 = %.1f",
 			yn(c.Aligned4h), yn(c.Aligned1h), c.Dist1hATR, c.RSI1h))
+	}
+	if c.RoomKnown {
+		sb.WriteString(fmt.Sprintf(" | room_atr = %.2f", c.RoomATR))
 	}
 	sb.WriteString("\n")
 	return sb.String()

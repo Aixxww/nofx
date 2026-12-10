@@ -562,6 +562,7 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 		ExcludeOverheated: cs.AI500ExcludeOverheated,
 		ExcludeTopGainer:  cs.AI500ExcludeTopGainer,
 		Tiered:            cs.AI500Tiered,
+		FunnelMode:        cs.AI500FunnelEnabled,
 	}
 	// P39: nil config = leave the params zero value (selection resolves
 	// it to the $5M default); an explicit 0 in config means "disabled",
@@ -596,7 +597,10 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 }
 
 func (e *StrategyEngine) getAI500Coins(limit int) ([]CandidateCoin, error) {
-	if limit <= 0 {
+	if e.config.CoinSource.AI500FunnelEnabled {
+		stage1Limit, _, _ := resolveP46FunnelLimits(e.config.CoinSource)
+		limit = stage1Limit
+	} else if limit <= 0 {
 		limit = 30
 	}
 

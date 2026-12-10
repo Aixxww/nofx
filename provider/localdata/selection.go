@@ -121,6 +121,11 @@ type SelectionParams struct {
 	// screened out (missing data must not empty the list — the same
 	// exemption the kernel fetch gate has always applied).
 	MinOIValueUSD float64
+	// FunnelMode (P46-2): enables the Stage 1 coarse funnel (absolute
+	// momentum corridor, CLV range location, raised $10M/$8M floors,
+	// and CoinFlow CVD divergence filter). Default false = exact
+	// pre-P46 behavior.
+	FunnelMode bool
 }
 
 // DefaultMinOIValueUSD is the OI value floor applied when a strategy
@@ -154,7 +159,7 @@ func (p SelectionParams) IsDefault() bool {
 	return p.Weights == nil &&
 		(p.Direction == "" || p.Direction == DirectionBoth) &&
 		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.ExcludeTopGainer && !p.Tiered &&
-		p.MinOIValueUSD == 0
+		p.MinOIValueUSD == 0 && !p.FunnelMode
 }
 
 func (p SelectionParams) weights() ScoreWeights {
@@ -243,8 +248,19 @@ func matchPatterns(f symbolFeatures, pcts factorPcts, i int) (tags []string, ove
 // and returns up to limit selected coins. It is the pure core of
 // Provider.SelectAI500Coins and the unit the regression gate exercises.
 func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct map[string]float64, params SelectionParams, limit int) []SelectedCoin {
+	return selectFromSnapshotsWithFlow(current, priceDelta1hPct, oiDelta1hPct, nil, params, limit)
+}
+
+func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct map[string]float64, flowHints map[string]*flowHint, params SelectionParams, limit int) []SelectedCoin {
 	if limit <= 0 {
 		return nil
+	}
+	var funnelSide map[string]string
+	if params.FunnelMode {
+		current, funnelSide = filterSnapshotsForFunnel(current, priceDelta1hPct, oiDelta1hPct, flowHints, params)
+		if len(current) == 0 {
+			return nil
+		}
 	}
 	features := extractFeatures(current, priceDelta1hPct, oiDelta1hPct, DefaultScoreConfig.MinQuoteVolume)
 	if len(features) == 0 {
@@ -393,7 +409,11 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 			if len(out) >= longN {
 				break
 			}
-			if c.mom24Raw <= 0 {
+			if funnelSide != nil {
+				if funnelSide[c.symbol] != "long" {
+					continue
+				}
+			} else if c.mom24Raw <= 0 {
 				continue
 			}
 			out = append(out, toSelected(c, "long"))
@@ -402,7 +422,14 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 		shorts := 0
 		for i := len(ranked) - 1; i >= 0 && shorts < shortN; i-- {
 			c := ranked[i]
-			if used[c.symbol] || c.mom24Raw >= 0 {
+			if used[c.symbol] {
+				continue
+			}
+			if funnelSide != nil {
+				if funnelSide[c.symbol] != "short" {
+					continue
+				}
+			} else if c.mom24Raw >= 0 {
 				continue
 			}
 			out = append(out, toSelected(c, "short"))
@@ -412,7 +439,11 @@ func SelectFromSnapshots(current []SymbolSnapshot, priceDelta1hPct, oiDelta1hPct
 	default: // both
 		out := make([]SelectedCoin, 0, limit)
 		for _, c := range ranked {
-			out = append(out, toSelected(c, "long"))
+			side := "long"
+			if funnelSide != nil && funnelSide[c.symbol] != "" {
+				side = funnelSide[c.symbol]
+			}
+			out = append(out, toSelected(c, side))
 			if len(out) >= limit {
 				break
 			}
@@ -497,7 +528,19 @@ func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]Select
 	if prev, err := p.repo.SnapshotsNear(roundAt.Add(-time.Hour)); err == nil {
 		priceDelta, oiDelta = deriveRoundDeltas(latest, prev)
 	}
-	selected := SelectFromSnapshots(snapshotsToUniverse(latest), priceDelta, oiDelta, params, limit)
+	universe := snapshotsToUniverse(latest)
+	var flowHints map[string]*flowHint
+	if params.FunnelMode {
+		// Pre-filter symbols cheaply by quote volume before reading flow rows.
+		syms := make([]string, 0, len(universe))
+		for _, s := range universe {
+			if s.LastPrice > 0 && s.QuoteVolume >= FunnelMinQuoteVolume {
+				syms = append(syms, s.Symbol)
+			}
+		}
+		flowHints = p.loadFunnelFlowHints(syms, roundAt)
+	}
+	selected := selectFromSnapshotsWithFlow(universe, priceDelta, oiDelta, flowHints, params, limit)
 	if selected == nil {
 		selected = []SelectedCoin{}
 	}
