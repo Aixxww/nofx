@@ -10,6 +10,7 @@ import (
 	"nofx/store"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -249,6 +250,14 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 // Market Data Fetching
 // ============================================================================
 
+// maxConcurrentMarketFetches bounds parallel multi-timeframe Kline fetches
+// in fetchMarketDataWithStrategy (P46-1), cutting cycle data-collection latency
+// while staying well within exchange public rate limits.
+const maxConcurrentMarketFetches = 6
+
+// fetchMarketDataFunc is indirection for unit tests; defaults to live fetcher.
+var fetchMarketDataFunc = market.GetWithTimeframeCountsForExchange
+
 // fetchMarketDataWithStrategy fetches market data using strategy config (multiple timeframes)
 func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	config := engine.GetConfig()
@@ -277,21 +286,48 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 
 	logger.Infof("📊 Strategy timeframes: %v, Primary: %s, Kline count: %d", timeframes, primaryTimeframe, klineCount)
 
-	// 1. First fetch data for position coins (must fetch)
-	for _, pos := range ctx.Positions {
-		data, err := market.GetWithTimeframeCountsForExchange(pos.Symbol, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for position %s: %v", pos.Symbol, err)
-			continue
-		}
-		ctx.MarketDataMap[pos.Symbol] = data
+	// Build deduplicated fetch worklist: positions first, then candidates.
+	type fetchJob struct {
+		symbol     string
+		isPosition bool
 	}
+	positionSymbols := make(map[string]bool, len(ctx.Positions))
+	seen := make(map[string]bool, len(ctx.Positions)+len(ctx.CandidateCoins))
+	jobs := make([]fetchJob, 0, len(ctx.Positions)+len(ctx.CandidateCoins))
 
-	// 2. Fetch data for all candidate coins
-	positionSymbols := make(map[string]bool)
 	for _, pos := range ctx.Positions {
 		positionSymbols[pos.Symbol] = true
+		if !seen[pos.Symbol] {
+			seen[pos.Symbol] = true
+			jobs = append(jobs, fetchJob{symbol: pos.Symbol, isPosition: true})
+		}
 	}
+	for _, coin := range ctx.CandidateCoins {
+		if !seen[coin.Symbol] {
+			seen[coin.Symbol] = true
+			jobs = append(jobs, fetchJob{symbol: coin.Symbol, isPosition: false})
+		}
+	}
+
+	// P46-1: bounded concurrent multi-timeframe fetch across positions and candidates.
+	type fetchRes struct {
+		data *market.Data
+		err  error
+	}
+	results := make([]fetchRes, len(jobs))
+	sem := make(chan struct{}, maxConcurrentMarketFetches)
+	var wg sync.WaitGroup
+	for i, job := range jobs {
+		wg.Add(1)
+		go func(idx int, sym string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			data, err := fetchMarketDataFunc(sym, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
+			results[idx] = fetchRes{data: data, err: err}
+		}(i, job.symbol)
+	}
+	wg.Wait()
 
 	// P39: fetch-stage backstop for the OI value floor. The ai500
 	// selection screen already applied it before the limit; this net
@@ -299,24 +335,23 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	// strategy-configured value (default $5M).
 	oiFloorUSD := localdata.ResolveMinOIValueUSD(ai500SelectionParams(config.CoinSource).MinOIValueUSD)
 
-	for _, coin := range ctx.CandidateCoins {
-		if _, exists := ctx.MarketDataMap[coin.Symbol]; exists {
+	// Apply results deterministically in worklist order.
+	for i, job := range jobs {
+		res := results[i]
+		if res.err != nil {
+			if job.isPosition {
+				logger.Infof("⚠️  Failed to fetch market data for position %s: %v", job.symbol, res.err)
+			} else {
+				logger.Infof("⚠️  Failed to fetch market data for %s: %v", job.symbol, res.err)
+				recordCandidateDrop(ctx, job.symbol, "market_data_fetch_failed")
+			}
 			continue
 		}
-
-		data, err := market.GetWithTimeframeCountsForExchange(coin.Symbol, timeframes, primaryTimeframe, klineCount, timeframeCounts, ctx.Exchange)
-		if err != nil {
-			logger.Infof("⚠️  Failed to fetch market data for %s: %v", coin.Symbol, err)
-			recordCandidateDrop(ctx, coin.Symbol, "market_data_fetch_failed")
+		if !job.isPosition && skipLowOpenInterest(job.symbol, res.data, positionSymbols[job.symbol], oiFloorUSD) {
+			recordCandidateDrop(ctx, job.symbol, "oi_below_threshold")
 			continue
 		}
-
-		if skipLowOpenInterest(coin.Symbol, data, positionSymbols[coin.Symbol], oiFloorUSD) {
-			recordCandidateDrop(ctx, coin.Symbol, "oi_below_threshold")
-			continue
-		}
-
-		ctx.MarketDataMap[coin.Symbol] = data
+		ctx.MarketDataMap[job.symbol] = res.data
 	}
 
 	logger.Infof("📊 Successfully fetched multi-timeframe market data for %d coins", len(ctx.MarketDataMap))

@@ -159,6 +159,10 @@ type Decision struct {
 	// under guard pricing mode (P42.3); harvested into the cycle
 	// record's ValidationNotes. Never serialized.
 	PricingNotes []string `json:"-"`
+	// P46-1: snapshot price & primary-TF ATR14 captured at validation time
+	// so execution can enforce the price-drift guard against live fills.
+	DecisionRefPrice float64 `json:"-"`
+	DecisionATR14    float64 `json:"-"`
 }
 
 // FullDecision AI's complete decision (including chain of thought)

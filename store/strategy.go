@@ -252,6 +252,19 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.MinStopATRMultiple > 5 {
 		c.RiskControl.MinStopATRMultiple = 5
 	}
+	// P46-1 price-drift execution guard: ceiling clamps only (0 = off).
+	if c.RiskControl.PriceDriftMaxATR < 0 {
+		c.RiskControl.PriceDriftMaxATR = 0
+	}
+	if c.RiskControl.PriceDriftMaxATR > 3.0 {
+		c.RiskControl.PriceDriftMaxATR = 3.0
+	}
+	if c.RiskControl.PriceDriftMinRR < 0 {
+		c.RiskControl.PriceDriftMinRR = 0
+	}
+	if c.RiskControl.PriceDriftMinRR > MaxRiskReward {
+		c.RiskControl.PriceDriftMinRR = MaxRiskReward
+	}
 	// P44 protector: ceiling clamps only — the mode string is the
 	// on/off switch, so zero numeric values must stay reachable (they
 	// select the code defaults when the protector is enabled).
@@ -1349,6 +1362,13 @@ type RiskControlConfig struct {
 	StagnationPeakMaxR     float64 `json:"stagnation_peak_max_r"`
 	StagnationCurMaxR      float64 `json:"stagnation_cur_max_r"`
 	StagnationFloorR       float64 `json:"stagnation_floor_r"`
+
+	// P46-1 execution price-drift guard (CODE ENFORCED, opt-in; 0 = off).
+	// Blocks market opens when live price drifted favorably past
+	// PriceDriftMaxATR * ATR14 during LLM inference or live R:R fell
+	// below PriceDriftMinRR. Recommended: 0.35 / 1.35.
+	PriceDriftMaxATR float64 `json:"price_drift_max_atr"`
+	PriceDriftMinRR  float64 `json:"price_drift_min_rr"`
 }
 
 // NewStrategyStore creates a new StrategyStore

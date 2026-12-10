@@ -232,6 +232,18 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 	}
 
 	if d.Action == "open_long" || d.Action == "open_short" {
+		// P46-1: record decision-time reference price and primary-TF ATR14
+		// for execution-side price-drift protection (best-effort, non-blocking).
+		if gates.priceOf != nil {
+			if refPrice, ok := gates.priceOf(d.Symbol); ok && refPrice > 0 {
+				d.DecisionRefPrice = refPrice
+			}
+		}
+		if gates.checksOf != nil {
+			if checks := gates.checksOf(d.Symbol); checks != nil && checks.ATR14 > 0 {
+				d.DecisionATR14 = checks.ATR14
+			}
+		}
 		// Asset tiering for validation:
 		//   - BTC/ETH crypto perps use the BTC/ETH tier (typically 5x equity).
 		//   - Hyperliquid XYZ assets (US equities, commodities, forex) are

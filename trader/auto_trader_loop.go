@@ -422,9 +422,16 @@ func (at *AutoTrader) runCycle() error {
 			continue
 		}
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
-			at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
-			actionRecord.Error = err.Error()
-			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
+			if IsPriceDriftBlocked(err) {
+				at.logWarnf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err)
+				actionRecord.Error = err.Error()
+				actionRecord.Blocked = true
+				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err))
+			} else {
+				at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
+				actionRecord.Error = err.Error()
+				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
+			}
 		} else {
 			actionRecord.Success = true
 			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("✓ %s %s succeeded", d.Symbol, d.Action))

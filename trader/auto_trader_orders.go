@@ -102,6 +102,17 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
 		return err
 	}
+	if blocked, reason := evaluatePriceDrift(priceDriftEval{
+		Action:     decision.Action,
+		Symbol:     decision.Symbol,
+		RefPrice:   decision.DecisionRefPrice,
+		LivePrice:  marketData.CurrentPrice,
+		ATR14:      decision.DecisionATR14,
+		StopLoss:   decision.StopLoss,
+		TakeProfit: decision.TakeProfit,
+	}, at.priceDriftConfig()); blocked {
+		return &PriceDriftBlockedError{Reason: reason}
+	}
 
 	// Get balance (needed for multiple checks)
 	balance, err := at.trader.GetBalance()
@@ -225,6 +236,17 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	}
 	if err := validateProtectionPrices(decision.Action, marketData.CurrentPrice, decision.StopLoss, decision.TakeProfit); err != nil {
 		return err
+	}
+	if blocked, reason := evaluatePriceDrift(priceDriftEval{
+		Action:     decision.Action,
+		Symbol:     decision.Symbol,
+		RefPrice:   decision.DecisionRefPrice,
+		LivePrice:  marketData.CurrentPrice,
+		ATR14:      decision.DecisionATR14,
+		StopLoss:   decision.StopLoss,
+		TakeProfit: decision.TakeProfit,
+	}, at.priceDriftConfig()); blocked {
+		return &PriceDriftBlockedError{Reason: reason}
 	}
 
 	// Get balance (needed for multiple checks)
