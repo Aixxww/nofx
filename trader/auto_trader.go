@@ -370,18 +370,29 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		}
 		strategyEngine.ConfigureP47H1Runtime(nil, true, p47KV, config.ID)
 	}
+	if config.StrategyConfig.CoinSource.MultiRouteEnabled {
+		var routeKV kernel.P47CooldownKV
+		if st != nil {
+			routeKV = st
+		}
+		strategyEngine.ConfigureMultiRouteRuntime(nil, true, routeKV, config.ID)
+	}
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
 
 	// Daily-loss circuit breaker: only constructed when a limit is set, so
 	// unconfigured traders keep the exact pre-existing behavior.
+	dailyLossLimit := config.MaxDailyLoss
+	if dailyLossLimit <= 0 && config.StrategyConfig.CoinSource.MultiRouteEnabled && config.StrategyConfig.RiskControl.DailyLossLimitPct > 0 {
+		dailyLossLimit = config.StrategyConfig.RiskControl.DailyLossLimitPct
+	}
 	var dailyLossBreaker *DailyLossBreaker
-	if config.MaxDailyLoss > 0 {
+	if dailyLossLimit > 0 {
 		var kv dailyLossKV
 		if st != nil {
 			kv = st
 		}
-		dailyLossBreaker = NewDailyLossBreaker(config.ID, config.MaxDailyLoss, kv)
-		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed: limit %.2f%% of UTC day-start equity", config.Name, config.MaxDailyLoss)
+		dailyLossBreaker = NewDailyLossBreaker(config.ID, dailyLossLimit, kv)
+		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed: limit %.2f%% of UTC day-start equity", config.Name, dailyLossLimit)
 	}
 
 	return &AutoTrader{
@@ -446,12 +457,20 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	newEngine := kernel.NewStrategyEngine(strategyConfig)
 	at.configMu.Lock()
 	newEngine.CarryOverP47State(at.strategyEngine)
+	newEngine.CarryOverRouteState(at.strategyEngine)
 	if strategyConfig.CoinSource.P47H1Enabled {
 		var p47KV kernel.P47CooldownKV
 		if at.store != nil {
 			p47KV = at.store
 		}
 		newEngine.ConfigureP47H1Runtime(nil, true, p47KV, at.id)
+	}
+	if strategyConfig.CoinSource.MultiRouteEnabled {
+		var routeKV kernel.P47CooldownKV
+		if at.store != nil {
+			routeKV = at.store
+		}
+		newEngine.ConfigureMultiRouteRuntime(nil, true, routeKV, at.id)
 	}
 	newEngine.SetTraderPrompt(at.customPrompt, at.overrideBasePrompt)
 	at.config.StrategyConfig = strategyConfig
@@ -583,7 +602,7 @@ func (at *AutoTrader) Run() error {
 			p47HourTimer = nil
 			p47HourCh = nil
 		}
-		if !isGridStrategy && at.isP47H1Enabled() {
+		if !isGridStrategy && (at.isP47H1Enabled() || at.isMultiRouteEnabled()) {
 			p47HourTimer = time.NewTimer(nextP47UTCHourDelay(at.p47Now()))
 			p47HourCh = p47HourTimer.C
 		}

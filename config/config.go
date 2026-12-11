@@ -61,6 +61,12 @@ type Config struct {
 	MarketRetentionDays      int
 	FlowHourlyArchiveEnabled bool
 	FlowArchiveRetentionDays int
+
+	// Standalone Multi-Route BucketShadowService configuration (§5.4, §5.5).
+	// 100% default-off: BUCKET_SHADOW_ENABLED=false and per-bucket flags empty.
+	BucketShadowEnabled bool
+	BucketShadowBuckets string // comma-separated bucket IDs, e.g. "p47_h1,b3_overhang_short"; empty = all OFF
+	BucketShadowLogPath string // optional JSONL file path for shadow signal & coverage telemetry logging
 }
 
 // MustInit initializes global configuration or panics. Use from main() so the
@@ -105,6 +111,10 @@ func initConfig() error {
 		MarketRetentionDays:      7,
 		FlowHourlyArchiveEnabled: false,
 		FlowArchiveRetentionDays: 365,
+
+		BucketShadowEnabled: false,
+		BucketShadowBuckets: "",
+		BucketShadowLogPath: "",
 	}
 
 	// Load from environment variables
@@ -223,6 +233,17 @@ func initConfig() error {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 {
 			cfg.FlowArchiveRetentionDays = n
 		}
+	}
+
+	// Standalone BucketShadowService environment overrides (default OFF)
+	if v := strings.TrimSpace(os.Getenv("BUCKET_SHADOW_ENABLED")); v != "" {
+		cfg.BucketShadowEnabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := strings.TrimSpace(os.Getenv("BUCKET_SHADOW_BUCKETS")); v != "" {
+		cfg.BucketShadowBuckets = v
+	}
+	if v := strings.TrimSpace(os.Getenv("BUCKET_SHADOW_LOG_PATH")); v != "" {
+		cfg.BucketShadowLogPath = v
 	}
 
 	global = cfg

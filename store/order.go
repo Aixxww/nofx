@@ -332,11 +332,11 @@ func (s *OrderStore) GetOrderFills(traderID string, orderID int64) ([]*TraderFil
 // GetTraderOrderStats gets trader's order statistics
 func (s *OrderStore) GetTraderOrderStats(traderID string) (map[string]interface{}, error) {
 	type result struct {
-		TotalOrders     int
-		FilledOrders    int
-		CanceledOrders  int
-		TotalCommission float64
-		TotalVolume     float64
+		TotalOrders     int     `gorm:"column:total_orders"`
+		FilledOrders    int     `gorm:"column:filled_orders"`
+		CanceledOrders  int     `gorm:"column:canceled_orders"`
+		TotalCommission float64 `gorm:"column:total_commission"`
+		TotalVolume     float64 `gorm:"column:total_volume"`
 	}
 	var r result
 

@@ -177,6 +177,54 @@ func (s *MarketDataStore) SnapshotsNear(t time.Time) ([]MarketSnapshot, error) {
 	return s.snapshotsAt(probe.CapturedAt)
 }
 
+// SnapshotsAsOf returns the newest snapshot batch with CapturedAt <= t (and
+// CapturedAt >= t - maxStale when maxStale > 0). Unlike SnapshotsNear, it
+// NEVER falls back to a future batch (captured_at > t), enforcing strict
+// zero-lookahead causality for multi-route bucket evaluation (§5.1, §7.5).
+func (s *MarketDataStore) SnapshotsAsOf(t time.Time, maxStale time.Duration) ([]MarketSnapshot, error) {
+	q := s.db.Where("captured_at <= ?", t)
+	if maxStale > 0 {
+		q = q.Where("captured_at >= ?", t.Add(-maxStale))
+	}
+	var probe MarketSnapshot
+	err := q.Order("captured_at DESC").Limit(1).First(&probe).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find causal snapshot batch as of %v: %w", t, err)
+	}
+	return s.snapshotsAt(probe.CapturedAt)
+}
+
+// SnapshotsHistoryBatch loads market_snapshots across multiple symbols within
+// the closed interval [since, until] (since <= captured_at <= until), grouped
+// by symbol and ordered oldest-first for 4h/6h historical OI & price lookups.
+func (s *MarketDataStore) SnapshotsHistoryBatch(symbols []string, since, until time.Time) (map[string][]MarketSnapshot, error) {
+	out := make(map[string][]MarketSnapshot, len(symbols))
+	if len(symbols) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(symbols); start += chunkSize {
+		end := start + chunkSize
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		var rows []MarketSnapshot
+		err := s.db.Where("symbol IN ? AND captured_at >= ? AND captured_at <= ?",
+			symbols[start:end], since, until).
+			Order("symbol ASC, captured_at ASC").Find(&rows).Error
+		if err != nil {
+			return nil, fmt.Errorf("failed to batch-load snapshot history: %w", err)
+		}
+		for _, r := range rows {
+			out[r.Symbol] = append(out[r.Symbol], r)
+		}
+	}
+	return out, nil
+}
+
 func (s *MarketDataStore) snapshotsAt(at time.Time) ([]MarketSnapshot, error) {
 	var rows []MarketSnapshot
 	if err := s.db.Where("captured_at = ?", at).Order("symbol ASC").Find(&rows).Error; err != nil {

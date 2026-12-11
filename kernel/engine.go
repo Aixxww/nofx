@@ -60,6 +60,7 @@ type CandidateCoin struct {
 	PatternTags []string        `json:"pattern_tags,omitempty"`
 	BoardSide   string          `json:"board_side,omitempty"`
 	P47H1       *P47H1Candidate `json:"p47_h1,omitempty"`
+	Route       *RouteSignal    `json:"route,omitempty"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -167,6 +168,9 @@ type Decision struct {
 	// P47: locked 1R stop distance (2.0 * ATR14(1h)) captured at validation
 	// time so right-tail exit mode anchors exchange SL at actualFill ∓ 1R.
 	DecisionStopDist float64 `json:"-"`
+	// Multi-route: locked RouteSignal attached at validation time when routed
+	// via CoinSource.MultiRouteEnabled (nil under all default-off paths).
+	Route *RouteSignal `json:"-"`
 }
 
 // FullDecision AI's complete decision (including chain of thought)
@@ -258,6 +262,7 @@ type StrategyEngine struct {
 	traderPrompt         string
 	traderPromptOverride bool
 	p47State             *P47H1RuntimeState
+	routeState           *MultiRouteRuntimeState
 }
 
 // NewStrategyEngine creates a strategy execution engine. Market-wide data
@@ -330,6 +335,9 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 	var candidates []CandidateCoin
 
 	coinSource := e.config.CoinSource
+	if coinSource.MultiRouteEnabled {
+		return e.selectMultiRouteCandidates()
+	}
 	if coinSource.P47H1Enabled {
 		return e.selectP47H1Candidates()
 	}

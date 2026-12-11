@@ -234,7 +234,7 @@ func (at *AutoTrader) runCycle() error {
 	at.configMu.RLock()
 	if at.strategyEngine != nil && at.strategyEngine.GetConfig() != nil {
 		cs := at.strategyEngine.GetConfig().CoinSource
-		funnelEnabled = cs.AI500FunnelEnabled || cs.P47H1Enabled
+		funnelEnabled = cs.AI500FunnelEnabled || cs.P47H1Enabled || cs.MultiRouteEnabled
 	}
 	at.configMu.RUnlock()
 	finalizeRecordCandidates(record, initialCandidates, ctx, funnelEnabled)
@@ -738,6 +738,9 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	if at.strategyEngine == nil {
 		at.logWarnf("⚠️ No strategy engine configured, skipping candidate coins")
 	} else {
+		if at.isMultiRouteEnabled() {
+			at.syncMultiRouteBookContext(positionInfos)
+		}
 		coins, err := at.strategyEngine.GetCandidateCoins()
 		if err != nil {
 			at.logWarnf("⚠️ Failed to get candidate coins: %v (will use empty list)", err)

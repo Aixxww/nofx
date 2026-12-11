@@ -119,6 +119,36 @@ func (at *AutoTrader) isP47H1Enabled() bool {
 	return at.config.StrategyConfig != nil && at.config.StrategyConfig.CoinSource.P47H1Enabled
 }
 
+func (at *AutoTrader) isMultiRouteEnabled() bool {
+	if at == nil {
+		return false
+	}
+	at.configMu.RLock()
+	defer at.configMu.RUnlock()
+	return at.config.StrategyConfig != nil && kernel.HasActiveLiveRouteBuckets(at.config.StrategyConfig.CoinSource)
+}
+
+func (at *AutoTrader) p47ExitModeEnabledForDecision(decision *kernel.Decision) bool {
+	if decision != nil && decision.Route != nil && decision.Route.ExitMode == store.RouteExitModeP47TimeSL {
+		return true
+	}
+	return at.p47ExitModeEnabled()
+}
+
+func (at *AutoTrader) p47MakerEntryEnabledForDecision(decision *kernel.Decision) bool {
+	if decision != nil && decision.Route != nil {
+		return decision.Route.MakerEntry
+	}
+	return at.p47MakerEntryEnabled()
+}
+
+func (at *AutoTrader) p47TimeExitDurationForDecision(decision *kernel.Decision) time.Duration {
+	if decision != nil && decision.Route != nil && decision.Route.TimeExitHours > 0 {
+		return time.Duration(decision.Route.TimeExitHours * float64(time.Hour))
+	}
+	return at.p47TimeExitDuration()
+}
+
 func (at *AutoTrader) p47ExitModeEnabled() bool {
 	if at == nil {
 		return false
@@ -358,7 +388,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 		at.positionFirstSeenTime[decision.Symbol+"_"+sideLower] = fillTimeMs
 	}
 
-	if !at.p47ExitModeEnabled() {
+	if !at.p47ExitModeEnabledForDecision(decision) {
 		// Maker entry paired with legacy exit mode: place standard SL + TP.
 		if err := at.trader.SetStopLoss(decision.Symbol, posSide, filledQty, decision.StopLoss); err != nil {
 			return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory stop loss: %w", err))
@@ -389,7 +419,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 			fmt.Errorf("failed to set mandatory P47 sized stop loss: %w", err))
 	}
 
-	timeExitAt := fillTime.UTC().Add(at.p47TimeExitDuration())
+	timeExitAt := fillTime.UTC().Add(at.p47TimeExitDurationForDecision(decision))
 	timeExitAtMs := timeExitAt.UnixMilli()
 
 	if at.store != nil && intentID > 0 {
@@ -398,6 +428,9 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 		}
 		if err := at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, timeExitAtMs, slOrderID, slPrice); err != nil {
 			at.logWarnf("⚠ [P47 Exit] failed to persist P47 state on lifecycle %d: %v", intentID, err)
+		}
+		if decision != nil && decision.Route != nil {
+			_ = at.store.Lifecycle().UpdateRouteAttribution(intentID, decision.Route.BucketID, decision.Route.ShadowSignalID)
 		}
 	}
 
@@ -539,12 +572,17 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 	}
 
 	tpForIntent := decision.TakeProfit
-	if at.p47ExitModeEnabled() {
+	if at.p47ExitModeEnabledForDecision(decision) {
 		tpForIntent = 0
 	}
 	intentID := at.recordLifecycleIntent(decision.Action, decision.Symbol, plannedSL, tpForIntent, entryRefPrice, quantity, decision.Leverage)
-	if intentID > 0 && at.store != nil && at.p47ExitModeEnabled() {
-		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", plannedSL)
+	if intentID > 0 && at.store != nil {
+		if at.p47ExitModeEnabledForDecision(decision) {
+			_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", plannedSL)
+		}
+		if decision.Route != nil {
+			_ = at.store.Lifecycle().UpdateRouteAttribution(intentID, decision.Route.BucketID, decision.Route.ShadowSignalID)
+		}
 	}
 	at.setInFlightP47MakerIntent(intentID, true)
 	defer at.setInFlightP47MakerIntent(intentID, false)

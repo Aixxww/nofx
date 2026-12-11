@@ -31,7 +31,7 @@ var fetchOrderMarketDataFunc = market.GetWithExchange
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	var err error
-	if (decision.Action == "open_long" || decision.Action == "open_short") && at.p47MakerEntryEnabled() {
+	if (decision.Action == "open_long" || decision.Action == "open_short") && at.p47MakerEntryEnabledForDecision(decision) {
 		// P47 Post-Only (GTX) maker entry manages orderMu internally around
 		// submission and finalization so orderMu is never held across the 10m
 		// maker fill-wait window.
@@ -113,7 +113,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
-	p47Exit := at.p47ExitModeEnabled()
+	p47Exit := at.p47ExitModeEnabledForDecision(decision)
 	if p47Exit {
 		if err := validateP47StopLossPrice(decision.Action, marketData.CurrentPrice, decision.StopLoss); err != nil {
 			return err
@@ -198,8 +198,13 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
 	// plan survives any crash between fill and bookkeeping.
 	intentID := at.recordLifecycleIntent("open_long", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
-	if p47Exit && intentID > 0 && at.store != nil {
-		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+	if intentID > 0 && at.store != nil {
+		if p47Exit {
+			_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+		}
+		if decision.Route != nil {
+			_ = at.store.Lifecycle().UpdateRouteAttribution(intentID, decision.Route.BucketID, decision.Route.ShadowSignalID)
+		}
 	}
 
 	// Open position
@@ -269,7 +274,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
-	p47Exit := at.p47ExitModeEnabled()
+	p47Exit := at.p47ExitModeEnabledForDecision(decision)
 	if p47Exit {
 		if err := validateP47StopLossPrice(decision.Action, marketData.CurrentPrice, decision.StopLoss); err != nil {
 			return err
@@ -354,8 +359,13 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	// Persist the lifecycle intent BEFORE the order goes out (P9a), so the
 	// plan survives any crash between fill and bookkeeping.
 	intentID := at.recordLifecycleIntent("open_short", decision.Symbol, decision.StopLoss, decision.TakeProfit, marketData.CurrentPrice, quantity, decision.Leverage)
-	if p47Exit && intentID > 0 && at.store != nil {
-		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+	if intentID > 0 && at.store != nil {
+		if p47Exit {
+			_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", decision.StopLoss)
+		}
+		if decision.Route != nil {
+			_ = at.store.Lifecycle().UpdateRouteAttribution(intentID, decision.Route.BucketID, decision.Route.ShadowSignalID)
+		}
 	}
 
 	// Open position

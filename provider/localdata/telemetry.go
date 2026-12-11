@@ -4,10 +4,25 @@ import (
 	"encoding/json"
 	"log"
 	"math"
+	"sync"
 	"time"
 
 	"nofx/store"
 )
+
+var (
+	globalTelemetryMu sync.RWMutex
+	globalTelemetry   FlowTelemetrySummary
+)
+
+// GlobalLastTelemetry returns a process-wide copy of the most recently emitted
+// localdata FlowTelemetrySummary (used by the §7.3 #2 post-restart cycle-sync
+// barrier before hourly multi-route / shadow evaluation).
+func GlobalLastTelemetry() FlowTelemetrySummary {
+	globalTelemetryMu.RLock()
+	defer globalTelemetryMu.RUnlock()
+	return globalTelemetry
+}
 
 // FlowTelemetrySystemConfigKey stores the latest cycle and cumulative telemetry
 // counters in system_config so acceptance metrics (§8) can be queried via
@@ -178,6 +193,10 @@ func (s *Service) emitFlowTelemetry(evalTime time.Time, evalSymbols []string, t 
 	s.telemetry.Latest = t
 	snapshot := s.telemetry
 	s.telemetryMu.Unlock()
+
+	globalTelemetryMu.Lock()
+	globalTelemetry = snapshot
+	globalTelemetryMu.Unlock()
 
 	log.Printf("[FLOW-TELEMETRY] mode=%s cycle=%d shard=%d pool_syms=%d flow_univ=%d active=%d off_polled=%d warm=%d/%d "+
 		"flow_ok=%.1f%%(%d/%d) nf4h_ok=%.1f%% ls_2h=%.1f%% ls_30m=%.1f%% ws_comp=%.1f%%(rows=%d,zero=%d,part=%d) "+
