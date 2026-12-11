@@ -413,3 +413,184 @@ func TestShadowModePollsPoolEveryCycleAndShardsUniverseExtras(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowTelemetryCoverageFromRealSQLite(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "telemetry-coverage.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+	mds := st.MarketData()
+
+	evalTime := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	win4hStart := evalTime.Add(-4 * time.Hour)
+	win1hStart := evalTime.Add(-1 * time.Hour)
+
+	seedSymbol := func(symbol string, nfBuckets int, lsAge time.Duration, wsComp, wsPart int) {
+		var compRows []store.FlowStatsSnapshot
+		for i := 0; i < nfBuckets; i++ {
+			nf := 250.0 + float64(i)
+			cvd := float64((i + 1) * 250)
+			compRows = append(compRows, store.FlowStatsSnapshot{
+				Exchange:     "binance",
+				Symbol:       symbol,
+				Ts:           win4hStart.Add(time.Duration(i) * 5 * time.Minute).Unix(),
+				NetFlowQuote: &nf,
+				CVDQuote:     &cvd,
+			})
+		}
+		if err := mds.SaveFlowStats(compRows, store.FlowStatsComputedColumns); err != nil {
+			t.Fatalf("seed %s computed: %v", symbol, err)
+		}
+
+		gls, tls := 1.15, 1.35
+		if err := mds.SaveFlowStats([]store.FlowStatsSnapshot{{
+			Exchange:        "binance",
+			Symbol:          symbol,
+			Ts:              evalTime.Add(-lsAge).Unix(),
+			GlobalLSAccount: &gls,
+			TopLSPosition:   &tls,
+		}}, store.FlowStatsOfficialColumns); err != nil {
+			t.Fatalf("seed %s official: %v", symbol, err)
+		}
+
+		var wsRows []store.FlowStatsSnapshot
+		for j := 0; j < wsComp+wsPart; j++ {
+			comp := j < wsComp
+			wsRows = append(wsRows, store.FlowStatsSnapshot{
+				Exchange:       "binance",
+				Symbol:         symbol,
+				Ts:             win1hStart.Add(time.Duration(j) * 5 * time.Minute).Unix(),
+				BucketComplete: &comp,
+				BucketSource:   "aggtrade_ws",
+			})
+		}
+		if len(wsRows) > 0 {
+			if err := mds.SaveFlowStats(wsRows, store.FlowStatsBucketColumns); err != nil {
+				t.Fatalf("seed %s ws: %v", symbol, err)
+			}
+		}
+	}
+
+	// BTCUSDT: 46/48 4h buckets (>=36), LS 15m old (<=30m & <=2h), 10/12 1h WS complete -> flow_ok=true.
+	seedSymbol("BTCUSDT", 46, 15*time.Minute, 10, 2)
+	// ETHUSDT: 36/48 4h buckets (>=36), LS 90m old (<=2h, >30m), 6/6 1h WS complete -> flow_ok=true.
+	seedSymbol("ETHUSDT", 36, 90*time.Minute, 6, 0)
+	// XRPUSDT: 35/48 4h buckets (<36), LS 10m old (<=30m & <=2h), 0/2 1h WS complete -> flow_ok=false.
+	seedSymbol("XRPUSDT", 35, 10*time.Minute, 0, 2)
+
+	evalSyms := []string{"BTCUSDT", "ETHUSDT", "XRPUSDT"}
+	cov, err := mds.FlowCoverageStats("binance", evalSyms, evalTime)
+	if err != nil {
+		t.Fatalf("FlowCoverageStats: %v", err)
+	}
+	if cov["BTCUSDT"].NetFlowBuckets4h != 46 || cov["BTCUSDT"].WSCompleteBuckets1h != 10 || cov["BTCUSDT"].WSObservedBuckets1h != 12 {
+		t.Fatalf("BTCUSDT coverage mismatch: %+v", cov["BTCUSDT"])
+	}
+	if cov["ETHUSDT"].NetFlowBuckets4h != 36 || cov["ETHUSDT"].WSCompleteBuckets1h != 6 || cov["ETHUSDT"].WSObservedBuckets1h != 6 {
+		t.Fatalf("ETHUSDT coverage mismatch: %+v", cov["ETHUSDT"])
+	}
+	if cov["XRPUSDT"].NetFlowBuckets4h != 35 || cov["XRPUSDT"].WSCompleteBuckets1h != 0 || cov["XRPUSDT"].WSObservedBuckets1h != 2 {
+		t.Fatalf("XRPUSDT coverage mismatch: %+v", cov["XRPUSDT"])
+	}
+
+	cfg := DefaultServiceConfig
+	cfg.UniverseMode = FlowUniverseModeShadow
+	svc := NewService(mds, cfg)
+	svc.emitFlowTelemetry(evalTime, evalSyms, FlowCycleTelemetry{
+		Mode:            FlowUniverseModeShadow,
+		Cycle:           1,
+		UniverseSymbols: len(evalSyms),
+		ActiveSymbols:   len(evalSyms),
+	})
+
+	got := svc.LastTelemetry().Latest
+	if got.EvaluatedSymbols != 3 {
+		t.Fatalf("EvaluatedSymbols = %d, want 3", got.EvaluatedSymbols)
+	}
+	if got.FlowOKCount != 2 || got.FlowOKPct != 66.67 {
+		t.Fatalf("flow_ok = %d (%.2f%%), want 2 (66.67%%)", got.FlowOKCount, got.FlowOKPct)
+	}
+	if got.NetFlow4hOKCount != 2 || got.NetFlow4hOKPct != 66.67 {
+		t.Fatalf("nf4h_ok = %d (%.2f%%), want 2 (66.67%%)", got.NetFlow4hOKCount, got.NetFlow4hOKPct)
+	}
+	if got.LSFresh2hCount != 3 || got.LSFresh2hPct != 100.0 {
+		t.Fatalf("ls_2h = %d (%.2f%%), want 3 (100.00%%)", got.LSFresh2hCount, got.LSFresh2hPct)
+	}
+	if got.LSFresh30mCount != 2 || got.LSFresh30mPct != 66.67 {
+		t.Fatalf("ls_30m = %d (%.2f%%), want 2 (66.67%%)", got.LSFresh30mCount, got.LSFresh30mPct)
+	}
+	// Total 1h WS complete = 10 + 6 + 0 = 16; observed = 12 + 6 + 2 = 20 -> 80.0%.
+	if got.WSCompletePct1h != 80.0 {
+		t.Fatalf("ws_complete_pct_1h = %.2f%%, want 80.00%%", got.WSCompletePct1h)
+	}
+
+	rawTel, err := mds.GetSystemConfig(FlowTelemetrySystemConfigKey)
+	if err != nil || rawTel == "" {
+		t.Fatalf("persisted telemetry missing: err=%v", err)
+	}
+	var persisted FlowTelemetrySummary
+	if err := json.Unmarshal([]byte(rawTel), &persisted); err != nil {
+		t.Fatalf("unmarshal persisted telemetry: %v", err)
+	}
+	if persisted.Latest.FlowOKPct != 66.67 || persisted.Latest.NetFlow4hOKPct != 66.67 || persisted.Latest.WSCompletePct1h != 80.0 {
+		t.Fatalf("persisted telemetry mismatch: %+v", persisted.Latest)
+	}
+
+	t.Run("end_to_end_refresh_shadow", func(t *testing.T) {
+		e2eStore, err := store.New(filepath.Join(t.TempDir(), "shadow-e2e.db"))
+		if err != nil {
+			t.Fatalf("store.New: %v", err)
+		}
+		defer e2eStore.Close()
+		e2eMDS := e2eStore.MarketData()
+
+		now := time.Now().UTC()
+		latestClosed := now.Truncate(5 * time.Minute).Add(-5 * time.Minute)
+		var klineJSON []byte
+		klineJSON = append(klineJSON, '[')
+		for i := 39; i >= 0; i-- {
+			openT := latestClosed.Add(-time.Duration(i) * 5 * time.Minute)
+			closeT := openT.Add(5*time.Minute).UnixMilli() - 1
+			if len(klineJSON) > 1 {
+				klineJSON = append(klineJSON, ',')
+			}
+			klineJSON = append(klineJSON, fmt.Sprintf(`[%d,"100","101","99","100","10",%d,"1000",10,"6","650","0"]`,
+				openT.UnixMilli(), closeT)...)
+		}
+		klineJSON = append(klineJSON, ']')
+
+		mux := http.NewServeMux()
+		mux.HandleFunc("/futures/data/openInterestHist", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `[{"symbol":%q,"sumOpenInterest":"1000","sumOpenInterestValue":"100000","timestamp":%d}]`,
+				r.URL.Query().Get("symbol"), latestClosed.UnixMilli())
+		})
+		mux.HandleFunc("/futures/data/", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `[{"symbol":%q,"longShortRatio":"1.25","buySellRatio":"1.10","buyVol":"60","sellVol":"50","timestamp":%d}]`,
+				r.URL.Query().Get("symbol"), latestClosed.UnixMilli())
+		})
+		mux.HandleFunc("/fapi/v1/klines", func(w http.ResponseWriter, r *http.Request) {
+			w.Write(klineJSON)
+		})
+		binSrv := httptest.NewServer(mux)
+		t.Cleanup(binSrv.Close)
+
+		_ = e2eMDS.SaveSnapshots([]store.MarketSnapshot{
+			{CapturedAt: now, Symbol: "BTCUSDT", LastPrice: 100000, QuoteVolume: 500_000_000},
+		})
+		e2eCfg := DefaultServiceConfig
+		e2eCfg.UniverseMode = FlowUniverseModeShadow
+		e2eCfg.Universe.MinSize = 1
+		e2eSvc := NewService(e2eMDS, e2eCfg)
+		e2eSvc.fetcher = testFetcher(binSrv.URL)
+		e2eSvc.okx = testOKXClient(dynamicOKX(t).URL)
+
+		if err := e2eSvc.RefreshFlowOnce(context.Background()); err != nil {
+			t.Fatalf("RefreshFlowOnce: %v", err)
+		}
+		latest := e2eSvc.LastTelemetry().Latest
+		if latest.FlowOKCount != 1 || latest.FlowOKPct != 100.0 || latest.NetFlow4hOKPct != 100.0 {
+			t.Fatalf("shadow RefreshFlowOnce telemetry = %+v, want flow_ok=100%% and nf4h_ok=100%%", latest)
+		}
+	})
+}

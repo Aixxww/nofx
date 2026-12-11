@@ -144,6 +144,8 @@ func (s *Service) emitFlowTelemetry(evalTime time.Time, evalSymbols []string, t 
 			t.LSFresh2hPct = pct(t.LSFresh2hCount, t.EvaluatedSymbols)
 			t.LSFresh30mPct = pct(t.LSFresh30mCount, t.EvaluatedSymbols)
 			t.WSCompletePct1h = pct(wsComp1h, wsObs1h)
+		} else {
+			log.Printf("⚠️ local flow stats: flow coverage stats: %v", err)
 		}
 	}
 

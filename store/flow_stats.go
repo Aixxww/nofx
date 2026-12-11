@@ -193,8 +193,8 @@ func (s *MarketDataStore) LatestKlineFlowTimestamps(exchange string, symbols []s
 		return out, nil
 	}
 	type symTs struct {
-		Symbol string
-		MaxTs  int64
+		Symbol string `gorm:"column:symbol"`
+		MaxTs  int64  `gorm:"column:max_ts"`
 	}
 	const chunkSize = 200
 	for start := 0; start < len(symbols); start += chunkSize {
@@ -242,11 +242,11 @@ func (s *MarketDataStore) FlowCoverageStats(exchange string, symbols []string, e
 	win1hStart := evalUnix - 3600
 
 	type aggRow struct {
-		Symbol              string
-		NetFlowBuckets4h    int
-		LatestLSTs          int64
-		WSCompleteBuckets1h int
-		WSObservedBuckets1h int
+		Symbol              string `gorm:"column:symbol"`
+		NetFlowBuckets4h    int    `gorm:"column:net_flow_buckets_4h"`
+		LatestLSTs          int64  `gorm:"column:latest_ls_ts"`
+		WSCompleteBuckets1h int    `gorm:"column:ws_complete_buckets_1h"`
+		WSObservedBuckets1h int    `gorm:"column:ws_observed_buckets_1h"`
 	}
 	const chunkSize = 200
 	for start := 0; start < len(symbols); start += chunkSize {
