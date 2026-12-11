@@ -12,6 +12,7 @@ import (
 	"nofx/trader/binance"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -178,19 +179,54 @@ func (at *AutoTrader) p47MakerTimeoutDuration() time.Duration {
 	return time.Duration(mins * float64(time.Minute))
 }
 
-func (at *AutoTrader) setInFlightP47MakerIntent(id int64, active bool) {
-	if at == nil || id <= 0 {
-		return
+type inFlightP47MakerSlot struct {
+	seq  uint64
+	side string
+}
+
+// registerInFlightP47Maker records an active in-flight P47 Post-Only maker
+// entry by both lifecycle intent ID (when > 0) and normalized symbol+side,
+// returning an idempotent cleanup closure. Tracking by symbol in memory ensures
+// opposite-side and same-side opens on that symbol are blocked across the
+// fill-wait window even when store persistence is nil or unavailable.
+func (at *AutoTrader) registerInFlightP47Maker(intentID int64, symbol, side string) func() {
+	if at == nil {
+		return func() {}
 	}
+	normSym := normalizedDecisionSymbol(symbol)
+	normSide := strings.ToLower(strings.TrimSpace(side))
+
 	at.inFlightP47MakerMu.Lock()
-	defer at.inFlightP47MakerMu.Unlock()
-	if active {
+	at.inFlightP47MakerSeq++
+	seq := at.inFlightP47MakerSeq
+	if intentID > 0 {
 		if at.inFlightP47MakerIntents == nil {
 			at.inFlightP47MakerIntents = make(map[int64]bool)
 		}
-		at.inFlightP47MakerIntents[id] = true
-	} else {
-		delete(at.inFlightP47MakerIntents, id)
+		at.inFlightP47MakerIntents[intentID] = true
+	}
+	if normSym != "" && normSide != "" {
+		if at.inFlightP47MakerSymbols == nil {
+			at.inFlightP47MakerSymbols = make(map[string]inFlightP47MakerSlot)
+		}
+		at.inFlightP47MakerSymbols[normSym] = inFlightP47MakerSlot{seq: seq, side: normSide}
+	}
+	at.inFlightP47MakerMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			at.inFlightP47MakerMu.Lock()
+			if intentID > 0 {
+				delete(at.inFlightP47MakerIntents, intentID)
+			}
+			if normSym != "" {
+				if cur, ok := at.inFlightP47MakerSymbols[normSym]; ok && cur.seq == seq {
+					delete(at.inFlightP47MakerSymbols, normSym)
+				}
+			}
+			at.inFlightP47MakerMu.Unlock()
+		})
 	}
 }
 
@@ -201,6 +237,48 @@ func (at *AutoTrader) isInFlightP47MakerIntent(id int64) bool {
 	at.inFlightP47MakerMu.Lock()
 	defer at.inFlightP47MakerMu.Unlock()
 	return at.inFlightP47MakerIntents[id]
+}
+
+// pendingP47MakerIntentSide returns the lowercase side ("long" or "short") of
+// any active/resting P47 Post-Only maker entry intent on symbol, or "" if none.
+// It checks both in-memory in-flight maker entries and persisted resting maker
+// intents (State == "intent" with a submitted EntryOrderID, e.g. across a
+// restart within the maker timeout window).
+func (at *AutoTrader) pendingP47MakerIntentSide(symbol string) string {
+	if at == nil {
+		return ""
+	}
+	normSym := normalizedDecisionSymbol(symbol)
+	if normSym == "" {
+		return ""
+	}
+
+	at.inFlightP47MakerMu.Lock()
+	if slot, ok := at.inFlightP47MakerSymbols[normSym]; ok && slot.side != "" {
+		at.inFlightP47MakerMu.Unlock()
+		return slot.side
+	}
+	at.inFlightP47MakerMu.Unlock()
+
+	if at.store != nil {
+		if active, err := at.store.Lifecycle().ListActiveByTrader(at.id); err == nil {
+			for _, lc := range active {
+				if lc == nil || lc.State != store.LifecycleStateIntent {
+					continue
+				}
+				if normalizedDecisionSymbol(lc.Symbol) != normSym {
+					continue
+				}
+				if at.isInFlightP47MakerIntent(lc.ID) || strings.TrimSpace(lc.EntryOrderID) != "" {
+					if side := strings.ToLower(strings.TrimSpace(lc.Side)); side != "" {
+						return side
+					}
+					return "open"
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // isP47Position reports whether symbol+side is governed by P47 right-tail exit
@@ -481,15 +559,13 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		at.orderMu.Unlock()
 		return fmt.Errorf("failed to get positions: %w", err)
 	}
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	if err := at.checkSymbolOpenConflict(decision.Symbol, positions); err != nil {
 		at.orderMu.Unlock()
 		return err
 	}
-	for _, pos := range positions {
-		if pos["symbol"] == decision.Symbol && strings.EqualFold(fmt.Sprint(pos["side"]), sideLower) {
-			at.orderMu.Unlock()
-			return fmt.Errorf("❌ %s already has %s position, close it first", decision.Symbol, sideLower)
-		}
+	if err := at.enforceMaxPositions(len(positions)); err != nil {
+		at.orderMu.Unlock()
+		return err
 	}
 
 	balance, err := at.trader.GetBalance()
@@ -546,8 +622,8 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 	if intentID > 0 && at.store != nil && at.p47ExitModeEnabled() {
 		_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, "", plannedSL)
 	}
-	at.setInFlightP47MakerIntent(intentID, true)
-	defer at.setInFlightP47MakerIntent(intentID, false)
+	clearInFlight := at.registerInFlightP47Maker(intentID, decision.Symbol, sideLower)
+	defer clearInFlight()
 
 	timeout := at.p47MakerTimeoutDuration()
 	logger.Infof("📤 [P47 Maker] SUBMIT %s %s (%s) qty=%.6f @ ref=%.6f leverage=%dx timeout=%s (GTX Post-Only)",
@@ -560,16 +636,19 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 				decision.Symbol, posSide, entryRefPrice, err)
 			logger.Infof("🚫 [P47 Maker] REJECTED_POST_ONLY %s", reason)
 			at.failLifecycleIntent(intentID, "post_only_rejected: "+err.Error())
+			clearInFlight()
 			at.orderMu.Unlock()
 			return &MakerEntryAbandonedError{Reason: reason, Cause: ErrPostOnlyRejected}
 		}
 		logger.Infof("❌ [P47 Maker] SUBMIT_ERROR %s %s @ %.6f: %v", decision.Symbol, posSide, entryRefPrice, err)
 		at.failLifecycleIntent(intentID, err.Error())
+		clearInFlight()
 		at.orderMu.Unlock()
 		return fmt.Errorf("failed to place P47 post-only order for %s: %w", decision.Symbol, err)
 	}
 	if res == nil || strings.TrimSpace(res.OrderID) == "" {
 		at.failLifecycleIntent(intentID, "empty post-only order ID")
+		clearInFlight()
 		at.orderMu.Unlock()
 		return fmt.Errorf("post-only order for %s returned empty order ID", decision.Symbol)
 	}
@@ -647,7 +726,10 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 
 	// ── Step 3: Finalize cancel / partial fill / full fill + SL under orderMu ──
 	at.orderMu.Lock()
-	defer at.orderMu.Unlock()
+	defer func() {
+		clearInFlight()
+		at.orderMu.Unlock()
+	}()
 
 	// One authoritative status read before deciding whether to cancel.
 	if !isTerminalStatus(curStatus) {

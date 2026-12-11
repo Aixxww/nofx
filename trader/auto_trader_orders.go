@@ -7,6 +7,7 @@ import (
 	"nofx/market"
 	"nofx/notify"
 	"nofx/store"
+	"strings"
 	"time"
 )
 
@@ -86,6 +87,71 @@ func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actio
 	return err
 }
 
+// findExistingPositionSide returns the lowercase side ("long" or "short") of
+// any active position on symbol in positions, or "" if none exists.
+func findExistingPositionSide(symbol string, positions []map[string]interface{}) string {
+	wantSym := normalizedDecisionSymbol(symbol)
+	if wantSym == "" {
+		return ""
+	}
+	for _, pos := range positions {
+		if pos == nil {
+			continue
+		}
+		rawSym, _ := pos["symbol"].(string)
+		rawSym = strings.TrimSpace(rawSym)
+		if rawSym == "" {
+			continue
+		}
+		if rawSym != symbol && normalizedDecisionSymbol(rawSym) != wantSym {
+			continue
+		}
+		var amt float64
+		var hasAmt bool
+		if rawAmt, exists := pos["positionAmt"]; exists && rawAmt != nil {
+			switch v := rawAmt.(type) {
+			case float64:
+				amt, hasAmt = v, true
+			case int:
+				amt, hasAmt = float64(v), true
+			case int64:
+				amt, hasAmt = float64(v), true
+			}
+			if hasAmt && amt == 0 {
+				continue
+			}
+		}
+		side, _ := pos["side"].(string)
+		side = strings.ToLower(strings.TrimSpace(side))
+		if side == "" && hasAmt {
+			if amt > 0 {
+				side = "long"
+			} else if amt < 0 {
+				side = "short"
+			}
+		}
+		if side == "" {
+			side = "open"
+		}
+		return side
+	}
+	return ""
+}
+
+// checkSymbolOpenConflict enforces strict per-symbol exclusivity (Gap G-S1):
+// opening either side (long or short, market or post-only maker) is rejected
+// if ANY position (long or short) or ANY pending P47 maker-entry intent already
+// exists on that symbol. Close and reduce paths do not call this check.
+func (at *AutoTrader) checkSymbolOpenConflict(symbol string, positions []map[string]interface{}) error {
+	if existingSide := findExistingPositionSide(symbol, positions); existingSide != "" {
+		return fmt.Errorf("❌ %s already has %s position, close it first", symbol, existingSide)
+	}
+	if pendingSide := at.pendingP47MakerIntentSide(symbol); pendingSide != "" {
+		return fmt.Errorf("❌ %s already has pending %s maker entry intent, wait for fill or cancel first", symbol, pendingSide)
+	}
+	return nil
+}
+
 // executeOpenLongWithRecord executes open long position and records detailed information
 func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	logger.Infof("  📈 Open long: %s", decision.Symbol)
@@ -96,16 +162,14 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		return fmt.Errorf("failed to get positions: %w", err)
 	}
 
-	// [CODE ENFORCED] Check max positions limit
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	// [CODE ENFORCED] Strict per-symbol exclusivity across both sides and pending maker intents (Gap G-S1)
+	if err := at.checkSymbolOpenConflict(decision.Symbol, positions); err != nil {
 		return err
 	}
 
-	// Check if there's already a position in the same symbol and direction
-	for _, pos := range positions {
-		if pos["symbol"] == decision.Symbol && pos["side"] == "long" {
-			return fmt.Errorf("❌ %s already has long position, close it first", decision.Symbol)
-		}
+	// [CODE ENFORCED] Check max positions limit
+	if err := at.enforceMaxPositions(len(positions)); err != nil {
+		return err
 	}
 
 	// Get current price and reject invalid protection before opening exposure.
@@ -252,16 +316,14 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		return fmt.Errorf("failed to get positions: %w", err)
 	}
 
-	// [CODE ENFORCED] Check max positions limit
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	// [CODE ENFORCED] Strict per-symbol exclusivity across both sides and pending maker intents (Gap G-S1)
+	if err := at.checkSymbolOpenConflict(decision.Symbol, positions); err != nil {
 		return err
 	}
 
-	// Check if there's already a position in the same symbol and direction
-	for _, pos := range positions {
-		if pos["symbol"] == decision.Symbol && pos["side"] == "short" {
-			return fmt.Errorf("❌ %s already has short position, close it first", decision.Symbol)
-		}
+	// [CODE ENFORCED] Check max positions limit
+	if err := at.enforceMaxPositions(len(positions)); err != nil {
+		return err
 	}
 
 	// Get current price and reject invalid protection before opening exposure.
@@ -403,7 +465,7 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 	logger.Infof("  🔄 Close long: %s", decision.Symbol)
 
 	// Get current price
-	marketData, err := market.GetWithExchange(decision.Symbol, at.exchange)
+	marketData, err := fetchOrderMarketDataFunc(decision.Symbol, at.exchange)
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}
@@ -469,7 +531,7 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 	logger.Infof("  🔄 Close short: %s", decision.Symbol)
 
 	// Get current price
-	marketData, err := market.GetWithExchange(decision.Symbol, at.exchange)
+	marketData, err := fetchOrderMarketDataFunc(decision.Symbol, at.exchange)
 	if err != nil {
 		return fmt.Errorf("failed to get market data for %s: %w", decision.Symbol, err)
 	}

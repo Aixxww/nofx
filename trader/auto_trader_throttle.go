@@ -121,6 +121,10 @@ func (at *AutoTrader) openThrottleReason(decision kernel.Decision, ctx *kernel.C
 		return fmt.Sprintf("trade throttle: %s already has an open %s position; manage or close it before opening another side", symbol, pos.Side)
 	}
 
+	if pendingSide := at.pendingP47MakerIntentSide(symbol); pendingSide != "" {
+		return fmt.Sprintf("trade throttle: %s already has a pending %s maker entry intent; wait for fill or cancel before opening", symbol, pendingSide)
+	}
+
 	if order := at.findRecentCloseOrder(symbol, time.Now().Add(-autopilotReentryCooldown)); order != nil {
 		age := time.Since(time.UnixMilli(order.CreatedAt))
 		remaining := autopilotReentryCooldown - age

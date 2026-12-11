@@ -206,7 +206,9 @@ type AutoTrader struct {
 	// P47 runtime hooks & in-flight Post-Only maker intent tracking (unused when
 	// P47 flags are default OFF).
 	inFlightP47MakerMu      sync.Mutex
+	inFlightP47MakerSeq     uint64
 	inFlightP47MakerIntents map[int64]bool
+	inFlightP47MakerSymbols map[string]inFlightP47MakerSlot
 	p47NowFunc              func() time.Time
 	p47SleepFunc            func(time.Duration) bool
 	p47PollInterval         time.Duration
