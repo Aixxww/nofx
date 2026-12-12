@@ -77,6 +77,10 @@ type PositionLifecycle struct {
 	TimeExitAt int64  `gorm:"column:time_exit_at;default:0" json:"time_exit_at"` // Unix milliseconds UTC
 	SLOrderID  string `gorm:"column:sl_order_id;default:''" json:"sl_order_id"`   // Reconciled exchange SL order/algo ID
 
+	// Multi-route bucket attribution (§5.3 #1, empty/0 under default-off paths).
+	BucketID       string `gorm:"column:bucket_id;not null;default:''" json:"bucket_id,omitempty"`
+	ShadowSignalID int64  `gorm:"column:shadow_signal_id;not null;default:0" json:"shadow_signal_id,omitempty"`
+
 	// Close, mirrored from the matched trader_positions row when it closes
 	// (or marked closed_external when the position vanishes from the live
 	// book without a book row — exit price is then the last observed mark
@@ -121,7 +125,9 @@ func (s *PositionLifecycleStore) initTables() error {
 				ADD COLUMN IF NOT EXISTS protector_peak_r DOUBLE PRECISION NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS exit_mode TEXT NOT NULL DEFAULT '',
 				ADD COLUMN IF NOT EXISTS time_exit_at BIGINT NOT NULL DEFAULT 0,
-				ADD COLUMN IF NOT EXISTS sl_order_id TEXT NOT NULL DEFAULT ''`).Error
+				ADD COLUMN IF NOT EXISTS sl_order_id TEXT NOT NULL DEFAULT '',
+				ADD COLUMN IF NOT EXISTS bucket_id TEXT NOT NULL DEFAULT '',
+				ADD COLUMN IF NOT EXISTS shadow_signal_id BIGINT NOT NULL DEFAULT 0`).Error
 		}
 	}
 	return s.db.AutoMigrate(&PositionLifecycle{})
@@ -323,4 +329,27 @@ func (s *PositionLifecycleStore) UpdateP47State(id int64, exitMode string, timeE
 		fields["stop_loss"] = stopLoss
 	}
 	return s.update(id, fields)
+}
+
+// UpdateRouteAttribution persists multi-route bucket_id and shadow_signal_id
+// attribution on a position lifecycle row (§5.3 #1).
+func (s *PositionLifecycleStore) UpdateRouteAttribution(id int64, bucketID string, shadowSignalID int64) error {
+	return s.update(id, map[string]interface{}{
+		"bucket_id":        bucketID,
+		"shadow_signal_id": shadowSignalID,
+	})
+}
+
+// ListRecentStopLossCloses returns closed lifecycle rows for traderID whose
+// close_reason is "stop_loss" and exit_time >= sinceUnixMs, backing §7.2 #2's
+// 6h cross-bucket post-stop live cooldown.
+func (s *PositionLifecycleStore) ListRecentStopLossCloses(traderID string, sinceUnixMs int64) ([]*PositionLifecycle, error) {
+	var rows []*PositionLifecycle
+	err := s.db.Where("trader_id = ? AND state = ? AND close_reason = ? AND exit_time >= ?",
+		traderID, LifecycleStateClosed, "stop_loss", sinceUnixMs).
+		Order("exit_time DESC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list recent stop_loss lifecycles: %w", err)
+	}
+	return rows, nil
 }

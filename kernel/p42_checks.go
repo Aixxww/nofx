@@ -35,10 +35,12 @@ type primaryChecks struct {
 	// judge alignment; the P43 gates fail closed on it. Alignment is
 	// defined exactly as the prompt states it: current price above
 	// the timeframe's EMA20 AND that EMA20 above its EMA50.
-	HTFOK        bool
-	Aligned4h    bool
-	Aligned1h    bool
-	Dist1hATR    float64  // (price − 1h EMA20) / 1h ATR14, signed
+	HTFOK          bool
+	Aligned4h      bool
+	Aligned1h      bool
+	ShortAligned4h bool
+	ShortAligned1h bool
+	Dist1hATR      float64  // (price − 1h EMA20) / 1h ATR14, signed
 	RSI1h        float64  // tail of the 1h RSI14 series; 0 = unknown
 	OIChange1h   *float64 // percent; nil when OI history unavailable
 	OIChange4h   *float64
@@ -116,10 +118,14 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 		if s1, ok1 := data.TimeframeData["1h"]; ok1 && s1 != nil {
 			a4, okA := tfAlignment(data.CurrentPrice, s4)
 			a1, okB := tfAlignment(data.CurrentPrice, s1)
+			sa4, _ := tfShortAlignment(data.CurrentPrice, s4)
+			sa1, _ := tfShortAlignment(data.CurrentPrice, s1)
 			if okA && okB && s1.ATR14 > 0 {
 				c.HTFOK = true
 				c.Aligned4h = a4
 				c.Aligned1h = a1
+				c.ShortAligned4h = sa4
+				c.ShortAligned1h = sa1
 				e20 := s1.EMA20Values[len(s1.EMA20Values)-1]
 				c.Dist1hATR = (data.CurrentPrice - e20) / s1.ATR14
 				if n := len(s1.RSI14Values); n > 0 {
@@ -171,6 +177,23 @@ func tfAlignment(price float64, s *market.TimeframeSeriesData) (aligned bool, ok
 		return false, false
 	}
 	return price > e20 && e20 > e50, true
+}
+
+// tfShortAlignment mirrors tfAlignment for discretionary short trend gates
+// (§5.2 G-S3): price < EMA20 && EMA20 < EMA50.
+func tfShortAlignment(price float64, s *market.TimeframeSeriesData) (aligned bool, ok bool) {
+	if s == nil || price <= 0 {
+		return false, false
+	}
+	n20, n50 := len(s.EMA20Values), len(s.EMA50Values)
+	if n20 == 0 || n50 == 0 {
+		return false, false
+	}
+	e20, e50 := s.EMA20Values[n20-1], s.EMA50Values[n50-1]
+	if e20 <= 0 || e50 <= 0 {
+		return false, false
+	}
+	return price < e20 && e20 < e50, true
 }
 
 // recentPivotLow returns the most recent pivot low (a bar whose low

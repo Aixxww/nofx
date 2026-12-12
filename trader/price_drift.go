@@ -33,8 +33,9 @@ func IsPriceDriftBlocked(err error) bool {
 }
 
 type priceDriftParams struct {
-	MaxDriftATR float64 // 0 = disabled
-	MinLiveRR   float64 // 0 = disabled
+	MaxDriftATR        float64 // 0 = disabled (favorable stale-chase cap)
+	MaxAdverseDriftATR float64 // 0 = disabled (§5.2 G-S5 symmetric adverse latency drift cap, e.g. 0.25 ATR)
+	MinLiveRR          float64 // 0 = disabled
 }
 
 type priceDriftEval struct {
@@ -55,8 +56,9 @@ func (at *AutoTrader) priceDriftConfig() priceDriftParams {
 	}
 	rc := at.config.StrategyConfig.RiskControl
 	return priceDriftParams{
-		MaxDriftATR: rc.PriceDriftMaxATR,
-		MinLiveRR:   rc.PriceDriftMinRR,
+		MaxDriftATR:        rc.PriceDriftMaxATR,
+		MaxAdverseDriftATR: rc.PriceDriftMaxAdverseATR,
+		MinLiveRR:          rc.PriceDriftMinRR,
 	}
 }
 
@@ -74,7 +76,7 @@ func (at *AutoTrader) priceDriftConfig() priceDriftParams {
 //  4. MinLiveRR (when > 0): recomputes reward/risk at LivePrice and blocks if
 //     it degraded below MinLiveRR.
 func evaluatePriceDrift(ev priceDriftEval, cfg priceDriftParams) (bool, string) {
-	if cfg.MaxDriftATR <= 0 && cfg.MinLiveRR <= 0 {
+	if cfg.MaxDriftATR <= 0 && cfg.MaxAdverseDriftATR <= 0 && cfg.MinLiveRR <= 0 {
 		return false, ""
 	}
 	isLong := strings.EqualFold(ev.Action, "open_long")
@@ -138,6 +140,24 @@ func evaluatePriceDrift(ev priceDriftEval, cfg priceDriftParams) (bool, string) 
 			return true, fmt.Sprintf(
 				"price drift guard: %s %s drifted %+.2f ATR (ref %.6g -> live %.6g, ATR14 %.6g) > max %.2f ATR — skipping stale chase",
 				ev.Symbol, ev.Action, driftATR, ev.RefPrice, ev.LivePrice, ev.ATR14, cfg.MaxDriftATR,
+			)
+		}
+	}
+
+	// 3b. Symmetric adverse drift cap (§5.2 G-S5: blocks fills worse than
+	// MaxAdverseDriftATR * ATR14 toward stop from EntryRefPrice on non-maker opens).
+	if cfg.MaxAdverseDriftATR > 0 {
+		var adverseDrift float64
+		if isLong {
+			adverseDrift = ev.RefPrice - ev.LivePrice
+		} else {
+			adverseDrift = ev.LivePrice - ev.RefPrice
+		}
+		adverseATR := adverseDrift / ev.ATR14
+		if adverseATR > cfg.MaxAdverseDriftATR {
+			return true, fmt.Sprintf(
+				"price drift guard: %s %s moved adversely by %.2f ATR toward stop (ref %.6g -> live %.6g, ATR14 %.6g) > max adverse %.2f ATR — skipping adverse latency drift (G-S5)",
+				ev.Symbol, ev.Action, adverseATR, ev.RefPrice, ev.LivePrice, ev.ATR14, cfg.MaxAdverseDriftATR,
 			)
 		}
 	}

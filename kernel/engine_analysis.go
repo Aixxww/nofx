@@ -120,7 +120,38 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 	}
 	pruneCandidateCoinsWithoutMarketData(ctx)
-	if engineConfig.CoinSource.P47H1Enabled {
+	var directNoVetoRoutes []RouteSignal
+	if engineConfig.CoinSource.MultiRouteEnabled {
+		finalizeMultiRouteCandidates(ctx, engine)
+		openPosSyms := make(map[string]bool, len(ctx.Positions))
+		for _, pos := range ctx.Positions {
+			openPosSyms[market.Normalize(pos.Symbol)] = true
+		}
+		needLLMVeto := 0
+		for _, coin := range ctx.CandidateCoins {
+			if openPosSyms[market.Normalize(coin.Symbol)] || coin.Route == nil {
+				continue
+			}
+			if strings.EqualFold(coin.Route.VetoMode, store.RouteVetoModeNone) {
+				directNoVetoRoutes = append(directNoVetoRoutes, *coin.Route.Clone())
+			} else {
+				needLLMVeto++
+			}
+		}
+		if needLLMVeto == 0 && len(directNoVetoRoutes) == 0 {
+			logger.Infof("ℹ️ [MultiRoute] No actionable routed candidates this cycle — skipping AI call")
+			return &FullDecision{
+				CoTTrace:   "Cycle skipped: no actionable multi-route candidates this cycle, and open positions are managed mechanically.",
+				Decisions:  []Decision{},
+				Timestamp:  time.Now(),
+				Skipped:    true,
+				SkipReason: "no_multi_route_candidates",
+			}, nil
+		}
+		if needLLMVeto == 0 && len(directNoVetoRoutes) > 0 {
+			return buildDeterministicNoVetoDecision(ctx, engine, directNoVetoRoutes), nil
+		}
+	} else if engineConfig.CoinSource.P47H1Enabled {
 		finalizeP47H1Candidates(ctx, engine)
 		if engineConfig.RiskControl.P47ExitMode {
 			openPosSyms := make(map[string]bool, len(ctx.Positions))
@@ -239,7 +270,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 	}
 	var p47Cands []P47H1Candidate
 	var p47CandLookup func(string) (*P47H1Candidate, bool)
-	if engineConfig.CoinSource.P47H1Enabled {
+	if engineConfig.CoinSource.P47H1Enabled && !engineConfig.CoinSource.MultiRouteEnabled {
 		p47BySym := make(map[string]*P47H1Candidate, len(ctx.CandidateCoins))
 		for i := range ctx.CandidateCoins {
 			if ctx.CandidateCoins[i].P47H1 != nil {
@@ -253,6 +284,45 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			return c, ok
 		}
 	}
+	var routeCands []RouteSignal
+	var routeCandLookup func(string) (*RouteSignal, bool)
+	if engineConfig.CoinSource.MultiRouteEnabled {
+		routeBySym := make(map[string]*RouteSignal, len(ctx.CandidateCoins))
+		for i := range ctx.CandidateCoins {
+			if ctx.CandidateCoins[i].Route != nil {
+				cp := *ctx.CandidateCoins[i].Route.Clone()
+				routeBySym[market.Normalize(cp.Symbol)] = &cp
+				if !strings.EqualFold(cp.VetoMode, store.RouteVetoModeNone) {
+					routeCands = append(routeCands, cp)
+				}
+			}
+		}
+		routeCandLookup = func(symbol string) (*RouteSignal, bool) {
+			c, ok := routeBySym[market.Normalize(symbol)]
+			return c, ok
+		}
+	}
+	gates := decisionGateParams{
+		minRiskRewardRatio:    riskConfig.MinRiskRewardRatio,
+		minPositionSize:       riskConfig.MinPositionSize,
+		minConfidence:         riskConfig.MinConfidence,
+		priceOf:               priceOf,
+		maxRiskPerTradePct:    riskConfig.MaxRiskPerTradePct,
+		minStopATRMultiple:    riskConfig.MinStopATRMultiple,
+		requireStructuralStop: riskConfig.RequireStructuralStop,
+		guardPricingMode:      riskConfig.GuardPricingMode,
+		checksOf:              checksOf,
+		p43HardGates:          riskConfig.P43HardGates,
+		candidateMetaOf:       candidateMetaOf,
+		p47H1Mode:             engineConfig.CoinSource.P47H1Enabled && !engineConfig.CoinSource.MultiRouteEnabled,
+		p47ExitMode:           riskConfig.P47ExitMode,
+		p47H1Candidates:       p47Cands,
+		p47H1CandidateOf:      p47CandLookup,
+		symmetricShortGates:   riskConfig.SymmetricShortGates,
+		routeMode:             engineConfig.CoinSource.MultiRouteEnabled,
+		routeCandidates:       routeCands,
+		routeCandidateOf:      routeCandLookup,
+	}
 	decision, err := parseFullDecisionResponse(
 		aiResponse,
 		ctx.Account.TotalEquity,
@@ -260,24 +330,17 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		riskConfig.AltcoinMaxLeverage,
 		riskConfig.BTCETHMaxPositionValueRatio,
 		riskConfig.AltcoinMaxPositionValueRatio,
-		decisionGateParams{
-			minRiskRewardRatio:    riskConfig.MinRiskRewardRatio,
-			minPositionSize:       riskConfig.MinPositionSize,
-			minConfidence:         riskConfig.MinConfidence,
-			priceOf:               priceOf,
-			maxRiskPerTradePct:    riskConfig.MaxRiskPerTradePct,
-			minStopATRMultiple:    riskConfig.MinStopATRMultiple,
-			requireStructuralStop: riskConfig.RequireStructuralStop,
-			guardPricingMode:      riskConfig.GuardPricingMode,
-			checksOf:              checksOf,
-			p43HardGates:          riskConfig.P43HardGates,
-			candidateMetaOf:       candidateMetaOf,
-			p47H1Mode:             engineConfig.CoinSource.P47H1Enabled,
-			p47ExitMode:           riskConfig.P47ExitMode,
-			p47H1Candidates:       p47Cands,
-			p47H1CandidateOf:      p47CandLookup,
-		},
+		gates,
 	)
+
+	// Append any deterministic veto_mode="none" routed candidates that ran in a
+	// mixed cycle alongside pure_veto candidates (§5.3 #3).
+	if decision != nil && len(directNoVetoRoutes) > 0 {
+		noVetoFull := buildDeterministicNoVetoDecision(ctx, engine, directNoVetoRoutes)
+		decision.Decisions = append(decision.Decisions, noVetoFull.Decisions...)
+		decision.DroppedDecisions = append(decision.DroppedDecisions, noVetoFull.DroppedDecisions...)
+		decision.ValidationNotes = append(decision.ValidationNotes, noVetoFull.ValidationNotes...)
+	}
 
 	if decision != nil {
 		decision.Timestamp = time.Now()
@@ -329,7 +392,7 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 		}
 	}
 	primaryTimeframe = resolvePrimaryTimeframe(config.Indicators.Klines)
-	if config.CoinSource.P47H1Enabled {
+	if config.CoinSource.P47H1Enabled || config.CoinSource.MultiRouteEnabled {
 		has1h := false
 		for _, tf := range timeframes {
 			if tf == "1h" {
@@ -434,7 +497,7 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 	// pre-registration; p47_screen.py applies no OI floor to H1). Honor an
 	// explicit user AI500MinOIValueUSD override if set, otherwise exempt H1
 	// candidates from the AI500 $5M default OI backstop.
-	if config.CoinSource.P47H1Enabled && config.CoinSource.AI500MinOIValueUSD == nil {
+	if (config.CoinSource.P47H1Enabled || config.CoinSource.MultiRouteEnabled) && config.CoinSource.AI500MinOIValueUSD == nil {
 		oiFloorUSD = 0
 	}
 
@@ -551,9 +614,36 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	var vetoed []DroppedDecision
 	var notes []string
 	seenH1Symbols := make(map[string]bool)
+	seenRouteSymbols := make(map[string]bool)
 	for i := range decisions {
 		d := decisions[i]
-		if gates.p47H1Mode && gates.p47H1CandidateOf != nil {
+		if gates.routeMode && gates.routeCandidateOf != nil {
+			if rcand, ok := gates.routeCandidateOf(d.Symbol); ok && rcand != nil {
+				seenRouteSymbols[rcand.Symbol] = true
+				switch strings.ToUpper(strings.TrimSpace(d.Action)) {
+				case "PASS":
+					if strings.EqualFold(rcand.Direction, "short") {
+						d.Action = "open_short"
+					} else {
+						d.Action = "open_long"
+					}
+				case "VETO":
+					d.Action = "wait"
+				}
+				if d.Action == "wait" || d.Action == "hold" {
+					reason := strings.TrimSpace(d.Reasoning)
+					if reason == "" {
+						reason = "LLM emitted " + d.Action + " (anomaly veto)"
+					}
+					logger.Infof("🚫 [MultiRoute VETO] %s (%s/%s) vetoed by LLM: %s", rcand.Symbol, rcand.BucketID, strings.ToUpper(rcand.Direction), reason)
+					vetoed = append(vetoed, DroppedDecision{
+						Action: "veto_" + rcand.Direction,
+						Symbol: rcand.Symbol,
+						Reason: reason,
+					})
+				}
+			}
+		} else if gates.p47H1Mode && gates.p47H1CandidateOf != nil {
 			if cand, ok := gates.p47H1CandidateOf(d.Symbol); ok && cand != nil {
 				seenH1Symbols[cand.Symbol] = true
 				switch strings.ToUpper(strings.TrimSpace(d.Action)) {
@@ -603,7 +693,19 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		notes = append(notes, d.PricingNotes...)
 		kept = append(kept, d)
 	}
-	if gates.p47H1Mode {
+	if gates.routeMode {
+		for _, rcand := range gates.routeCandidates {
+			if !seenRouteSymbols[rcand.Symbol] {
+				reason := "omitted from LLM decision array (implicit anomaly veto)"
+				logger.Infof("🚫 [MultiRoute VETO] %s (%s/%s) vetoed by LLM: %s", rcand.Symbol, rcand.BucketID, strings.ToUpper(rcand.Direction), reason)
+				vetoed = append(vetoed, DroppedDecision{
+					Action: "veto_" + rcand.Direction,
+					Symbol: rcand.Symbol,
+					Reason: reason,
+				})
+			}
+		}
+	} else if gates.p47H1Mode {
 		for _, cand := range gates.p47H1Candidates {
 			if !seenH1Symbols[cand.Symbol] {
 				reason := "omitted from LLM decision array (implicit anomaly veto)"
@@ -627,6 +729,86 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		ValidationNotes:  notes,
 		VetoedDecisions:  vetoed,
 	}, nil
+}
+
+// buildDeterministicNoVetoDecision synthesizes validated open decisions for
+// routed candidates with veto_mode == "none" without making an LLM call (§5.3 #3).
+func buildDeterministicNoVetoDecision(ctx *Context, engine *StrategyEngine, routes []RouteSignal) *FullDecision {
+	rc := engine.GetRiskControlConfig()
+	routeBySym := make(map[string]*RouteSignal, len(routes))
+	for i := range routes {
+		cp := *routes[i].Clone()
+		routeBySym[market.Normalize(cp.Symbol)] = &cp
+	}
+	primaryTF := resolvePrimaryTimeframe(engine.GetConfig().Indicators.Klines)
+	priceOf := func(symbol string) (float64, bool) {
+		if data, ok := ctx.MarketDataMap[market.Normalize(symbol)]; ok && data != nil && data.CurrentPrice > 0 {
+			return data.CurrentPrice, true
+		}
+		return 0, false
+	}
+	checksOf := func(symbol string) *primaryChecks {
+		if data, ok := ctx.MarketDataMap[market.Normalize(symbol)]; ok && data != nil {
+			return computePrimaryChecks(data, primaryTF)
+		}
+		return nil
+	}
+	gates := decisionGateParams{
+		minRiskRewardRatio:    rc.MinRiskRewardRatio,
+		minPositionSize:       rc.MinPositionSize,
+		minConfidence:         rc.MinConfidence,
+		priceOf:               priceOf,
+		maxRiskPerTradePct:    rc.MaxRiskPerTradePct,
+		minStopATRMultiple:    rc.MinStopATRMultiple,
+		requireStructuralStop: rc.RequireStructuralStop,
+		guardPricingMode:      rc.GuardPricingMode,
+		checksOf:              checksOf,
+		p43HardGates:          rc.P43HardGates,
+		symmetricShortGates:   rc.SymmetricShortGates,
+		routeMode:             true,
+		routeCandidates:       routes,
+		routeCandidateOf: func(symbol string) (*RouteSignal, bool) {
+			c, ok := routeBySym[market.Normalize(symbol)]
+			return c, ok
+		},
+	}
+
+	kept := make([]Decision, 0, len(routes))
+	var dropped []DroppedDecision
+	var notes []string
+	var traceLines []string
+	for i := range routes {
+		rt := &routes[i]
+		action := "open_long"
+		if strings.EqualFold(rt.Direction, "short") {
+			action = "open_short"
+		}
+		lev, sizeUSD := engine.computeRouteRecommendedSizing(rt.Symbol, rt.EntryRefPrice, rt.StopDistance, ctx.Account.TotalEquity, rt.RiskPctOverride)
+		d := Decision{
+			Symbol:          rt.Symbol,
+			Action:          action,
+			Leverage:        lev,
+			PositionSizeUSD: sizeUSD,
+			StopLoss:        rt.StopLoss,
+			TakeProfit:      0,
+			Confidence:      P47VetoFixedConfidence,
+			Reasoning:       fmt.Sprintf("DETERMINISTIC ROUTE (%s/%s, veto_mode=none)", rt.BucketID, rt.RuleHash),
+		}
+		if err := validateDecision(&d, ctx.Account.TotalEquity, rc.BTCETHMaxLeverage, rc.AltcoinMaxLeverage, rc.BTCETHMaxPositionValueRatio, rc.AltcoinMaxPositionValueRatio, gates); err != nil {
+			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error()})
+			continue
+		}
+		notes = append(notes, d.PricingNotes...)
+		kept = append(kept, d)
+		traceLines = append(traceLines, fmt.Sprintf("%s [%s %s]: deterministic execution (veto_mode=none)", rt.Symbol, rt.BucketID, strings.ToUpper(rt.Direction)))
+	}
+	return &FullDecision{
+		CoTTrace:         strings.Join(traceLines, "\n"),
+		Decisions:        kept,
+		DroppedDecisions: dropped,
+		ValidationNotes:  notes,
+		Timestamp:        time.Now(),
+	}
 }
 
 func extractCoTTrace(response string) string {

@@ -29,8 +29,9 @@ type Store struct {
 	order    *OrderStore
 	grid     *GridStore
 	market   *MarketDataStore
-	lifecycle *PositionLifecycleStore
-	signalScore *SignalScoreStore
+	lifecycle      *PositionLifecycleStore
+	signalScore    *SignalScoreStore
+	bucketShadow   *BucketShadowStore
 	backtest       *BacktestStore
 	mfa            *MFAStore
 	telegram       *TelegramStore
@@ -170,6 +171,9 @@ func (s *Store) initTables() error {
 	}
 	if err := s.SignalScore().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize signal score tables: %w", err)
+	}
+	if err := s.BucketShadow().initTables(); err != nil {
+		return fmt.Errorf("failed to initialize bucket shadow tables: %w", err)
 	}
 	if err := s.Backtest().initTables(); err != nil {
 		return fmt.Errorf("failed to initialize backtest tables: %w", err)
@@ -331,6 +335,17 @@ func (s *Store) SignalScore() *SignalScoreStore {
 		s.signalScore = NewSignalScoreStore(s.gdb)
 	}
 	return s.signalScore
+}
+
+// BucketShadow gets standalone multi-route bucket shadow signal & coverage
+// telemetry storage (§5.4, §7.4).
+func (s *Store) BucketShadow() *BucketShadowStore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bucketShadow == nil {
+		s.bucketShadow = NewBucketShadowStore(s.gdb)
+	}
+	return s.bucketShadow
 }
 
 // Backtest gets backtest run storage (P21, restored module)

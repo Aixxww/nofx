@@ -7,6 +7,7 @@ import (
 	"nofx/backtest"
 	"nofx/config"
 	"nofx/crypto"
+	"nofx/kernel"
 	"nofx/logger"
 	"nofx/manager"
 	_ "nofx/mcp/provider"
@@ -135,6 +136,28 @@ func main() {
 	go costmap.Init(st).Run(costmapCtx)
 	logger.Info("🗺️  Cost/liquidation map service started (local estimate, 5m cadence)")
 
+	// Standalone Multi-Route BucketShadowService (§5.4, §5.5): 100% default-OFF.
+	// Spawns zero goroutines unless BUCKET_SHADOW_ENABLED=true AND at least one
+	// bucket is explicitly listed in BUCKET_SHADOW_BUCKETS. Works independently
+	// while traders are stopped and touches zero exchange trading endpoints.
+	var stopBucketShadow context.CancelFunc
+	if cfg.BucketShadowEnabled {
+		enabledShadowBuckets := kernel.ParseEnabledShadowBuckets(cfg.BucketShadowBuckets)
+		if len(enabledShadowBuckets) > 0 {
+			shadowCtx, cancelShadow := context.WithCancel(context.Background())
+			stopBucketShadow = cancelShadow
+			shadowSvc := kernel.NewBucketShadowService(st, localdata.Default(), kernel.BucketShadowConfig{
+				Enabled:                 true,
+				EnabledBuckets:          enabledShadowBuckets,
+				LogFilePath:             cfg.BucketShadowLogPath,
+				EnforceCycleSyncBarrier: true,
+			})
+			go shadowSvc.Run(shadowCtx)
+		} else {
+			logger.Info("ℹ️  BUCKET_SHADOW_ENABLED=true but BUCKET_SHADOW_BUCKETS is empty — shadow service remains OFF")
+		}
+	}
+
 	// Set JWT secret
 	auth.SetJWTSecret(cfg.JWTSecret)
 	logger.Info("🔑 JWT secret configured")
@@ -211,6 +234,11 @@ func main() {
 
 	stopCostmap()
 	logger.Info("✅ Cost/liquidation map service stopped")
+
+	if stopBucketShadow != nil {
+		stopBucketShadow()
+		logger.Info("✅ Standalone bucket shadow service stopped")
+	}
 
 	if err := server.Shutdown(); err != nil {
 		logger.Warnf("⚠️ HTTP server shutdown error: %v", err)

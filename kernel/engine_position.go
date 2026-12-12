@@ -89,6 +89,13 @@ type decisionGateParams struct {
 	p47ExitMode      bool
 	p47H1Candidates  []P47H1Candidate
 	p47H1CandidateOf func(symbol string) (*P47H1Candidate, bool)
+
+	// Multi-route & symmetric short kernel gates (MULTI-ROUTE-DESIGN.md §5.2,
+	// all opt-in, default false = exact 3bcfc139 behavior).
+	symmetricShortGates bool
+	routeMode           bool
+	routeCandidates     []RouteSignal
+	routeCandidateOf    func(symbol string) (*RouteSignal, bool)
 }
 
 // rrPricingHardFloor is the R:R below which even guard pricing mode
@@ -117,6 +124,15 @@ const (
 	p43ChaseVolMax     = 1.5  // H6: chasing band upper edge (exclusive)
 	p43ChaseDistMin    = 0.5  // H6: ...while price is extended beyond this
 	p43FundingMax      = 0.0005
+
+	// Symmetric short P43 hard-gate thresholds (MULTI-ROUTE-DESIGN.md §5.2 G-S3),
+	// mirroring the Playbook-B long bounds when symmetric_short_gates is enabled.
+	p43ShortDistATRMin   = -1.8 // H3 mirror: extension floor below EMA20
+	p43ShortDistATRMax   = 0.8  // H3 mirror: rally ceiling above EMA20
+	p43ShortDist1hATRMin = -2.5 // H4 mirror: 1h downside extension floor
+	p43ShortRSI1hMin     = 22.0 // H4 mirror: 1h RSI floor (mirrors 78 ceiling)
+	p43ShortChaseDistMax = -0.5 // H6 mirror: [1.0, 1.5) vol-chase while DistATR < -0.5
+	p43ShortFundingMin   = -0.0005
 )
 
 // validateP43LongGates enforces the H1-H6 and H8 entry rules for
@@ -211,6 +227,105 @@ func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 	return nil
 }
 
+// validateSymmetricFundingGate enforces §5.2 G-S2 universally across open_long
+// and open_short whenever symmetric_short_gates or multi-route mode is active:
+//   - Fail-closed when funding_rate is unknown;
+//   - Reject open_long if funding_rate >= +0.0005;
+//   - Reject open_short if funding_rate <= -0.0005 (unless audited route exemption).
+func validateSymmetricFundingGate(d *Decision, route *RouteSignal, gates decisionGateParams) error {
+	if route != nil && route.ExemptExtremeFunding {
+		return nil
+	}
+	fundingKnown := false
+	fundingRate := 0.0
+	if gates.checksOf != nil {
+		if checks := gates.checksOf(d.Symbol); checks != nil && checks.FundingKnown {
+			fundingKnown = true
+			fundingRate = checks.FundingRate
+		}
+	}
+	if !fundingKnown && route != nil && !math.IsNaN(route.FundingRate) && !math.IsInf(route.FundingRate, 0) {
+		fundingKnown = true
+		fundingRate = route.FundingRate
+	}
+	if !fundingKnown || math.IsNaN(fundingRate) || math.IsInf(fundingRate, 0) {
+		return fmt.Errorf("cannot verify G-S2 funding safety gate for %s: funding_rate unknown, rejecting %s (fail-closed)", d.Symbol, d.Action)
+	}
+	if d.Action == "open_long" && fundingRate >= RouteExtremeLongFundingMax {
+		return fmt.Errorf("%s funding rate %.4f%% >= +0.05%% extreme adverse carry, rejecting open_long (G-S2 funding gate)", d.Symbol, fundingRate*100)
+	}
+	if d.Action == "open_short" && fundingRate <= RouteExtremeShortFundingMin {
+		return fmt.Errorf("%s funding rate %.4f%% <= -0.05%% extreme short-squeeze hazard, rejecting open_short (G-S2 funding gate)", d.Symbol, fundingRate*100)
+	}
+	return nil
+}
+
+// validateP43ShortGates enforces §5.2 G-S3 symmetric discretionary short trend
+// gates when route == nil && p43HardGates && symmetricShortGates.
+// Bypassed when route != nil so contrarian/coil/flush route physics are preserved.
+func validateP43ShortGates(d *Decision, gates decisionGateParams) error {
+	if gates.candidateMetaOf != nil {
+		if meta, ok := gates.candidateMetaOf(d.Symbol); ok {
+			if meta.BoardSide == "long" {
+				return fmt.Errorf("%s is a long-board candidate, rejecting short open (P43-S H1 board gate)", d.Symbol)
+			}
+		}
+	}
+	entryPrice, ok := 0.0, false
+	if gates.priceOf != nil {
+		entryPrice, ok = gates.priceOf(d.Symbol)
+	}
+	if !ok || entryPrice <= 0 {
+		return fmt.Errorf("cannot verify P43 short gates for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
+	}
+	var checks *primaryChecks
+	if gates.checksOf != nil {
+		checks = gates.checksOf(d.Symbol)
+	}
+	if checks == nil || !checks.OK {
+		return fmt.Errorf("cannot verify P43 short gates for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed, H3)", d.Symbol)
+	}
+	if !checks.HTFOK {
+		return fmt.Errorf("cannot verify P43 short gates for %s: 4h/1h series unavailable for alignment check, rejecting open (fail-closed, H2)", d.Symbol)
+	}
+	if !checks.ShortAligned4h || !checks.ShortAligned1h {
+		return fmt.Errorf("%s higher-timeframe short misalignment (4h_short_aligned=%v, 1h_short_aligned=%v; requires price < EMA20 < EMA50), rejecting open (P43-S H2)",
+			d.Symbol, checks.ShortAligned4h, checks.ShortAligned1h)
+	}
+	if checks.DistATR < p43ShortDistATRMin || checks.DistATR > p43ShortDistATRMax {
+		return fmt.Errorf("%s dist_to_ema20 %+.2f ATR outside the P43-S H3 bounds [%.1f, +%.1f], rejecting open",
+			d.Symbol, checks.DistATR, p43ShortDistATRMin, p43ShortDistATRMax)
+	}
+	if checks.Dist1hATR < p43ShortDist1hATRMin {
+		return fmt.Errorf("%s 1h dist_to_ema20 %+.2f ATR below the P43-S H4 floor %.1f, rejecting open",
+			d.Symbol, checks.Dist1hATR, p43ShortDist1hATRMin)
+	}
+	if checks.RSI1h <= 0 || checks.RSI1h < p43ShortRSI1hMin {
+		return fmt.Errorf("%s 1h RSI14 %.1f below the P43-S H4 floor %.0f, rejecting open",
+			d.Symbol, checks.RSI1h, p43ShortRSI1hMin)
+	}
+	if checks.OIChange1h != nil {
+		oi1 := *checks.OIChange1h
+		if oi1 <= p43OI1hHardDropPct {
+			return fmt.Errorf("%s 1h OI change %.2f%% <= %.1f%% hard bleed, rejecting short open (P43-S H5)", d.Symbol, oi1, p43OI1hHardDropPct)
+		}
+		if oi1 <= 0 && checks.OIChange4h != nil && *checks.OIChange4h <= 0 {
+			return fmt.Errorf("%s OI falling on both horizons (1h %.2f%%, 4h %.2f%%), rejecting short open (P43-S H5)", d.Symbol, oi1, *checks.OIChange4h)
+		}
+	}
+	if checks.VolRatio >= p43ChaseVolMin && checks.VolRatio < p43ChaseVolMax && checks.DistATR < p43ShortChaseDistMax {
+		return fmt.Errorf("%s volume ratio %.2f in chasing band [%.1f, %.1f) with dist_to_ema20 %+.2f ATR, rejecting short open (P43-S H6)",
+			d.Symbol, checks.VolRatio, p43ChaseVolMin, p43ChaseVolMax, checks.DistATR)
+	}
+	if !checks.FundingKnown {
+		return fmt.Errorf("cannot verify P43-S H8 funding gate for %s: funding unknown, rejecting short open (fail-closed)", d.Symbol)
+	}
+	if checks.FundingRate <= p43ShortFundingMin {
+		return fmt.Errorf("%s funding rate %.4f%% <= -0.05%% extreme against shorts, rejecting open (P43-S H8)", d.Symbol, checks.FundingRate*100)
+	}
+	return nil
+}
+
 func validateDecisions(decisions []Decision, accountEquity float64, btcEthLeverage, altcoinLeverage int, btcEthPosRatio, altcoinPosRatio float64, gates decisionGateParams) error {
 	for i := range decisions {
 		if err := validateDecisionForMode(&decisions[i], accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, false, gates); err != nil {
@@ -238,7 +353,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		return fmt.Errorf("invalid action: %s", d.Action)
 	}
 
-	if gates.p47H1Mode && gates.p47ExitMode && (d.Action == "close_long" || d.Action == "close_short") {
+	if ((gates.p47H1Mode && gates.p47ExitMode) || gates.routeMode) && (d.Action == "close_long" || d.Action == "close_short") {
 		return fmt.Errorf("discretionary %s for %s disabled in P47 H1 + right-tail exit mode (exits are mechanical 1R SL + 12h time exit)", d.Action, d.Symbol)
 	}
 
@@ -256,10 +371,65 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 		}
 
+		// §5.2 G-S4: Pre-registered Multi-Route candidate lock, direction lock,
+		// symmetric 15% stop-width ceiling, and fail-closed short OI hygiene.
+		var routeCand *RouteSignal
+		if gates.routeMode {
+			if gates.routeCandidateOf == nil {
+				return fmt.Errorf("cannot verify routed candidate for %s (fail-closed, G-S4)", d.Symbol)
+			}
+			rcand, ok := gates.routeCandidateOf(d.Symbol)
+			if !ok || rcand == nil {
+				return fmt.Errorf("%s is not a pre-selected multi-route candidate this cycle (G-S4)", d.Symbol)
+			}
+			wantAction := "open_long"
+			if strings.EqualFold(rcand.Direction, "short") {
+				wantAction = "open_short"
+			}
+			if d.Action != wantAction {
+				return fmt.Errorf("%s direction is locked to %s by bucket %s, rejecting %s (G-S4)",
+					d.Symbol, strings.ToUpper(rcand.Direction), rcand.BucketID, d.Action)
+			}
+			if rcand.EntryRefPrice <= 0 || rcand.StopDistance <= 0 {
+				return fmt.Errorf("%s route %s carries invalid entry/stop geometry (ref=%.6g stopDist=%.6g, G-S4)",
+					d.Symbol, rcand.BucketID, rcand.EntryRefPrice, rcand.StopDistance)
+			}
+			if (rcand.StopDistance / rcand.EntryRefPrice) > RouteMaxStopWidthRatio {
+				return fmt.Errorf("%s route %s stop width %.2f%% exceeds symmetric %.1f%% ceiling (G-S4)",
+					d.Symbol, rcand.BucketID, (rcand.StopDistance/rcand.EntryRefPrice)*100, RouteMaxStopWidthRatio*100)
+			}
+			if d.Action == "open_short" {
+				minOI := RouteMinShortOIValueUSD
+				if rcand.BucketID == store.BucketIDB5OIFlush {
+					minOI = B5MinOIValueUSD
+				}
+				if rcand.OpenInterestValueUSD == nil || *rcand.OpenInterestValueUSD < minOI {
+					gotOI := 0.0
+					if rcand.OpenInterestValueUSD != nil {
+						gotOI = *rcand.OpenInterestValueUSD
+					}
+					return fmt.Errorf("%s route %s short OI value %.2fM USD (known=%v) below %.1fM USD floor (fail-closed, G-S4)",
+						d.Symbol, rcand.BucketID, gotOI/1e6, rcand.OpenInterestValueUSD != nil, minOI/1e6)
+				}
+			}
+			routeCand = rcand.Clone()
+			d.Symbol = routeCand.Symbol
+			d.Confidence = P47VetoFixedConfidence
+			d.DecisionRefPrice = routeCand.EntryRefPrice
+			if routeCand.ATR14_1h > 0 {
+				d.DecisionATR14 = routeCand.ATR14_1h
+			}
+			d.DecisionStopDist = routeCand.StopDistance
+			if routeCand.StopLoss > 0 {
+				d.StopLoss = routeCand.StopLoss
+			}
+			d.Route = routeCand
+		}
+
 		// P47 H1 pure-Veto enforcement: direction, candidate membership,
 		// locked 1R = 2.0*ATR14(1h) stop distance, and fixed confidence (85).
 		var h1Cand *P47H1Candidate
-		if gates.p47H1Mode {
+		if gates.p47H1Mode && !gates.routeMode {
 			if gates.p47H1CandidateOf == nil {
 				return fmt.Errorf("cannot verify P47 H1 candidate for %s (fail-closed)", d.Symbol)
 			}
@@ -307,7 +477,26 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			maxPositionValue = accountEquity * posRatio
 		}
 
-		if gates.p47H1Mode && h1Cand != nil {
+		if gates.routeMode && routeCand != nil {
+			if d.Leverage <= 0 && maxLeverage > 0 {
+				d.Leverage = maxLeverage
+			}
+			effRiskPct := routeCand.RiskPctOverride
+			if effRiskPct <= 0 {
+				effRiskPct = gates.maxRiskPerTradePct
+			}
+			if d.PositionSizeUSD <= 0 && accountEquity > 0 {
+				if effRiskPct > 0 && routeCand.EntryRefPrice > 0 && routeCand.StopDistance > 0 {
+					d.PositionSizeUSD = math.Min(maxPositionValue, accountEquity*effRiskPct/100/(routeCand.StopDistance/routeCand.EntryRefPrice+riskFeeSlipBuffer))
+				} else {
+					fallbackMin := gates.minPositionSize
+					if fallbackMin <= 0 {
+						fallbackMin = store.MinPositionSize
+					}
+					d.PositionSizeUSD = math.Min(maxPositionValue, math.Max(fallbackMin, accountEquity*0.20))
+				}
+			}
+		} else if gates.p47H1Mode && h1Cand != nil {
 			if d.Leverage <= 0 && maxLeverage > 0 {
 				d.Leverage = maxLeverage
 			}
@@ -381,23 +570,50 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			return fmt.Errorf("%s confidence %d below strategy minimum %d (min_confidence), rejecting open", d.Symbol, d.Confidence, gates.minConfidence)
 		}
 
-		// P43 hard gates (H1-H8). Like the confidence gate they do
-		// not depend on take-profit, so they run BEFORE the
-		// signalManagedExit early return. Long opens only: the
-		// H-rules encode the long playbooks' entry geometry (the
-		// short side has no playbook yet). All thresholds are the
-		// prompt's Playbook-B (looser) bounds where the playbooks
-		// differ — the kernel cannot tell which playbook the model
-		// claims, so the tighter Playbook-A bounds stay prompt-side.
-		if gates.p43HardGates && !gates.p47H1Mode && d.Action == "open_long" {
-			if err := validateP43LongGates(d, gates); err != nil {
+		// §5.2 G-S2: Universal symmetric extreme funding safety gate when
+		// symmetric_short_gates or multi-route mode is active.
+		if gates.symmetricShortGates || gates.routeMode {
+			if err := validateSymmetricFundingGate(d, routeCand, gates); err != nil {
 				return err
 			}
 		}
 
-		// P47 H1 risk-budget sizing on the locked 2.0*ATR14(1h) stop distance,
+		// P43 hard gates (H1-H8). Bypassed when routeCand != nil (§5.2 G-S3).
+		// When symmetric_short_gates is enabled alongside p43_hard_gates on
+		// discretionary opens (route == nil), validateP43ShortGates mirrors
+		// the Playbook-B long gates for open_short.
+		if gates.p43HardGates && !gates.p47H1Mode && !gates.routeMode {
+			if d.Action == "open_long" {
+				if err := validateP43LongGates(d, gates); err != nil {
+					return err
+				}
+			} else if d.Action == "open_short" && gates.symmetricShortGates {
+				if err := validateP43ShortGates(d, gates); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Multi-route & P47 H1 risk-budget sizing on the locked 2.0*ATR14(1h) stop distance,
 		// gating around legacy 15m swing/ATR structural checks without editing them.
-		if gates.p47H1Mode && h1Cand != nil {
+		if gates.routeMode && routeCand != nil {
+			effRiskPct := routeCand.RiskPctOverride
+			if effRiskPct <= 0 {
+				effRiskPct = gates.maxRiskPerTradePct
+			}
+			if effRiskPct > 0 && routeCand.EntryRefPrice > 0 && routeCand.StopDistance > 0 {
+				maxNotional := accountEquity * effRiskPct / 100 / (routeCand.StopDistance/routeCand.EntryRefPrice + riskFeeSlipBuffer)
+				if d.PositionSizeUSD > maxNotional {
+					if maxNotional < minPositionSize {
+						return fmt.Errorf("%s route %s risk budget %.2f%% of equity allows at most %.2f USDT at stop distance, below minimum %.2f USDT",
+							d.Symbol, routeCand.BucketID, effRiskPct, maxNotional, minPositionSize)
+					}
+					logger.Infof("✂️  [MultiRoute Risk Budget Trim] %s (%s) size %.2f trimmed to %.2f USDT (%.2f%% equity risk at 1R=%.2f%%)",
+						d.Symbol, routeCand.BucketID, d.PositionSizeUSD, maxNotional, effRiskPct, (routeCand.StopDistance/routeCand.EntryRefPrice)*100)
+					d.PositionSizeUSD = maxNotional
+				}
+			}
+		} else if gates.p47H1Mode && h1Cand != nil {
 			if gates.maxRiskPerTradePct > 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
 				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (h1Cand.StopDistance/h1Cand.EntryRefPrice + riskFeeSlipBuffer)
 				if d.PositionSizeUSD > maxNotional {
@@ -509,8 +725,8 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 				}
 			}
 		}
-		if gates.p47ExitMode {
-			// P47 right-tail exit mode: validated exit is 1R stop-loss + 12h
+		if gates.p47ExitMode || (gates.routeMode && routeCand != nil && routeCand.ExitMode == store.RouteExitModeP47TimeSL) {
+			// P47 / Multi-route right-tail exit mode: validated exit is 1R stop-loss + 12h
 			// time exit with NO take-profit cap.
 			if d.DecisionStopDist <= 0 && d.DecisionRefPrice > 0 && d.StopLoss > 0 {
 				if d.Action == "open_long" && d.DecisionRefPrice > d.StopLoss {

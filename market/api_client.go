@@ -184,6 +184,13 @@ func (c *APIClient) GetExchangeInfo() (*ExchangeInfo, error) {
 }
 
 func (c *APIClient) GetKlines(symbol, interval string, limit int) ([]Kline, error) {
+	return c.GetKlinesRange(symbol, interval, 0, 0, limit)
+}
+
+// GetKlinesRange fetches klines from /fapi/v1/klines with optional startTime
+// and endTime bounds (Unix milliseconds; <= 0 omits the parameter), paced via
+// sharedBinanceLimiter and binancegate.
+func (c *APIClient) GetKlinesRange(symbol, interval string, startTimeMs, endTimeMs int64, limit int) ([]Kline, error) {
 	url := fmt.Sprintf("%s/fapi/v1/klines", baseURL)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -193,7 +200,15 @@ func (c *APIClient) GetKlines(symbol, interval string, limit int) ([]Kline, erro
 	q := req.URL.Query()
 	q.Add("symbol", symbol)
 	q.Add("interval", interval)
-	q.Add("limit", strconv.Itoa(limit))
+	if startTimeMs > 0 {
+		q.Add("startTime", strconv.FormatInt(startTimeMs, 10))
+	}
+	if endTimeMs > 0 {
+		q.Add("endTime", strconv.FormatInt(endTimeMs, 10))
+	}
+	if limit > 0 {
+		q.Add("limit", strconv.Itoa(limit))
+	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := c.client.Do(req)

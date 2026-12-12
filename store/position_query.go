@@ -26,10 +26,10 @@ func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{
 	stats := make(map[string]interface{})
 
 	type result struct {
-		Total    int
-		Wins     int
-		TotalPnL float64
-		TotalFee float64
+		Total    int     `gorm:"column:total"`
+		Wins     int     `gorm:"column:wins"`
+		TotalPnL float64 `gorm:"column:total_pnl"`
+		TotalFee float64 `gorm:"column:total_fee"`
 	}
 	var r result
 

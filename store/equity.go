@@ -14,16 +14,16 @@ type EquityStore struct {
 
 // EquitySnapshot equity snapshot
 type EquitySnapshot struct {
-	ID               int64     `gorm:"primaryKey;autoIncrement" json:"id"`
+	ID               int64     `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	TraderID         string    `gorm:"column:trader_id;not null;index:idx_equity_trader_time" json:"trader_id"`
-	Timestamp        time.Time `gorm:"not null;index:idx_equity_trader_time,sort:desc;index:idx_equity_timestamp,sort:desc" json:"timestamp"`
+	Timestamp        time.Time `gorm:"column:timestamp;not null;index:idx_equity_trader_time,sort:desc;index:idx_equity_timestamp,sort:desc" json:"timestamp"`
 	TotalEquity      float64   `gorm:"column:total_equity;not null;default:0" json:"total_equity"`
-	Balance          float64   `gorm:"not null;default:0" json:"balance"`
+	Balance          float64   `gorm:"column:balance;not null;default:0" json:"balance"`
 	AvailableBalance float64   `gorm:"column:available_balance;not null;default:0" json:"available_balance"`
 	UnrealizedPnL    float64   `gorm:"column:unrealized_pnl;not null;default:0" json:"unrealized_pnl"`
 	PositionCount    int       `gorm:"column:position_count;default:0" json:"position_count"`
 	MarginUsedPct    float64   `gorm:"column:margin_used_pct;default:0" json:"margin_used_pct"`
-	CreatedAt        time.Time `json:"created_at"`
+	CreatedAt        time.Time `gorm:"column:created_at" json:"created_at"`
 }
 
 func (EquitySnapshot) TableName() string { return "trader_equity_snapshots" }

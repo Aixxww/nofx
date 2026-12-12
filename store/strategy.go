@@ -51,6 +51,104 @@ const DefaultAI500Limit = 10
 // when AI500FunnelEnabled is true and AI500FunnelPromptLimit is unset (P46-2, F-09).
 const DefaultAI500FunnelPromptLimit = 6
 
+// Multi-route bucket IDs and per-bucket governance / veto mode enums
+// (MULTI-ROUTE-DESIGN.md §2.2, §5.1, §5.5). All buckets ship default-off ("off").
+const (
+	BucketIDP47H1           = "p47_h1"            // B1: Locked P47 H1 Retail-vs-Whale Positioning Crowding
+	BucketIDP47H5           = "p47_h5"            // B2: Locked P47 H5 Volatility-Compressed Stealth Contract-OI Build
+	BucketIDB3OverhangShort = "b3_overhang_short" // B3: Candidate Underwater Long Overhang Short (unvalidated proposal)
+	BucketIDB5OIFlush       = "b5_oi_flush"       // B5: Candidate Contract-OI Capitulation Flush Reversal (unvalidated proposal)
+
+	RouteModeOff           = "off"
+	RouteModeShadow        = "shadow"
+	RouteModeLiveProbation = "live_probation"
+	RouteModeLiveFull      = "live_full"
+
+	RouteVetoModePureVeto = "pure_veto"
+	RouteVetoModeNone     = "none"
+
+	RouteExitModeP47TimeSL = "p47_time_sl"
+
+	DefaultRouteTimeExitHours    = 12.0
+	DefaultRouteProbationRiskPct = 0.75
+	DefaultRouteFullRiskPct      = 1.50
+)
+
+// AllKnownRouteBucketIDs lists the canonical multi-route bucket identifiers in
+// deterministic order.
+var AllKnownRouteBucketIDs = []string{
+	BucketIDP47H1,
+	BucketIDB3OverhangShort,
+	BucketIDP47H5,
+	BucketIDB5OIFlush,
+}
+
+// DefaultBucketMakerEntry returns the design-specified default Post-Only (GTX)
+// maker-entry setting for a bucket when MakerEntry is omitted in JSON (§5.5:
+// true for B1/B3/B2, false for B5 flush reversal).
+func DefaultBucketMakerEntry(bucketID string) bool {
+	switch strings.ToLower(strings.TrimSpace(bucketID)) {
+	case BucketIDB5OIFlush:
+		return false
+	default:
+		return true
+	}
+}
+
+// RouteBucketConfig configures one microstructure signal bucket under
+// CoinSourceConfig.Routes (MULTI-ROUTE-DESIGN.md §5.5). An unset or empty Mode
+// always resolves to "off" (inert).
+type RouteBucketConfig struct {
+	Mode          string  `json:"mode,omitempty"`            // "off" | "shadow" | "live_probation" | "live_full"
+	VetoMode      string  `json:"veto_mode,omitempty"`       // "pure_veto" | "none"
+	MakerEntry    *bool   `json:"maker_entry,omitempty"`     // nil => DefaultBucketMakerEntry(bucketID)
+	TimeExitHours float64 `json:"time_exit_hours,omitempty"` // 0 => DefaultRouteTimeExitHours (12h)
+}
+
+// EffectiveMode normalizes Mode to a valid governance mode, defaulting to "off".
+func (r RouteBucketConfig) EffectiveMode() string {
+	switch strings.ToLower(strings.TrimSpace(r.Mode)) {
+	case RouteModeShadow:
+		return RouteModeShadow
+	case RouteModeLiveProbation:
+		return RouteModeLiveProbation
+	case RouteModeLiveFull:
+		return RouteModeLiveFull
+	default:
+		return RouteModeOff
+	}
+}
+
+// IsLive reports whether this bucket is permitted to route live trade candidates.
+func (r RouteBucketConfig) IsLive() bool {
+	m := r.EffectiveMode()
+	return m == RouteModeLiveProbation || m == RouteModeLiveFull
+}
+
+// EffectiveVetoMode returns "none" only when explicitly configured; defaults to "pure_veto".
+func (r RouteBucketConfig) EffectiveVetoMode() string {
+	if strings.EqualFold(strings.TrimSpace(r.VetoMode), RouteVetoModeNone) {
+		return RouteVetoModeNone
+	}
+	return RouteVetoModePureVeto
+}
+
+// EffectiveMakerEntry resolves whether Post-Only GTX maker entry is active for bucketID.
+func (r RouteBucketConfig) EffectiveMakerEntry(bucketID string) bool {
+	if r.MakerEntry != nil {
+		return *r.MakerEntry
+	}
+	return DefaultBucketMakerEntry(bucketID)
+}
+
+// EffectiveTimeExitHours resolves the route's mechanical time-exit horizon in hours.
+func (r RouteBucketConfig) EffectiveTimeExitHours() float64 {
+	if r.TimeExitHours > 0 {
+		return r.TimeExitHours
+	}
+	return DefaultRouteTimeExitHours
+}
+
 const (
 	AutopilotDefaultMaxPositions          = 8
 	AutopilotMaxPositionValueRatio        = 5.0
@@ -361,6 +459,50 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.P47MakerTimeoutMinutes > 120 {
 		c.RiskControl.P47MakerTimeoutMinutes = 120
 	}
+	// Multi-route & symmetric short gate parameters (§5.2, §5.5): ceiling
+	// clamps only so 0/false stays 100% default-off and byte-identical to
+	// baseline when unset.
+	if c.RiskControl.RouteProbationRiskPct < 0 {
+		c.RiskControl.RouteProbationRiskPct = 0
+	}
+	if c.RiskControl.RouteProbationRiskPct > 10 {
+		c.RiskControl.RouteProbationRiskPct = 10
+	}
+	if c.RiskControl.MaxSameSidePerBucket < 0 {
+		c.RiskControl.MaxSameSidePerBucket = 0
+	}
+	if c.RiskControl.MaxSameSidePerBucket > MaxPositions {
+		c.RiskControl.MaxSameSidePerBucket = MaxPositions
+	}
+	if c.RiskControl.MaxSameSideOpensPerHour < 0 {
+		c.RiskControl.MaxSameSideOpensPerHour = 0
+	}
+	if c.RiskControl.MaxSameSideOpensPerHour > MaxPositions {
+		c.RiskControl.MaxSameSideOpensPerHour = MaxPositions
+	}
+	if c.RiskControl.DailyLossLimitPct < 0 {
+		c.RiskControl.DailyLossLimitPct = 0
+	}
+	if c.RiskControl.DailyLossLimitPct > 100 {
+		c.RiskControl.DailyLossLimitPct = 100
+	}
+	if c.RiskControl.PriceDriftMaxAdverseATR < 0 {
+		c.RiskControl.PriceDriftMaxAdverseATR = 0
+	}
+	if c.RiskControl.PriceDriftMaxAdverseATR > 3.0 {
+		c.RiskControl.PriceDriftMaxAdverseATR = 3.0
+	}
+	if len(c.CoinSource.Routes) > 0 {
+		for k, rc := range c.CoinSource.Routes {
+			if rc.TimeExitHours < 0 {
+				rc.TimeExitHours = 0
+			}
+			if rc.TimeExitHours > 168 {
+				rc.TimeExitHours = 168
+			}
+			c.CoinSource.Routes[k] = rc
+		}
+	}
 
 	// Clamp grid trading parameters (P32/#22). ClampLimits previously
 	// never looked at GridConfig at all: leverage, grid count,
@@ -445,6 +587,7 @@ func ClampGridConfig(g *GridStrategyConfig) {
 func (c *StrategyConfig) NormalizeProductSchema() {
 	c.StrategyType = normalizeStrategyType(c.StrategyType)
 	c.CoinSource.normalizeAI500Advanced()
+	c.CoinSource.normalizeMultiRoutes()
 	c.CoinSource.StaticCoins = normalizeSymbols(c.CoinSource.StaticCoins)
 	c.CoinSource.ExcludedCoins = normalizeSymbols(c.CoinSource.ExcludedCoins)
 	c.CoinSource.SourceType = normalizeCoinSourceType(c.CoinSource.SourceType)
@@ -1155,6 +1298,11 @@ type CoinSourceConfig struct {
 	// (opt-in; default false = exact pre-P47 behavior). When true, replaces
 	// AI500 candidate selection with hourly-evaluated H1 crowding triggers.
 	P47H1Enabled bool `json:"p47_h1_enabled,omitempty"`
+	// Multi-route architecture (MULTI-ROUTE-DESIGN.md §5.5, 100% default-off).
+	// Inert unless MultiRouteEnabled is true AND at least one entry in Routes
+	// explicitly sets mode to "live_probation" or "live_full".
+	MultiRouteEnabled bool                         `json:"multi_route_enabled,omitempty"`
+	Routes            map[string]RouteBucketConfig `json:"routes,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count
@@ -1246,6 +1394,38 @@ func (c *CoinSourceConfig) normalizeAI500Advanced() {
 	if c.AI500MinOIValueUSD != nil && *c.AI500MinOIValueUSD < 0 {
 		*c.AI500MinOIValueUSD = 0
 	}
+}
+
+// normalizeMultiRoutes normalizes explicit route bucket entries in place when
+// Routes is non-nil. When Routes is nil (default-off), it stays nil so JSON
+// marshaling remains byte-identical to baseline.
+func (c *CoinSourceConfig) normalizeMultiRoutes() {
+	if len(c.Routes) == 0 {
+		if c.Routes != nil && len(c.Routes) == 0 {
+			c.Routes = nil
+		}
+		return
+	}
+	normalized := make(map[string]RouteBucketConfig, len(c.Routes))
+	for rawKey, cfg := range c.Routes {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if key == "" {
+			continue
+		}
+		cfg.Mode = cfg.EffectiveMode()
+		if cfg.VetoMode != "" {
+			cfg.VetoMode = cfg.EffectiveVetoMode()
+		}
+		if cfg.TimeExitHours < 0 {
+			cfg.TimeExitHours = 0
+		}
+		normalized[key] = cfg
+	}
+	if len(normalized) == 0 {
+		c.Routes = nil
+		return
+	}
+	c.Routes = normalized
 }
 
 // IndicatorConfig indicator configuration
@@ -1463,6 +1643,16 @@ type RiskControlConfig struct {
 	// P47MakerTimeoutMinutes (default 10m when 0) with no taker fallback.
 	P47MakerEntry          bool    `json:"p47_maker_entry,omitempty"`
 	P47MakerTimeoutMinutes float64 `json:"p47_maker_timeout_minutes,omitempty"`
+
+	// Multi-route capital allocation, hourly burst throttling, and symmetric
+	// short kernel gates (MULTI-ROUTE-DESIGN.md §3.3, §5.2, §5.5). All fields
+	// default to 0/false (OFF), leaving baseline behavior byte-identical.
+	RouteProbationRiskPct   float64 `json:"route_probation_risk_pct,omitempty"`
+	MaxSameSidePerBucket    int     `json:"max_same_side_per_bucket,omitempty"`
+	MaxSameSideOpensPerHour int     `json:"max_same_side_opens_per_hour,omitempty"`
+	DailyLossLimitPct       float64 `json:"daily_loss_limit_pct,omitempty"`
+	SymmetricShortGates     bool    `json:"symmetric_short_gates,omitempty"`
+	PriceDriftMaxAdverseATR float64 `json:"price_drift_max_adverse_atr,omitempty"`
 }
 
 // NewStrategyStore creates a new StrategyStore
@@ -1697,8 +1887,8 @@ func (s *StrategyStore) CountTradersByStrategy(ids []string) (map[string]int, er
 		return out, nil
 	}
 	type row struct {
-		StrategyID string
-		N          int
+		StrategyID string `gorm:"column:strategy_id"`
+		N          int    `gorm:"column:n"`
 	}
 	var rows []row
 	err := s.db.Model(&Trader{}).
