@@ -119,7 +119,7 @@ func TestTraderRouteDispatchAndBookContextHydration(t *testing.T) {
 		PlannedEntryPrice: 0.40, PlannedQuantity: 100, StopLoss: 0.42,
 	}
 	_ = st.Lifecycle().CreateIntent(makerIntent)
-	at.setInFlightP47MakerIntent(makerIntent.ID, true)
+	at.registerInFlightP47Maker(makerIntent.ID, "DOGEUSDT", "short")
 
 	stoppedLC := &store.PositionLifecycle{
 		TraderID: "trader-bx", Symbol: "WIFUSDT", Side: "LONG",
