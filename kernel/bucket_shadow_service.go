@@ -292,6 +292,25 @@ func (s *BucketShadowService) tickOnce() {
 // fetches 1h klines ONLY for pre-ATR survivors (plus target-cohort compressed
 // check symbols when needed), persists shadow signals + hourly telemetry to DB
 // and optional JSONL file, and checks trailing 6h coverage decay (§5.4, §7.4).
+// mergeDBCoverageTelemetry overlays DB-domain coverage counts (DeferATR pass)
+// onto the full-pass telemetry, preserving exact post-ATR triggered counts
+// and the conservation law. Coverage counts come from the DeferATR pass
+// unconditionally: the full pass only fetches ATR for survivors, so its
+// ready counts are systematically understated (the previous conditional
+// merge kept broken target-cohort numbers when eligible counts were equal
+// and fired false COVERAGE-DECAY alerts, 2026-12-13).
+func mergeDBCoverageTelemetry(tel, dbTel BucketCoverageTelemetry) BucketCoverageTelemetry {
+	tel.EligibleN = dbTel.EligibleN
+	tel.DataReadyN = dbTel.DataReadyN
+	tel.GlobalDataReadyPct = dbTel.GlobalDataReadyPct
+	tel.TargetCohortEligibleN = dbTel.TargetCohortEligibleN
+	tel.TargetCohortReadyN = dbTel.TargetCohortReadyN
+	tel.TargetCohortDataReadyPct = dbTel.TargetCohortDataReadyPct
+	tel.CoverageCompromised = (tel.EligibleN > 0 && tel.GlobalDataReadyPct < RouteGlobalCoverageMinPct) ||
+		(tel.TargetCohortEligibleN > 0 && tel.TargetCohortDataReadyPct < RouteTargetCoverageMinPct)
+	return tel
+}
+
 func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShadowCycleReport, error) {
 	evalTime = evalTime.UTC()
 	evalHour := evalTime.Truncate(time.Hour)
@@ -442,18 +461,7 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 				Cooldowns: cdSnapshot[bID],
 				DeferATR:  true,
 			})
-			// Preserve exact post-ATR triggered counts & conservation law while
-			// reporting honest DB feature readiness across non-fetched universe coins.
-			tel.EligibleN = dbTelOut.Telemetry.EligibleN
-			tel.DataReadyN = dbTelOut.Telemetry.DataReadyN
-			tel.GlobalDataReadyPct = dbTelOut.Telemetry.GlobalDataReadyPct
-			if dbTelOut.Telemetry.TargetCohortEligibleN > tel.TargetCohortEligibleN {
-				tel.TargetCohortEligibleN = dbTelOut.Telemetry.TargetCohortEligibleN
-				tel.TargetCohortReadyN = dbTelOut.Telemetry.TargetCohortReadyN
-				tel.TargetCohortDataReadyPct = dbTelOut.Telemetry.TargetCohortDataReadyPct
-			}
-			tel.CoverageCompromised = (tel.EligibleN > 0 && tel.GlobalDataReadyPct < RouteGlobalCoverageMinPct) ||
-				(tel.TargetCohortEligibleN > 0 && tel.TargetCohortDataReadyPct < RouteTargetCoverageMinPct)
+			tel = mergeDBCoverageTelemetry(tel, dbTelOut.Telemetry)
 		}
 
 		nextCooldowns[bID] = fullOut.NextCooldowns

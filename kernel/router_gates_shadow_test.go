@@ -708,3 +708,32 @@ func TestDeterministicNoVetoRouteSkipsLLMAndDefaultOffPromptEquivalence(t *testi
 		t.Fatalf("expected 0 LLM tokens used when veto_mode=none, got %d", fullDec.TotalTokens)
 	}
 }
+
+// Regression (2026-12-13): equal target-eligible counts between the full
+// pass and the DeferATR pass must still take the DeferATR ready counts;
+// the old conditional merge kept the ATR-starved full-pass numbers and
+// fired false BUCKET-COVERAGE-DECAY alerts (target ready ~4% vs global 100%).
+func TestMergeDBCoverageTelemetryEqualEligibleTakesDBReady(t *testing.T) {
+	full := BucketCoverageTelemetry{
+		EligibleN: 92, DataReadyN: 10, GlobalDataReadyPct: 10.87,
+		TargetCohortEligibleN: 39, TargetCohortReadyN: 5, TargetCohortDataReadyPct: 12.82,
+		TriggeredN: 2, ConservationOK: true,
+	}
+	db := BucketCoverageTelemetry{
+		EligibleN: 92, DataReadyN: 92, GlobalDataReadyPct: 100,
+		TargetCohortEligibleN: 39, TargetCohortReadyN: 39, TargetCohortDataReadyPct: 100,
+	}
+	got := mergeDBCoverageTelemetry(full, db)
+	if got.TargetCohortReadyN != 39 || got.TargetCohortDataReadyPct != 100 {
+		t.Fatalf("target cohort must come from DB pass: %+v", got)
+	}
+	if got.DataReadyN != 92 || got.GlobalDataReadyPct != 100 {
+		t.Fatalf("global coverage must come from DB pass: %+v", got)
+	}
+	if got.TriggeredN != 2 || !got.ConservationOK {
+		t.Fatalf("full-pass triggered/conservation must be preserved: %+v", got)
+	}
+	if got.CoverageCompromised {
+		t.Fatalf("full coverage must not be compromised: %+v", got)
+	}
+}
