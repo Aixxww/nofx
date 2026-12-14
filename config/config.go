@@ -16,6 +16,27 @@ const insecureDefaultJWTSecret = "default-jwt-secret-change-in-production"
 // HS256 keys shorter than 32 bytes are brute-forceable.
 const minJWTSecretLength = 32
 
+var insecureJWTSecretPlaceholders = []string{
+	"your-jwt-secret",
+	"change-this",
+	"change-in-production",
+	"example",
+}
+
+func findJWTSecretPlaceholder(secret string) (string, bool) {
+	lower := strings.ToLower(secret)
+	for _, sub := range insecureJWTSecretPlaceholders {
+		if strings.Contains(lower, sub) {
+			return sub, true
+		}
+	}
+	return "", false
+}
+
+// BuildCommit is the git commit SHA injected at build time via
+// -ldflags "-X nofx/config.BuildCommit=<sha>".
+var BuildCommit = "dev"
+
 // Global configuration instance
 var global *Config
 
@@ -126,6 +147,9 @@ func initConfig() error {
 	}
 	if cfg.JWTSecret == insecureDefaultJWTSecret {
 		return fmt.Errorf("JWT_SECRET matches the insecure default; generate a fresh random value (e.g. `openssl rand -base64 48`)")
+	}
+	if placeholder, bad := findJWTSecretPlaceholder(cfg.JWTSecret); bad {
+		return fmt.Errorf("JWT_SECRET contains an insecure placeholder (%q); generate a fresh random value (e.g. `openssl rand -base64 48`)", placeholder)
 	}
 	if len(cfg.JWTSecret) < minJWTSecretLength {
 		return fmt.Errorf("JWT_SECRET must be at least %d bytes (got %d); generate via `openssl rand -base64 48`", minJWTSecretLength, len(cfg.JWTSecret))

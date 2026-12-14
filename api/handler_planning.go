@@ -185,10 +185,10 @@ func (s *Server) planningWorkspace(user, id, venue string) (*store.Exchange, err
 }
 
 func planningError(c *gin.Context, e error) { c.JSON(http.StatusBadRequest, gin.H{"error": e.Error()}) }
-func (s *Server) registerPlanning(api, protected *gin.RouterGroup) {
-	api.GET("/planning/markets", s.handlePlanningMarkets)
+func (s *Server) registerPlanning(arena, protected *gin.RouterGroup) {
+	arena.GET("/planning/markets", s.handlePlanningMarkets)
 	for _, path := range []string{"instrument", "candles", "feed"} {
-		api.GET("/planning/"+path, s.handlePlanningMarket)
+		arena.GET("/planning/"+path, s.handlePlanningMarket)
 	}
 	protected.GET("/planning/account", s.handlePlanningReadAccount)
 	protected.POST("/planning/close-position", s.handlePlanningAccountClose)

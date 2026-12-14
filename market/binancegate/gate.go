@@ -143,7 +143,19 @@ func (g *Gate) Reset() {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	*g = Gate{}
+	g.ban418Until = time.Time{}
+	g.post418RecoverUntil = time.Time{}
+	g.consecutive418 = 0
+	g.last418LoggedCycle = 0
+	g.cooldown429Until = time.Time{}
+	g.weightThrottleUntil = time.Time{}
+	g.weightPauseUntil = time.Time{}
+	g.clampOIUntil = time.Time{}
+	g.weightMinute = time.Time{}
+	g.lastUsedWeight = 0
+	g.maxUsedWeight = 0
+	g.count418 = 0
+	g.count429 = 0
 }
 
 // CheckMarket enforces the process-wide HTTP 418 IP-ban gate on market client calls.

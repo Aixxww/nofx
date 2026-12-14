@@ -32,8 +32,12 @@ func newP24bTestServer(t *testing.T) *Server {
 		t.Fatalf("generate RSA key: %v", err)
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	dataKey, err := crypto.GenerateDataKey()
+	if err != nil {
+		t.Fatalf("GenerateDataKey: %v", err)
+	}
 	t.Setenv(crypto.EnvRSAPrivateKey, string(pemBytes))
-	t.Setenv(crypto.EnvDataEncryptionKey, "p24b-test-data-key")
+	t.Setenv(crypto.EnvDataEncryptionKey, dataKey)
 	cs, err := crypto.NewCryptoService()
 	if err != nil {
 		t.Fatalf("NewCryptoService: %v", err)

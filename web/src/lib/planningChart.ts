@@ -287,12 +287,32 @@ export interface AnnotationState {
   items: Drawing[]
 }
 
+interface FeedStreamHandle {
+  close(): void
+}
+
+function planningAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {}
+  try {
+    const token =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('auth_token')
+        : null
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+  } catch {
+    /* ignore storage access errors in non-browser test runners */
+  }
+  return headers
+}
+
 interface FeedConnection {
   key: string
   venue: string
   symbol: string
   resolution: string
-  source: EventSource | null
+  source: FeedStreamHandle | null
   last: number
   gap: boolean
 }
@@ -532,7 +552,10 @@ export class WorkspaceChart implements PlanningChart {
   }
 
   private async json(path: string): Promise<CandlePage> {
-    const response = await fetch(path, { credentials: 'same-origin' })
+    const response = await fetch(path, {
+      credentials: 'same-origin',
+      headers: planningAuthHeaders(),
+    })
     const data = (await response.json()) as CandlePage & { error?: string }
     if (!response.ok)
       throw new Error(data.error || 'Market data request failed')
@@ -669,24 +692,94 @@ export class WorkspaceChart implements PlanningChart {
       gap: false,
     }
     this.connection = connection
-    const source = new EventSource('/api/planning/feed?' + connection.key)
+    let closed = false
+    let controller: AbortController | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    const source: FeedStreamHandle = {
+      close: () => {
+        closed = true
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = null
+        }
+        controller?.abort()
+      },
+    }
     connection.source = source
     let pending = Promise.resolve()
-    source.onmessage = (event) => {
-      pending = pending.then(() => this.receive(connection, source, event))
-      return pending
-    }
-    source.onerror = () => {
-      if (
+
+    const pump = async () => {
+      while (
+        !closed &&
+        !this.disposed &&
         !this.paused &&
         this.connection === connection &&
-        connection.source === source &&
-        connection.venue === this.venue &&
-        connection.symbol === this.symbol &&
-        connection.resolution === this.resolution
-      )
-        this.onStatus('Market feed disconnected · reconnecting', true)
+        connection.source === source
+      ) {
+        controller = new AbortController()
+        try {
+          const response = await fetch('/api/planning/feed?' + connection.key, {
+            credentials: 'same-origin',
+            headers: planningAuthHeaders(),
+            signal: controller.signal,
+          })
+          if (!response.ok || !response.body) {
+            if (response.status === 401 || response.status === 403) {
+              this.onStatus('Market feed authentication required', true)
+              return
+            }
+            throw new Error(`HTTP ${response.status}`)
+          }
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              buffer += decoder.decode(value, { stream: !done })
+              buffer = buffer.replace(/\r\n/g, '\n')
+              let at: number
+              while ((at = buffer.indexOf('\n\n')) >= 0) {
+                const frame = buffer.slice(0, at)
+                buffer = buffer.slice(at + 2)
+                for (const line of frame.split('\n')) {
+                  if (line.startsWith('data: ')) {
+                    const payload = line.slice(6)
+                    pending = pending.then(() =>
+                      this.receive(connection, source, payload)
+                    )
+                  }
+                }
+              }
+              if (done) break
+            }
+          } finally {
+            await reader.cancel().catch(() => {})
+          }
+        } catch {
+          if (closed || this.disposed || this.paused) return
+        }
+        if (
+          !closed &&
+          !this.disposed &&
+          !this.paused &&
+          this.connection === connection &&
+          connection.source === source &&
+          connection.venue === this.venue &&
+          connection.symbol === this.symbol &&
+          connection.resolution === this.resolution
+        ) {
+          this.onStatus('Market feed disconnected · reconnecting', true)
+          await new Promise<void>((resolve) => {
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null
+              resolve()
+            }, 3000)
+          })
+        }
+      }
     }
+    void pump()
   }
 
   private disconnect(): void {
@@ -696,13 +789,13 @@ export class WorkspaceChart implements PlanningChart {
 
   private async receive(
     connection: FeedConnection,
-    source: EventSource,
-    event: MessageEvent
+    source: FeedStreamHandle,
+    rawData: string
   ): Promise<void> {
     if (this.connection !== connection || connection.source !== source || this.paused)
       return
     try {
-      const message = JSON.parse(event.data as string) as {
+      const message = JSON.parse(rawData) as {
         type: string
         data?: CandlePage & { message?: string }
       }

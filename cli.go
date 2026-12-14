@@ -167,12 +167,23 @@ func runResetAccount(args []string) {
 	defer st.Close()
 
 	err = st.Transaction(func(tx *gorm.DB) error {
-		tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&store.Trader{})
-		tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&store.Strategy{})
-		tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&store.AIModel{})
-		tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&store.Exchange{})
-		if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&store.User{}).Error; err != nil {
-			return fmt.Errorf("failed to delete users: %w", err)
+		tables := []struct {
+			name  string
+			model interface{}
+		}{
+			{"traders", &store.Trader{}},
+			{"strategies", &store.Strategy{}},
+			{"AI models", &store.AIModel{}},
+			{"exchanges", &store.Exchange{}},
+			{"MFA configs", &store.MFAConfig{}},
+			{"Telegram configs", &store.TelegramNotifyConfig{}},
+			{"revoked sessions", &store.RevokedSession{}},
+			{"users", &store.User{}},
+		}
+		for _, item := range tables {
+			if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(item.model).Error; err != nil {
+				return fmt.Errorf("failed to delete %s: %w", item.name, err)
+			}
 		}
 		return nil
 	})

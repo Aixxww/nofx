@@ -19,11 +19,15 @@ import (
 )
 
 func TestSecurityPublicCompetitionRechecksCachedVisibility(t *testing.T) {
+	t.Setenv("NOFX_PUBLIC_ARENA", "true")
 	st := securityStore(t)
 	for _, id := range []string{"private", "public"} {
 		if err := st.Trader().Create(&store.Trader{ID: id, UserID: "owner", Name: id, AIModelID: "fixture", ExchangeID: "fixture"}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := st.Trader().UpdateShowInCompetition("owner", "public", true); err != nil {
+		t.Fatal(err)
 	}
 	if err := st.Trader().UpdateShowInCompetition("owner", "private", false); err != nil {
 		t.Fatal(err)
@@ -76,8 +80,11 @@ func TestSecurityTraderMutationsRequireOwnership(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tr := &store.Trader{ID: "owned", UserID: "owner", Name: "owned", AIModelID: "fixture", ExchangeID: "fixture", CustomPrompt: "original"}
+	tr := &store.Trader{ID: "owned", UserID: "owner", Name: "owned", AIModelID: "fixture", ExchangeID: "fixture", CustomPrompt: "original", ShowInCompetition: true}
 	if err := st.Trader().Create(tr); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Trader().UpdateShowInCompetition("owner", "owned", true); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Equity().Save(&store.EquitySnapshot{TraderID: tr.ID, TotalEquity: 1234, Timestamp: time.Now().UTC()}); err != nil {
@@ -442,6 +449,7 @@ func TestSecurityLogoutRejectsEquivalentTokenEncodings(t *testing.T) {
 }
 
 func TestSecurityBatchEquityRespectsOptOut(t *testing.T) {
+	t.Setenv("NOFX_PUBLIC_ARENA", "true")
 	st := securityStore(t)
 	for _, id := range []string{"private", "public"} {
 		tr := &store.Trader{ID: id, UserID: "owner", Name: id, AIModelID: "fixture", ExchangeID: "fixture", InitialBalance: 1000}

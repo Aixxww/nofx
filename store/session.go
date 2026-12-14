@@ -13,10 +13,14 @@ import (
 // Only digests of signed session identities are stored, never bearer tokens.
 // Keying by raw token text is unsafe: base64url signatures can have equivalent
 // encodings. Revocation must cover every encoding of the same signed session.
-type revokedSession struct {
+type RevokedSession struct {
 	SessionHash string    `gorm:"primaryKey;size:64"`
 	ExpiresAt   time.Time `gorm:"not null;index"`
 }
+
+func (RevokedSession) TableName() string { return "revoked_sessions" }
+
+type revokedSession = RevokedSession
 
 func sessionHash(userID, sessionID string) string {
 	sum := sha256.Sum256([]byte(userID + "\x00" + sessionID))

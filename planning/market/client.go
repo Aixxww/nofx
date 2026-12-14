@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"nofx/market/binancegate"
 	"nofx/planning/core"
 	"nofx/planning/instrument"
 )
@@ -28,8 +29,78 @@ type Client struct {
 	Binance, BinanceFutures, OKX, Hyperliquid string
 }
 
+type binanceGateReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+type binanceGateTransport struct {
+	base http.RoundTripper
+	gate *binancegate.Gate
+}
+
+func isBinanceHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "fapi.binance.com" ||
+		h == "binance.com" ||
+		strings.HasSuffix(h, ".binance.com") ||
+		strings.HasSuffix(h, ".binance.vision")
+}
+
+func (t *binanceGateTransport) effectiveGate() *binancegate.Gate {
+	if t != nil && t.gate != nil {
+		return t.gate
+	}
+	return binancegate.Shared()
+}
+
+func (t *binanceGateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	isBinance := req != nil && req.URL != nil && isBinanceHost(req.URL.Hostname())
+	gate := t.effectiveGate()
+	if isBinance {
+		if err := gate.CheckMarket(time.Now().UTC()); err != nil {
+			return nil, err
+		}
+	}
+	base := http.DefaultTransport
+	if t != nil && t.base != nil {
+		base = t.base
+	}
+	resp, err := base.RoundTrip(req)
+	if isBinance && err == nil && resp != nil {
+		now := time.Now().UTC()
+		gate.ObserveHeaders(now, resp.Header)
+		switch resp.StatusCode {
+		case http.StatusTeapot:
+			var peek []byte
+			if resp.Body != nil {
+				peek, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+				resp.Body = binanceGateReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(peek), resp.Body),
+					Closer: resp.Body,
+				}
+			}
+			_ = gate.Record418(now, req.URL.Path, resp.Header, string(peek))
+		case http.StatusTooManyRequests:
+			_ = gate.Record429(now, req.URL.Path, resp.Header, "")
+		case http.StatusOK:
+			gate.Notify200(now)
+		}
+	}
+	return resp, err
+}
+
 func New() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 10 * time.Second}, Binance: "https://data-api.binance.vision", BinanceFutures: "https://fapi.binance.com", OKX: "https://www.okx.com", Hyperliquid: "https://api.hyperliquid.xyz"}
+	return &Client{
+		HTTP: &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &binanceGateTransport{base: http.DefaultTransport},
+		},
+		Binance:        "https://data-api.binance.vision",
+		BinanceFutures: "https://fapi.binance.com",
+		OKX:            "https://www.okx.com",
+		Hyperliquid:    "https://api.hyperliquid.xyz",
+	}
 }
 func (c *Client) request(ctx context.Context, method, u string, body any, out any) error {
 	var b []byte

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"nofx/auth"
 	"nofx/market"
 	"nofx/provider/costmap"
 	"nofx/store"
@@ -50,26 +51,45 @@ func TestHandleCostMapEndToEnd(t *testing.T) {
 	costmap.SetDefault(costmap.NewService(costmap.DefaultConfig, costmapFixtureSources{}))
 	defer costmap.SetDefault(nil)
 
-	// Full server: the request travels the real route table (the costmap
-	// route is registered in the public market-data block).
+	// Full server: the request travels the real route table (protected by
+	// authMiddleware by default when NOFX_PUBLIC_ARENA is unset/false).
+	securityJWTSecret(t)
 	st, err := store.New(t.TempDir() + "/costmap.db")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
+	if err := st.User().Create(&store.User{ID: "costmap-user", Email: "costmap@example.test", PasswordHash: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := auth.GenerateJWT("costmap-user", "costmap@example.test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := NewServer(nil, st, nil, 0)
 	router := s.router
 
-	// Missing symbol → 400.
+	// Unauthenticated → 401.
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/market/costmap", nil))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/market/costmap?symbol=BTCUSDT", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated costmap: status = %d, want 401", w.Code)
+	}
+
+	// Missing symbol → 400.
+	w = httptest.NewRecorder()
+	reqMissing := httptest.NewRequest(http.MethodGet, "/api/market/costmap", nil)
+	reqMissing.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(w, reqMissing)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("missing symbol: status = %d, want 400", w.Code)
 	}
 
 	// Valid symbol → full payload through the real handler + engine.
 	w = httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/market/costmap?symbol=BTCUSDT", nil))
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/market/costmap?symbol=BTCUSDT", nil)
+	reqOK.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(w, reqOK)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}

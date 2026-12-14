@@ -87,7 +87,7 @@ export function TraderConfigModal({
     exchange_id: '',
     strategy_id: '',
     is_cross_margin: true,
-    show_in_competition: true,
+    show_in_competition: false,
     scan_interval_minutes: 15,
     max_daily_loss: 0,
   })
@@ -150,7 +150,7 @@ export function TraderConfigModal({
         exchange_id: availableExchanges[0]?.id || '',
         strategy_id: '',
         is_cross_margin: true,
-        show_in_competition: true,
+        show_in_competition: false,
         scan_interval_minutes: 15,
         max_daily_loss: 0,
       })

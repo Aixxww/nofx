@@ -1,7 +1,7 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { keccak_256 } from '@noble/hashes/sha3.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { API_BASE, handleJSONResponse } from './helpers'
+import { API_BASE, getAuthHeaders, handleJSONResponse } from './helpers'
 
 export interface GeneratedWallet {
   address: string
@@ -85,7 +85,9 @@ export const walletApi = {
   },
 
   async getHyperliquidConnectConfig(): Promise<HyperliquidConnectConfig> {
-    const res = await fetch(`${API_BASE}/hyperliquid/connect-config`)
+    const res = await fetch(`${API_BASE}/hyperliquid/connect-config`, {
+      headers: getAuthHeaders(),
+    })
     return handleJSONResponse<HyperliquidConnectConfig>(res)
   },
 
@@ -93,7 +95,8 @@ export const walletApi = {
     address: string
   ): Promise<HyperliquidAccountSummary> {
     const res = await fetch(
-      `${API_BASE}/hyperliquid/account?address=${encodeURIComponent(address)}`
+      `${API_BASE}/hyperliquid/account?address=${encodeURIComponent(address)}`,
+      { headers: getAuthHeaders() }
     )
     return handleJSONResponse<HyperliquidAccountSummary>(res)
   },
@@ -102,7 +105,8 @@ export const walletApi = {
     address: string
   ): Promise<HyperliquidAgentResponse> {
     const res = await fetch(
-      `${API_BASE}/hyperliquid/agent?address=${encodeURIComponent(address)}`
+      `${API_BASE}/hyperliquid/agent?address=${encodeURIComponent(address)}`,
+      { headers: getAuthHeaders() }
     )
     return handleJSONResponse<HyperliquidAgentResponse>(res)
   },
@@ -114,7 +118,7 @@ export const walletApi = {
   ) {
     const res = await fetch(`${API_BASE}/hyperliquid/submit-exchange`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(),
       body: JSON.stringify({ action, nonce, signature }),
     })
     return handleJSONResponse<{ success: boolean; response?: unknown }>(res)

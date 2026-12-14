@@ -6,6 +6,7 @@ import { t } from '../../i18n/translations'
 import { chartTabs, ts } from '../../i18n/strategy-translations'
 import { BarChart3, CandlestickChart, ChevronDown, Search } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { getAuthHeaders } from '../../lib/api/helpers'
 
 interface ChartTabsProps {
   traderId: string
@@ -80,7 +81,9 @@ export function ChartTabs({ traderId, selectedSymbol, updateKey, exchangeId }: C
   // Fetch available symbol list
   useEffect(() => {
     if (marketConfig.hasDropdown) {
-      fetch(`/api/symbols?exchange=${marketConfig.exchange}`)
+      fetch(`/api/symbols?exchange=${marketConfig.exchange}`, {
+        headers: getAuthHeaders(),
+      })
         .then(res => res.json())
         .then(data => {
           if (data.symbols) {

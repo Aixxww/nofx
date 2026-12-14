@@ -100,8 +100,12 @@ func newTestCrypto(t *testing.T) *crypto.CryptoService {
 	// CryptoService only needs the data key for Encrypt/DecryptFromStorage
 	// in these tests; generate a throwaway RSA key for construction.
 	key := generateRSAKeyPEM(t)
+	dataKey, err := crypto.GenerateDataKey()
+	if err != nil {
+		t.Fatalf("GenerateDataKey: %v", err)
+	}
 	t.Setenv(crypto.EnvRSAPrivateKey, key)
-	t.Setenv(crypto.EnvDataEncryptionKey, "p24b-test-data-key")
+	t.Setenv(crypto.EnvDataEncryptionKey, dataKey)
 	cs, err := crypto.NewCryptoService()
 	if err != nil {
 		t.Fatalf("NewCryptoService: %v", err)

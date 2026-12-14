@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"nofx/auth"
 	"nofx/backtest"
+	"nofx/config"
 	"nofx/crypto"
 	"nofx/logger"
 	"nofx/manager"
@@ -51,6 +52,12 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 
 	// Enable CORS
 	router.Use(corsMiddleware())
+
+	if st != nil && cryptoService != nil && cryptoService.HasDataKey() {
+		if err := crypto.VerifyOrInitStorageCanary(st, cryptoService); err != nil {
+			panic(fmt.Sprintf("DATA_ENCRYPTION_KEY canary check failed: %v", err))
+		}
+	}
 
 	// Create crypto handler
 	cryptoHandler := NewCryptoHandler(cryptoService)
@@ -142,6 +149,11 @@ func corsMiddleware() gin.HandlerFunc {
 	}
 }
 
+func isPublicArenaEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("NOFX_PUBLIC_ARENA"))
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
 // setupRoutes Setup routes
 func (s *Server) setupRoutes() {
 	// Ensure the auth throttle exists even when the Server was constructed
@@ -156,19 +168,12 @@ func (s *Server) setupRoutes() {
 		// Health check
 		api.Any("/health", s.handleHealth)
 
-		// Admin login (used in admin mode, public)
-
 		// System supported models and exchanges (no authentication required)
 		s.route(api, "GET", "/supported-models", "List supported AI model providers", s.handleGetSupportedModels)
 		s.route(api, "GET", "/supported-exchanges", "List supported exchange types", s.handleGetSupportedExchanges)
 
 		// System config (no authentication required, for frontend to determine admin mode/registration status)
 		s.route(api, "GET", "/config", "Get system configuration", s.handleGetSystemConfig)
-
-		s.route(api, "GET", "/hyperliquid/connect-config", "Get NOFX Hyperliquid builder authorization config", s.handleHyperliquidConnectConfig)
-		s.route(api, "GET", "/hyperliquid/account", "Get Hyperliquid account balance summary", s.handleHyperliquidAccount)
-		s.route(api, "GET", "/hyperliquid/agent", "Get Hyperliquid approved agent wallets and authorization expiry", s.handleHyperliquidAgent)
-		s.route(api, "POST", "/hyperliquid/submit-exchange", "Submit a user-signed Hyperliquid approval action", s.handleHyperliquidSubmitExchange)
 
 		// Crypto related endpoints (no authentication required, not exposed to bot).
 		// SECURITY: only the config + public-key endpoints are exposed. Transport
@@ -180,21 +185,6 @@ func (s *Server) setupRoutes() {
 		// registered. See crypto_handler.go.
 		api.GET("/crypto/config", s.cryptoHandler.HandleGetCryptoConfig)
 		api.GET("/crypto/public-key", s.cryptoHandler.HandleGetPublicKey)
-
-		// Public competition data (no authentication required)
-		s.route(api, "GET", "/traders", "Public trader list", s.handlePublicTraderList)
-		s.route(api, "GET", "/competition", "Public competition data", s.handlePublicCompetition)
-		s.route(api, "GET", "/top-traders", "Top traders leaderboard", s.handleTopTraders)
-		s.route(api, "GET", "/equity-history", "Equity history for a trader", s.handleEquityHistory)
-		s.route(api, "POST", "/equity-history-batch", "Batch equity history for multiple traders", s.handleEquityHistoryBatch)
-		s.route(api, "GET", "/traders/:id/public-config", "Public trader configuration", s.handleGetPublicTraderConfig)
-
-		// Market data (no authentication required)
-		s.route(api, "GET", "/klines", "Candlestick data (?symbol=&interval=&limit=)", s.handleKlines)
-		s.route(api, "GET", "/symbols", "Available trading symbols", s.handleSymbols)
-		s.route(api, "GET", "/market/costmap", "Local model-estimated cost/liquidation map (?symbol=BTCUSDT) — estimate=true, display/context only", s.handleCostMap)
-
-		s.route(api, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config", s.handleEstimateTokens)
 
 		// Authentication related routes (no authentication required).
 		// These are throttled per-IP to blunt online password brute-force; see
@@ -214,7 +204,37 @@ func (s *Server) setupRoutes() {
 
 		// Routes requiring authentication
 		protected := api.Group("/", s.authMiddleware())
-		s.registerPlanning(api, protected)
+
+		// Market/arena/hyperliquid/planning-market routes are private-by-default
+		// (NOFX_PUBLIC_ARENA=false) so unauthenticated scanners cannot exhaust
+		// shared exchange rate-limit weight or read competition curves unless
+		// explicitly opted in via NOFX_PUBLIC_ARENA=true.
+		arenaGroup := protected
+		if isPublicArenaEnabled() {
+			arenaGroup = api
+		}
+
+		s.route(arenaGroup, "GET", "/hyperliquid/connect-config", "Get NOFX Hyperliquid builder authorization config", s.handleHyperliquidConnectConfig)
+		s.route(arenaGroup, "GET", "/hyperliquid/account", "Get Hyperliquid account balance summary", s.handleHyperliquidAccount)
+		s.route(arenaGroup, "GET", "/hyperliquid/agent", "Get Hyperliquid approved agent wallets and authorization expiry", s.handleHyperliquidAgent)
+		s.route(arenaGroup, "POST", "/hyperliquid/submit-exchange", "Submit a user-signed Hyperliquid approval action", s.handleHyperliquidSubmitExchange)
+
+		// Competition data (gated by NOFX_PUBLIC_ARENA; requires auth by default)
+		s.route(arenaGroup, "GET", "/traders", "Public trader list", s.handlePublicTraderList)
+		s.route(arenaGroup, "GET", "/competition", "Public competition data", s.handlePublicCompetition)
+		s.route(arenaGroup, "GET", "/top-traders", "Top traders leaderboard", s.handleTopTraders)
+		s.route(arenaGroup, "GET", "/equity-history", "Equity history for a trader", s.handleEquityHistory)
+		s.route(arenaGroup, "POST", "/equity-history-batch", "Batch equity history for multiple traders", s.handleEquityHistoryBatch)
+		s.route(arenaGroup, "GET", "/traders/:id/public-config", "Public trader configuration", s.handleGetPublicTraderConfig)
+
+		// Market data (gated by NOFX_PUBLIC_ARENA; requires auth by default)
+		s.route(arenaGroup, "GET", "/klines", "Candlestick data (?symbol=&interval=&limit=)", s.handleKlines)
+		s.route(arenaGroup, "GET", "/symbols", "Available trading symbols", s.handleSymbols)
+		s.route(arenaGroup, "GET", "/market/costmap", "Local model-estimated cost/liquidation map (?symbol=BTCUSDT) — estimate=true, display/context only", s.handleCostMap)
+
+		s.route(arenaGroup, "POST", "/strategies/estimate-tokens", "Estimate token usage for a strategy config", s.handleEstimateTokens)
+
+		s.registerPlanning(arenaGroup, protected)
 
 		// Backtest routes (P21 restored module; handlers 503 when no
 		// backtest manager is attached)
@@ -482,9 +502,38 @@ Returns: {"trader_id","today":{...},"last_7_days":{...},"decisions_per_day","tok
 
 // handleHealth Health check
 func (s *Server) handleHealth(c *gin.Context) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	gitSHA := strings.TrimSpace(config.BuildCommit)
+	if gitSHA == "" {
+		gitSHA = "dev"
+	}
+
+	dbOK := false
+	if s.store != nil && s.store.GormDB() != nil {
+		if sqlDB, err := s.store.GormDB().DB(); err == nil && sqlDB != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+			defer cancel()
+			if err := sqlDB.PingContext(ctx); err == nil {
+				dbOK = true
+			}
+		}
+	}
+
+	if !dbOK {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"status":  "degraded",
+			"db_ok":   false,
+			"time":    nowStr,
+			"git_sha": gitSHA,
+		})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"status": "ok",
-		"time":   c.Request.Context().Value("time"),
+		"status":  "ok",
+		"db_ok":   true,
+		"time":    nowStr,
+		"git_sha": gitSHA,
 	})
 }
 
@@ -757,11 +806,18 @@ func (s *Server) Start() error {
 	logger.Infof("  • GET  /api/performance?trader_id=xxx - Specified trader's AI learning performance analysis")
 	logger.Info()
 
-	s.httpServer = &http.Server{
-		Addr:    addr,
-		Handler: s.router,
-	}
+	s.httpServer = s.newHTTPServer(addr)
 	return s.httpServer.ListenAndServe()
+}
+
+func (s *Server) newHTTPServer(addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           s.router,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 // Native installs are local-only by default. Container images explicitly bind

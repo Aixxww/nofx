@@ -53,10 +53,10 @@ func TestUpdateTraderRequest_MaxDailyLoss(t *testing.T) {
 	if err := json.Unmarshal([]byte(jsonData), &req); err != nil {
 		t.Fatalf("Failed to unmarshal JSON: %v", err)
 	}
-	if req.Name != "Test Trader" {
-		t.Errorf("Name mismatch: got %q", req.Name)
+	if req.Name == nil || *req.Name != "Test Trader" {
+		t.Errorf("Name mismatch: got %v", req.Name)
 	}
-	if req.MaxDailyLoss != 7.5 {
+	if req.MaxDailyLoss == nil || *req.MaxDailyLoss != 7.5 {
 		t.Errorf("MaxDailyLoss mismatch: expected 7.5, got %v", req.MaxDailyLoss)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -24,11 +25,35 @@ const (
 	storageDelimiter = ":"
 )
 
-// Environment variable names
+// Environment variable names and storage canary keys
 const (
-	EnvDataEncryptionKey = "DATA_ENCRYPTION_KEY" // AES data encryption key (Base64)
-	EnvRSAPrivateKey     = "RSA_PRIVATE_KEY"     // RSA private key (PEM format, use \n for newlines)
+	EnvDataEncryptionKey     = "DATA_ENCRYPTION_KEY" // AES data encryption key (Base64)
+	EnvRSAPrivateKey         = "RSA_PRIVATE_KEY"     // RSA private key (PEM format, use \n for newlines)
+	EnvAllowLegacyRawDataKey = "NOFX_ALLOW_LEGACY_RAW_DATA_KEY"
+
+	minDataKeyRawBytes = 32
+
+	StorageCanaryConfigKey = "crypto.key_canary_v1"
+	storageCanaryPlaintext = "nofx-key-canary-v1"
 )
+
+var insecureDataKeyPlaceholders = []string{
+	"your-base64",
+	"change-this",
+	"change-in-production",
+	"example",
+	"your_key",
+}
+
+func findDataKeyPlaceholder(keyStr string) (string, bool) {
+	lower := strings.ToLower(keyStr)
+	for _, sub := range insecureDataKeyPlaceholders {
+		if strings.Contains(lower, sub) {
+			return sub, true
+		}
+	}
+	return "", false
+}
 
 type EncryptedPayload struct {
 	WrappedKey string `json:"wrappedKey"`
@@ -92,17 +117,25 @@ func loadDataKeyFromEnv() ([]byte, error) {
 	if keyStr == "" {
 		return nil, fmt.Errorf("environment variable %s not set, please configure data encryption key in .env", EnvDataEncryptionKey)
 	}
+	if placeholder, bad := findDataKeyPlaceholder(keyStr); bad {
+		return nil, fmt.Errorf("%s contains an insecure placeholder (%q); generate a fresh 32-byte key via `openssl rand -base64 32`", EnvDataEncryptionKey, placeholder)
+	}
 
-	// Try to decode
+	// Require valid base64 or hex decoding of >= 32 raw bytes.
 	if key, ok := decodePossibleKey(keyStr); ok {
 		return key, nil
 	}
 
-	// If decoding fails, use SHA256 hash as key
-	sum := sha256.Sum256([]byte(keyStr))
-	key := make([]byte, len(sum))
-	copy(key, sum[:])
-	return key, nil
+	// Optional explicit opt-in for legacy raw passphrase keys with >= 32 chars of non-placeholder entropy.
+	allowLegacy := strings.TrimSpace(os.Getenv(EnvAllowLegacyRawDataKey))
+	if (strings.EqualFold(allowLegacy, "true") || allowLegacy == "1") && len(keyStr) >= minDataKeyRawBytes {
+		sum := sha256.Sum256([]byte(keyStr))
+		key := make([]byte, len(sum))
+		copy(key, sum[:])
+		return key, nil
+	}
+
+	return nil, fmt.Errorf("%s must be a base64- or hex-encoded key decoding to at least %d raw bytes (generate via `openssl rand -base64 32`)", EnvDataEncryptionKey, minDataKeyRawBytes)
 }
 
 // ParseRSAPrivateKeyFromPEM parses RSA private key from PEM format
@@ -130,7 +163,7 @@ func ParseRSAPrivateKeyFromPEM(pemBytes []byte) (*rsa.PrivateKey, error) {
 	}
 }
 
-// decodePossibleKey tries to decode key using multiple encoding methods
+// decodePossibleKey tries to decode key using base64 or hex, requiring >= 32 raw bytes.
 func decodePossibleKey(value string) ([]byte, bool) {
 	decoders := []func(string) ([]byte, error){
 		base64.StdEncoding.DecodeString,
@@ -140,6 +173,9 @@ func decodePossibleKey(value string) ([]byte, bool) {
 
 	for _, decoder := range decoders {
 		if decoded, err := decoder(value); err == nil {
+			if len(decoded) < minDataKeyRawBytes {
+				continue
+			}
 			if key, ok := normalizeAESKey(decoded); ok {
 				return key, true
 			}
@@ -437,13 +473,57 @@ func (es *EncryptedString) Scan(value interface{}) error {
 	if globalCryptoService != nil && str != "" && globalCryptoService.IsEncryptedStorageValue(str) {
 		decrypted, err := globalCryptoService.DecryptFromStorage(str)
 		if err != nil {
-			// If decryption fails, return the original value
-			*es = EncryptedString(str)
-		} else {
-			*es = EncryptedString(decrypted)
+			return fmt.Errorf("decrypt EncryptedString failed (DATA_ENCRYPTION_KEY mismatch?): %w", err)
 		}
-	} else {
-		*es = EncryptedString(str)
+		*es = EncryptedString(decrypted)
+		return nil
+	}
+	*es = EncryptedString(str)
+	return nil
+}
+
+// SystemConfigStore abstracts system_config key/value storage (satisfied by
+// *store.Store without creating a crypto -> store import cycle).
+type SystemConfigStore interface {
+	GetSystemConfig(key string) (string, error)
+	SetSystemConfig(key, value string) error
+}
+
+// VerifyOrInitStorageCanary checks DATA_ENCRYPTION_KEY against
+// system_config['crypto.key_canary_v1'], initializing the canary on first boot
+// and failing fast if decryption fails or mismatches on subsequent boots.
+func VerifyOrInitStorageCanary(st SystemConfigStore, cs *CryptoService) error {
+	if st == nil {
+		return nil
+	}
+	if rv := reflect.ValueOf(st); rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return nil
+	}
+	if cs == nil || !cs.HasDataKey() {
+		return nil
+	}
+
+	existing, err := st.GetSystemConfig(StorageCanaryConfigKey)
+	if err != nil {
+		return fmt.Errorf("read %s from system_config: %w", StorageCanaryConfigKey, err)
+	}
+	if strings.TrimSpace(existing) == "" {
+		canaryCiphertext, encErr := cs.EncryptForStorage(storageCanaryPlaintext)
+		if encErr != nil {
+			return fmt.Errorf("encrypt storage key canary: %w", encErr)
+		}
+		if setErr := st.SetSystemConfig(StorageCanaryConfigKey, canaryCiphertext); setErr != nil {
+			return fmt.Errorf("persist %s to system_config: %w", StorageCanaryConfigKey, setErr)
+		}
+		return nil
+	}
+
+	decrypted, decErr := cs.DecryptFromStorage(existing)
+	if decErr != nil {
+		return fmt.Errorf("verify %s failed (DATA_ENCRYPTION_KEY mismatch?): %w", StorageCanaryConfigKey, decErr)
+	}
+	if decrypted != storageCanaryPlaintext {
+		return fmt.Errorf("verify %s failed: unexpected canary plaintext", StorageCanaryConfigKey)
 	}
 	return nil
 }

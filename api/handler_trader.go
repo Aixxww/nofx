@@ -29,7 +29,7 @@ type CreateTraderRequest struct {
 	InitialBalance      float64 `json:"initial_balance"`
 	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
 	IsCrossMargin       *bool   `json:"is_cross_margin"`     // Pointer type, nil means use default value true
-	ShowInCompetition   *bool   `json:"show_in_competition"` // Pointer type, nil means use default value true
+	ShowInCompetition   *bool   `json:"show_in_competition"` // Pointer type, nil means use default value false
 	// The following fields are kept for backward compatibility, new version uses strategy config
 	BTCETHLeverage       int    `json:"btc_eth_leverage"`
 	AltcoinLeverage      int    `json:"altcoin_leverage"`
@@ -45,23 +45,23 @@ type CreateTraderRequest struct {
 
 // UpdateTraderRequest Update trader request
 type UpdateTraderRequest struct {
-	Name                string  `json:"name" binding:"required"`
-	AIModelID           string  `json:"ai_model_id" binding:"required"`
-	ExchangeID          string  `json:"exchange_id" binding:"required"`
-	StrategyID          string  `json:"strategy_id"` // Strategy ID (new version)
-	InitialBalance      float64 `json:"initial_balance"`
-	ScanIntervalMinutes int     `json:"scan_interval_minutes"`
-	IsCrossMargin       *bool   `json:"is_cross_margin"`
-	ShowInCompetition   *bool   `json:"show_in_competition"`
+	Name                *string  `json:"name"`
+	AIModelID           *string  `json:"ai_model_id"`
+	ExchangeID          *string  `json:"exchange_id"`
+	StrategyID          string   `json:"strategy_id"` // Strategy ID (new version)
+	InitialBalance      float64  `json:"initial_balance"`
+	ScanIntervalMinutes int      `json:"scan_interval_minutes"`
+	IsCrossMargin       *bool    `json:"is_cross_margin"`
+	ShowInCompetition   *bool    `json:"show_in_competition"`
 	// The following fields are kept for backward compatibility, new version uses strategy config
-	BTCETHLeverage       int    `json:"btc_eth_leverage"`
-	AltcoinLeverage      int    `json:"altcoin_leverage"`
-	TradingSymbols       string `json:"trading_symbols"`
-	CustomPrompt         string `json:"custom_prompt"`
-	OverrideBasePrompt   bool   `json:"override_base_prompt"`
+	BTCETHLeverage     int      `json:"btc_eth_leverage"`
+	AltcoinLeverage    int      `json:"altcoin_leverage"`
+	TradingSymbols     *string  `json:"trading_symbols"`
+	CustomPrompt       *string  `json:"custom_prompt"`
+	OverrideBasePrompt *bool    `json:"override_base_prompt"`
 	// MaxDailyLoss is the daily-loss circuit-breaker limit (% of UTC
 	// day-start equity). Sent explicitly by the config UI; 0 = disabled.
-	MaxDailyLoss float64 `json:"max_daily_loss"`
+	MaxDailyLoss *float64 `json:"max_daily_loss"`
 }
 
 // clampMaxDailyLoss normalizes the daily-loss limit: negative disables the
@@ -410,7 +410,7 @@ func (s *Server) handleCreateTrader(c *gin.Context) {
 		isCrossMargin = *req.IsCrossMargin
 	}
 
-	showInCompetition := true // Default to show in competition
+	showInCompetition := false // Default to private (opt-in competition visibility)
 	if req.ShowInCompetition != nil {
 		showInCompetition = *req.ShowInCompetition
 	}
@@ -595,6 +595,33 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		return
 	}
 
+	name := existingTrader.Name
+	if req.Name != nil {
+		if strings.TrimSpace(*req.Name) == "" {
+			SafeBadRequest(c, "Trader name cannot be empty")
+			return
+		}
+		name = *req.Name
+	}
+
+	aiModelID := existingTrader.AIModelID
+	if req.AIModelID != nil {
+		if strings.TrimSpace(*req.AIModelID) == "" {
+			SafeBadRequest(c, "AI model ID cannot be empty")
+			return
+		}
+		aiModelID = *req.AIModelID
+	}
+
+	exchangeID := existingTrader.ExchangeID
+	if req.ExchangeID != nil {
+		if strings.TrimSpace(*req.ExchangeID) == "" {
+			SafeBadRequest(c, "Exchange ID cannot be empty")
+			return
+		}
+		exchangeID = *req.ExchangeID
+	}
+
 	// Set default values
 	isCrossMargin := existingTrader.IsCrossMargin // Keep original value
 	if req.IsCrossMargin != nil {
@@ -632,7 +659,27 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		strategyID = existingTrader.StrategyID
 	}
 
-	exchangeChanged := req.ExchangeID != "" && req.ExchangeID != existingTrader.ExchangeID
+	tradingSymbols := existingTrader.TradingSymbols
+	if req.TradingSymbols != nil {
+		tradingSymbols = *req.TradingSymbols
+	}
+
+	customPrompt := existingTrader.CustomPrompt
+	if req.CustomPrompt != nil {
+		customPrompt = *req.CustomPrompt
+	}
+
+	overrideBasePrompt := existingTrader.OverrideBasePrompt
+	if req.OverrideBasePrompt != nil {
+		overrideBasePrompt = *req.OverrideBasePrompt
+	}
+
+	maxDailyLoss := existingTrader.MaxDailyLoss
+	if req.MaxDailyLoss != nil {
+		maxDailyLoss = clampMaxDailyLoss(*req.MaxDailyLoss)
+	}
+
+	exchangeChanged := exchangeID != "" && exchangeID != existingTrader.ExchangeID
 	resetInitialBalance := exchangeChanged && req.InitialBalance <= 0
 
 	initialBalance := existingTrader.InitialBalance
@@ -643,35 +690,43 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		initialBalance = 0
 	}
 
+	// Check if trader was running before update; LoadUserTradersFromStore below
+	// automatically restarts traders whose persisted IsRunning flag is true.
+	wasRunning := existingTrader.IsRunning
+	if s.traderManager != nil {
+		if existingMemTrader, memErr := s.traderManager.GetTrader(traderID); memErr == nil {
+			status := existingMemTrader.GetStatus()
+			if running, ok := status["is_running"].(bool); ok {
+				wasRunning = running
+				if running {
+					logger.Infof("🔄 Trader %s was running, will restart with new config after update", traderID)
+				}
+			}
+		}
+	}
+
 	// Update trader configuration
 	traderRecord := &store.Trader{
 		ID:                   traderID,
 		UserID:               userID,
-		Name:                 req.Name,
-		AIModelID:            req.AIModelID,
-		ExchangeID:           req.ExchangeID,
+		Name:                 name,
+		AIModelID:            aiModelID,
+		ExchangeID:           exchangeID,
 		StrategyID:           strategyID, // Associated strategy ID
 		InitialBalance:       initialBalance,
 		BTCETHLeverage:       btcEthLeverage,
 		AltcoinLeverage:      altcoinLeverage,
-		TradingSymbols:       req.TradingSymbols,
-		CustomPrompt:         req.CustomPrompt,
-		OverrideBasePrompt:   req.OverrideBasePrompt,
-		MaxDailyLoss:         clampMaxDailyLoss(req.MaxDailyLoss),
+		TradingSymbols:       tradingSymbols,
+		UseAI500:             existingTrader.UseAI500,
+		UseOITop:             existingTrader.UseOITop,
+		CustomPrompt:         customPrompt,
+		OverrideBasePrompt:   overrideBasePrompt,
+		SystemPromptTemplate: existingTrader.SystemPromptTemplate,
+		MaxDailyLoss:         maxDailyLoss,
 		IsCrossMargin:        isCrossMargin,
 		ShowInCompetition:    showInCompetition,
 		ScanIntervalMinutes:  scanIntervalMinutes,
-		IsRunning:            existingTrader.IsRunning, // Keep original value
-	}
-
-	// Check if trader was running before update (we'll restart it after)
-	wasRunning := false
-	if existingMemTrader, memErr := s.traderManager.GetTrader(traderID); memErr == nil {
-		status := existingMemTrader.GetStatus()
-		if running, ok := status["is_running"].(bool); ok && running {
-			wasRunning = true
-			logger.Infof("🔄 Trader %s was running, will restart with new config after update", traderID)
-		}
+		IsRunning:            wasRunning,
 	}
 
 	// Update database
@@ -682,6 +737,11 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		SafeInternalError(c, "Failed to update trader", err)
 		return
 	}
+	if wasRunning != existingTrader.IsRunning {
+		if statusErr := s.store.Trader().UpdateStatus(userID, traderID, wasRunning); statusErr != nil {
+			logger.Infof("⚠️ Failed to sync trader running status: %v", statusErr)
+		}
+	}
 
 	if resetInitialBalance {
 		logger.Infof("🔄 Exchange changed for trader %s, resetting stale initial_balance to 0", traderID)
@@ -691,35 +751,25 @@ func (s *Server) handleUpdateTrader(c *gin.Context) {
 		}
 	}
 
-	// Remove old trader from memory first (this also stops if running)
-	s.traderManager.RemoveTrader(traderID)
+	if s.traderManager != nil {
+		// Remove old trader from memory first (this also stops if running)
+		s.traderManager.RemoveTrader(traderID)
 
-	// Reload traders into memory with fresh config
-	err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
-	if err != nil {
-		logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
-	}
-
-	// If trader was running before, restart it with new config
-	if wasRunning {
-		if reloadedTrader, getErr := s.traderManager.GetTrader(traderID); getErr == nil {
-			go func() {
-				logger.Infof("▶️ Restarting trader %s with new config...", traderID)
-				if runErr := reloadedTrader.Run(); runErr != nil {
-					logger.Infof("❌ Trader %s runtime error: %v", traderID, runErr)
-				}
-			}()
+		// Reload traders into memory with fresh config (auto-starts traders with IsRunning == true)
+		err = s.traderManager.LoadUserTradersFromStore(s.store, userID)
+		if err != nil {
+			logger.Infof("⚠️ Failed to reload user traders into memory: %v", err)
 		}
 	}
 
-	logger.Infof("✓ Trader updated successfully: %s (model: %s, exchange: %s, strategy: %s)", req.Name, req.AIModelID, req.ExchangeID, strategyID)
+	logger.Infof("✓ Trader updated successfully: %s (model: %s, exchange: %s, strategy: %s)", name, aiModelID, exchangeID, strategyID)
 
 	c.JSON(http.StatusOK, gin.H{
 		"trader_id":   traderID,
-		"trader_name": req.Name,
-		"ai_model":    req.AIModelID,
-		// A running trader is restarted with the new config (async above), so
-		// report it as running — callers must not fire a redundant start.
+		"trader_name": name,
+		"ai_model":    aiModelID,
+		// A running trader is restarted with the new config by LoadUserTradersFromStore,
+		// so report it as running — callers must not fire a redundant start.
 		"is_running": wasRunning,
 		"message":    "Trader updated successfully",
 	})

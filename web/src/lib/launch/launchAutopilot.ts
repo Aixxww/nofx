@@ -78,7 +78,7 @@ export async function launchAutopilot(
       strategy_id: strategyId,
       scan_interval_minutes: scanIntervalMinutes,
       is_cross_margin: true,
-      show_in_competition: true,
+      show_in_competition: false,
       btc_eth_leverage: 10,
       altcoin_leverage: 10,
     }
