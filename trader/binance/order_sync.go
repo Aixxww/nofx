@@ -356,10 +356,19 @@ func (t *FuturesTrader) determineOrderAction(side, positionSide string, realized
 	return "open_short"
 }
 
-// StartOrderSync starts background order sync task for Binance
-func (t *FuturesTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) {
-	// Run first sync immediately
+// StartOrderSync starts background order sync task for Binance and returns a
+// channel that closes once both the initial sync and periodic sync loop exit.
+func (t *FuturesTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) <-chan struct{} {
+	var wg sync.WaitGroup
+	// Run first sync immediately unless already stopped.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		logger.Infof("🔄 Running initial Binance order sync...")
 		if err := t.SyncOrdersFromBinance(traderID, exchangeID, exchangeType, st); err != nil {
 			logger.Infof("⚠️  Initial Binance order sync failed: %v", err)
@@ -367,7 +376,15 @@ func (t *FuturesTrader) StartOrderSync(traderID string, exchangeID string, excha
 	}()
 
 	// Then run periodically
-	syncloop.Run(stop, interval, "Binance", func() error {
+	loopDone := syncloop.Run(stop, interval, "Binance", func() error {
 		return t.SyncOrdersFromBinance(traderID, exchangeID, exchangeType, st)
 	})
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		<-loopDone
+		close(done)
+	}()
+	return done
 }

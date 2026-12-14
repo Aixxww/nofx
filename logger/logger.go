@@ -3,10 +3,12 @@ package logger
 import (
 	"fmt"
 	"io"
+	stdlog "log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -17,6 +19,7 @@ var (
 	Log *logrus.Logger
 	// logFile holds the current log file handle
 	logFile *os.File
+	logMu   sync.Mutex
 )
 
 // compactFormatter is a custom formatter for cleaner log output
@@ -64,6 +67,12 @@ func init() {
 // Init initializes the global logger
 // If config is nil, uses default configuration (console output, info level)
 func Init(cfg *Config) error {
+	logMu.Lock()
+	defer logMu.Unlock()
+
+	prevFile := logFile
+	logFile = nil
+
 	Log = logrus.New()
 
 	// Use default values if no config provided
@@ -100,6 +109,15 @@ func Init(cfg *Config) error {
 		Log.SetOutput(os.Stdout)
 	}
 
+	// Bridge standard library log.Printf (used by localdata, binancegate,
+	// aggTrade, tracker, costmap, and notify) into the persistent log stream.
+	stdlog.SetOutput(Log.Out)
+	stdlog.SetFlags(stdlog.LstdFlags | stdlog.LUTC)
+
+	if prevFile != nil {
+		_ = prevFile.Close()
+	}
+
 	Log.SetReportCaller(true)
 
 	return nil
@@ -113,8 +131,14 @@ func InitWithSimpleConfig(level string) error {
 
 // Shutdown gracefully shuts down the logger
 func Shutdown() {
+	logMu.Lock()
+	defer logMu.Unlock()
+	stdlog.SetOutput(os.Stdout)
+	if Log != nil {
+		Log.SetOutput(os.Stdout)
+	}
 	if logFile != nil {
-		logFile.Close()
+		_ = logFile.Close()
 		logFile = nil
 	}
 }

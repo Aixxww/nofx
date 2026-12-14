@@ -180,8 +180,8 @@ func (t *HyperliquidTrader) reconcilePositions(exchangeID string, positionStore 
 }
 
 // StartOrderSync starts background order sync task
-func (t *HyperliquidTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) {
-	syncloop.Run(stop, interval, "Hyperliquid", func() error {
+func (t *HyperliquidTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) <-chan struct{} {
+	return syncloop.Run(stop, interval, "Hyperliquid", func() error {
 		return t.SyncOrdersFromHyperliquid(traderID, exchangeID, exchangeType, st)
 	})
 }

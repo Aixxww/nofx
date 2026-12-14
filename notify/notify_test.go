@@ -66,3 +66,51 @@ func TestSinkPanicDoesNotKillWorker(t *testing.T) {
 	}
 	t.Fatalf("counting sink received %d/3 events after a panicking sink", counter.n.Load())
 }
+
+type slowCountingSink struct {
+	delay time.Duration
+	n     atomic.Int64
+}
+
+func (s *slowCountingSink) Notify(Event) {
+	time.Sleep(s.delay)
+	s.n.Add(1)
+}
+
+func TestDispatcherShutdownDrainsQueuedEventsAndRejectsLateEmit(t *testing.T) {
+	d := NewDispatcher(16)
+	sink := &slowCountingSink{delay: 5 * time.Millisecond}
+	d.Register(sink)
+
+	for i := 0; i < 6; i++ {
+		if !d.Emit(Event{Kind: KindTradeOpen, UserID: "u1"}) {
+			t.Fatalf("expected event %d to be accepted before shutdown", i)
+		}
+	}
+
+	d.Shutdown(2 * time.Second)
+	if got := sink.n.Load(); got != 6 {
+		t.Fatalf("expected Shutdown to drain all 6 queued events, got %d", got)
+	}
+
+	// Late Emit after Shutdown must return false cleanly and never panic.
+	if d.Emit(Event{Kind: KindTradeClose, UserID: "u1"}) {
+		t.Fatal("expected Emit after Shutdown to return false")
+	}
+	// Idempotent second Shutdown call must return immediately.
+	d.Shutdown(100 * time.Millisecond)
+}
+
+func TestDispatcherShutdownHonorsTimeoutOnStuckSink(t *testing.T) {
+	d := NewDispatcher(4)
+	release := make(chan struct{})
+	defer close(release)
+	d.Register(&blockingSink{release: release})
+	d.Emit(Event{Kind: KindTraderError, UserID: "u1"})
+
+	start := time.Now()
+	d.Shutdown(40 * time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 1*time.Second {
+		t.Fatalf("Shutdown ignored timeout on stuck sink: took %v", elapsed)
+	}
+}

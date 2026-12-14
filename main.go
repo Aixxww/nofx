@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"nofx/api"
 	"nofx/auth"
 	"nofx/backtest"
@@ -20,7 +22,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -91,7 +95,15 @@ func main() {
 	if err != nil {
 		logger.Fatalf("❌ Failed to initialize database: %v", err)
 	}
-	defer st.Close()
+	var closeStoreOnce sync.Once
+	closeStore := func() error {
+		var closeErr error
+		closeStoreOnce.Do(func() {
+			closeErr = st.Close()
+		})
+		return closeErr
+	}
+	defer closeStore()
 
 	// Backtest module (P21 restored): persistence runs on the same
 	// database as the rest of the store; run history is restored so
@@ -108,6 +120,8 @@ func main() {
 		logger.Warnf("⚠️ Backtest persistence unavailable: %v", derr)
 	}
 
+	var bgWg sync.WaitGroup
+
 	// Local market data (P6): the AI500 board and market-wide rankings are
 	// computed in-process from Binance public snapshots persisted in the
 	// main database — no upstream data API, no API key. The refresh service
@@ -115,7 +129,12 @@ func main() {
 	localdata.Init(st.MarketData())
 	marketCtx, stopMarketData := context.WithCancel(context.Background())
 	localDataCfg := localdata.ServiceConfigFromEnv()
-	go localdata.NewService(st.MarketData(), localDataCfg).Run(marketCtx)
+	marketDataSvc := localdata.NewService(st.MarketData(), localDataCfg)
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		marketDataSvc.Run(marketCtx)
+	}()
 	logger.Infof("📊 Local market data service started (Binance public snapshots, 5m cadence, flow_mode=%s, retention=%dd)",
 		localDataCfg.UniverseMode, int(localDataCfg.Retention.Hours()/24))
 
@@ -124,7 +143,12 @@ func main() {
 	// fee-net R for acted candidates, fixed-horizon metrics for
 	// watch-only ones), grouped by coin source and symbol.
 	scorerCtx, stopScorer := context.WithCancel(context.Background())
-	go tracker.NewService(st, tracker.DefaultConfig).Run(scorerCtx)
+	scorerSvc := tracker.NewService(st, tracker.DefaultConfig)
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		scorerSvc.Run(scorerCtx)
+	}()
 	logger.Info("🎯 Signal scorer service started (post-hoc candidate grading)")
 
 	// Cost/liquidation map (P10): local model-estimated cost-basis and
@@ -133,7 +157,12 @@ func main() {
 	// context only — it never gates execution. The refresher keeps the
 	// symbols the kernel and terminal actually request warm in cache.
 	costmapCtx, stopCostmap := context.WithCancel(context.Background())
-	go costmap.Init(st).Run(costmapCtx)
+	costmapSvc := costmap.Init(st)
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		costmapSvc.Run(costmapCtx)
+	}()
 	logger.Info("🗺️  Cost/liquidation map service started (local estimate, 5m cadence)")
 
 	// Standalone Multi-Route BucketShadowService (§5.4, §5.5): 100% default-OFF.
@@ -152,7 +181,11 @@ func main() {
 				LogFilePath:             cfg.BucketShadowLogPath,
 				EnforceCycleSyncBarrier: true,
 			})
-			go shadowSvc.Run(shadowCtx)
+			bgWg.Add(1)
+			go func() {
+				defer bgWg.Done()
+				shadowSvc.Run(shadowCtx)
+			}()
 		} else {
 			logger.Info("ℹ️  BUCKET_SHADOW_ENABLED=true but BUCKET_SHADOW_BUCKETS is empty — shadow service remains OFF")
 		}
@@ -211,7 +244,7 @@ func main() {
 	server.SetBacktestManager(backtestManager)
 
 	go func() {
-		if err := server.Start(); err != nil {
+		if err := server.Start(); isFatalServerStartError(err) {
 			logger.Fatalf("❌ Failed to start API server: %v", err)
 		}
 	}()
@@ -224,30 +257,134 @@ func main() {
 	logger.Info("📌 Tip: Use Ctrl+C to stop the system")
 
 	<-quit
+	signal.Stop(quit)
+	runGracefulShutdown(shutdownDeps{
+		server:           server,
+		traderManager:    traderManager,
+		stopMarketData:   stopMarketData,
+		stopScorer:       stopScorer,
+		stopCostmap:      stopCostmap,
+		stopBucketShadow: stopBucketShadow,
+		bgWg:             &bgWg,
+		bgTimeout:        20 * time.Second,
+		notifyTimeout:    5 * time.Second,
+		notifyShutdown:   notify.Shutdown,
+		closeStore:       closeStore,
+		shutdownLogger:   logger.Shutdown,
+	})
+}
+
+type shutdownableServer interface {
+	Shutdown() error
+}
+
+type stoppableTraderManager interface {
+	StopAll()
+}
+
+type shutdownDeps struct {
+	server           shutdownableServer
+	traderManager    stoppableTraderManager
+	stopMarketData   context.CancelFunc
+	stopScorer       context.CancelFunc
+	stopCostmap      context.CancelFunc
+	stopBucketShadow context.CancelFunc
+	bgWg             *sync.WaitGroup
+	bgTimeout        time.Duration
+	notifyTimeout    time.Duration
+	notifyShutdown   func(time.Duration)
+	closeStore       func() error
+	shutdownLogger   func()
+}
+
+func isFatalServerStartError(err error) bool {
+	return err != nil && !errors.Is(err, http.ErrServerClosed)
+}
+
+func waitWaitGroupTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	if wg == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	if timeout <= 0 {
+		<-done
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func runGracefulShutdown(deps shutdownDeps) {
 	logger.Info("📴 Shutdown signal received, closing system...")
 
-	stopMarketData()
-	logger.Info("✅ Local market data service stopped")
-
-	stopScorer()
-	logger.Info("✅ Signal scorer service stopped")
-
-	stopCostmap()
-	logger.Info("✅ Cost/liquidation map service stopped")
-
-	if stopBucketShadow != nil {
-		stopBucketShadow()
-		logger.Info("✅ Standalone bucket shadow service stopped")
+	// (a) Stop accepting new HTTP requests first without terminating the process.
+	if deps.server != nil {
+		if err := deps.server.Shutdown(); err != nil {
+			logger.Warnf("⚠️ HTTP server shutdown error: %v", err)
+		}
+		logger.Info("✅ HTTP server stopped")
 	}
 
-	if err := server.Shutdown(); err != nil {
-		logger.Warnf("⚠️ HTTP server shutdown error: %v", err)
+	// (b) Stop all running traders and their monitor/OrderSync goroutines.
+	if deps.traderManager != nil {
+		deps.traderManager.StopAll()
 	}
-	logger.Info("✅ HTTP server stopped")
 
-	// nofxiAgent.Stop() is handled by defer above
+	// (c) Cancel background worker contexts.
+	if deps.stopMarketData != nil {
+		deps.stopMarketData()
+		logger.Info("✅ Local market data service stop requested")
+	}
+	if deps.stopScorer != nil {
+		deps.stopScorer()
+		logger.Info("✅ Signal scorer service stop requested")
+	}
+	if deps.stopCostmap != nil {
+		deps.stopCostmap()
+		logger.Info("✅ Cost/liquidation map service stop requested")
+	}
+	if deps.stopBucketShadow != nil {
+		deps.stopBucketShadow()
+		logger.Info("✅ Standalone bucket shadow service stop requested")
+	}
 
-	// Stop all traders
-	traderManager.StopAll()
+	// (d) Drain background workers up to 20s (< 30s container stop_grace_period).
+	bgTimeout := deps.bgTimeout
+	if bgTimeout <= 0 {
+		bgTimeout = 20 * time.Second
+	}
+	if waitWaitGroupTimeout(deps.bgWg, bgTimeout) {
+		logger.Info("✅ Background services drained")
+	} else {
+		logger.Warnf("⚠️ Timed out after %v waiting for background services to drain", bgTimeout)
+	}
+
+	// (e) Drain notifications, explicitly close SQLite/DB store, and shut down logger.
+	notifyTimeout := deps.notifyTimeout
+	if notifyTimeout <= 0 {
+		notifyTimeout = 5 * time.Second
+	}
+	if deps.notifyShutdown != nil {
+		deps.notifyShutdown(notifyTimeout)
+	}
+	if deps.closeStore != nil {
+		if err := deps.closeStore(); err != nil {
+			logger.Warnf("⚠️ Database close error: %v", err)
+		}
+	}
+
 	logger.Info("✅ System shut down safely")
+	if deps.shutdownLogger != nil {
+		deps.shutdownLogger()
+	}
 }

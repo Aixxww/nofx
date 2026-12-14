@@ -16,12 +16,16 @@ const maxBackoff = 5 * time.Minute
 
 // Run starts a background loop calling syncFn at the given interval until
 // stop is closed. After each consecutive failure the wait doubles (capped at
-// maxBackoff); the first success resets it to the base interval.
-func Run(stop <-chan struct{}, interval time.Duration, name string, syncFn func() error) {
+// maxBackoff); the first success resets it to the base interval. The returned
+// channel closes when the background loop goroutine has exited (including any
+// in-flight syncFn invocation).
+func Run(stop <-chan struct{}, interval time.Duration, name string, syncFn func() error) <-chan struct{} {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		wait := interval
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
@@ -45,4 +49,5 @@ func Run(stop <-chan struct{}, interval time.Duration, name string, syncFn func(
 		}
 	}()
 	logger.Infof("🔄 %s order sync started (interval: %v)", name, interval)
+	return done
 }

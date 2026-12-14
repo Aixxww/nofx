@@ -150,7 +150,8 @@ type AutoTrader struct {
 	lastResetTime         time.Time
 	stopUntil             time.Time
 	isRunning             bool
-	isRunningMutex        sync.RWMutex       // Mutex to protect isRunning flag
+	isStopping            bool
+	isRunningMutex        sync.RWMutex       // Mutex to protect isRunning/isStopping flags
 	startTime             time.Time          // System start time
 	callCount             int                // AI call count
 	positionFirstSeenTime map[string]int64   // Position first seen time (symbol_side -> timestamp in milliseconds)
@@ -496,7 +497,45 @@ func (at *AutoTrader) emitTraderError(err error) {
 	})
 }
 
+// HedgeModePreflightTrader is an optional preflight interface implemented by
+// exchange traders (such as Binance USD-M Futures) that require Hedge Mode
+// (dual-side positions) to be verified or enabled when live trading starts,
+// rather than mutating exchange account settings at construction/boot while stopped.
+type HedgeModePreflightTrader interface {
+	EnsureHedgeMode() error
+}
+
+type orderSyncStarter interface {
+	StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) <-chan struct{}
+}
+
+func (at *AutoTrader) alreadyRunningError() error {
+	name := at.name
+	if name == "" {
+		name = at.config.Name
+	}
+	return fmt.Errorf("trader %s (%s) is already running", name, at.id)
+}
+
+func (at *AutoTrader) trackOrderSync(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	at.monitorWg.Add(1)
+	go func() {
+		defer at.monitorWg.Done()
+		<-done
+	}()
+}
+
 func (at *AutoTrader) Run() error {
+	at.isRunningMutex.RLock()
+	alreadyRunning := at.isRunning || at.isStopping
+	at.isRunningMutex.RUnlock()
+	if alreadyRunning {
+		return at.alreadyRunningError()
+	}
+
 	// All launch paths (API, restoration and manager) respect a planning lease.
 	var unlock func()
 	if at.store != nil && at.exchangeID != "" {
@@ -521,22 +560,62 @@ func (at *AutoTrader) Run() error {
 	}
 
 	at.isRunningMutex.Lock()
+	if at.isRunning || at.isStopping {
+		at.isRunningMutex.Unlock()
+		if unlock != nil {
+			unlock()
+		}
+		return at.alreadyRunningError()
+	}
 	at.isRunning = true
+	stopCh := make(chan struct{})
+	at.stopMonitorCh = stopCh
+	at.startTime = time.Now()
+	at.monitorWg.Add(1)
 	at.isRunningMutex.Unlock()
 	if unlock != nil {
 		unlock()
 	}
 
-	at.stopMonitorCh = make(chan struct{})
-	at.startTime = time.Now()
+	defer func() {
+		at.isRunningMutex.Lock()
+		selfExit := false
+		if at.isRunning && at.stopMonitorCh == stopCh {
+			at.isRunning = false
+			at.isStopping = true
+			selfExit = true
+			close(stopCh)
+		}
+		at.isRunningMutex.Unlock()
+
+		at.monitorWg.Done()
+		if selfExit {
+			at.monitorWg.Wait()
+			at.isRunningMutex.Lock()
+			at.isStopping = false
+			at.isRunningMutex.Unlock()
+		}
+	}()
+
+	if preflight, ok := at.trader.(HedgeModePreflightTrader); ok {
+		if err := preflight.EnsureHedgeMode(); err != nil {
+			err = fmt.Errorf("hedge mode preflight failed: %w", err)
+			at.logErrorf("❌ %v", err)
+			at.emitTraderError(err)
+			return err
+		}
+	}
+
+	select {
+	case <-stopCh:
+		return nil
+	default:
+	}
 
 	logger.Info("🚀 AI-driven automatic trading system started")
 	at.logInfof("💰 Initial balance: %.2f USDT", at.initialBalance)
 	at.logInfof("⚙️  Scan interval: %v", at.config.ScanInterval)
 	logger.Info("🤖 AI will make full decisions on leverage, position size, stop loss/take profit, etc.")
-
-	at.monitorWg.Add(1)
-	defer at.monitorWg.Done()
 
 	// Reconcile position lifecycles and restore persisted peaks before
 	// the monitors start (P9a).
@@ -545,27 +624,33 @@ func (at *AutoTrader) Run() error {
 	// Start drawdown monitoring
 	at.startDrawdownMonitor()
 
-	// Start Hyperliquid order sync if using Hyperliquid exchange
-	if at.exchange == "hyperliquid" {
+	// Start exchange order sync and track its goroutine(s) in monitorWg so Stop()
+	// drains in-flight SQLite writes before database close.
+	switch {
+	case at.exchange == "hyperliquid":
 		if hyperliquidTrader, ok := at.trader.(*hyperliquid.HyperliquidTrader); ok && at.store != nil {
-			hyperliquidTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			at.trackOrderSync(hyperliquidTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 			at.logInfof("🔄 Hyperliquid order+position sync enabled (every 30s)")
+		} else if syncer, ok := at.trader.(orderSyncStarter); ok && at.store != nil {
+			at.trackOrderSync(syncer.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 		}
-	}
-
-	// Start OKX order sync if using OKX exchange
-	if at.exchange == "okx" {
+	case at.exchange == "okx":
 		if okxTrader, ok := at.trader.(*okx.OKXTrader); ok && at.store != nil {
-			okxTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			at.trackOrderSync(okxTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 			at.logInfof("🔄 OKX order+position sync enabled (every 30s)")
+		} else if syncer, ok := at.trader.(orderSyncStarter); ok && at.store != nil {
+			at.trackOrderSync(syncer.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 		}
-	}
-
-	// Start Binance order sync if using Binance exchange
-	if at.exchange == "binance" {
+	case at.exchange == "binance":
 		if binanceTrader, ok := at.trader.(*binance.FuturesTrader); ok && at.store != nil {
-			binanceTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, at.stopMonitorCh)
+			at.trackOrderSync(binanceTrader.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 			at.logInfof("🔄 Binance order+position sync enabled (every 30s)")
+		} else if syncer, ok := at.trader.(orderSyncStarter); ok && at.store != nil {
+			at.trackOrderSync(syncer.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
+		}
+	default:
+		if syncer, ok := at.trader.(orderSyncStarter); ok && at.store != nil {
+			at.trackOrderSync(syncer.StartOrderSync(at.id, at.exchangeID, at.exchange, at.store, 30*time.Second, stopCh))
 		}
 	}
 
@@ -582,7 +667,11 @@ func (at *AutoTrader) Run() error {
 	}
 
 	// Execute immediately on first run
-	at.logInfof("▶️ Running first trading cycle immediately; next cycle starts after %v", at.config.ScanInterval)
+	scanInterval := at.config.ScanInterval
+	if scanInterval <= 0 {
+		scanInterval = 3 * time.Minute
+	}
+	at.logInfof("▶️ Running first trading cycle immediately; next cycle starts after %v", scanInterval)
 	if isGridStrategy {
 		if err := at.RunGridCycle(); err != nil {
 			at.logErrorf("❌ Grid execution failed: %v", err)
@@ -593,7 +682,7 @@ func (at *AutoTrader) Run() error {
 		}
 	}
 
-	ticker := time.NewTicker(at.config.ScanInterval)
+	ticker := time.NewTicker(scanInterval)
 	defer ticker.Stop()
 
 	var p47HourTimer *time.Timer
@@ -642,7 +731,7 @@ func (at *AutoTrader) Run() error {
 				at.logErrorf("❌ Execution failed (P47 UTC hour tick): %v", err)
 			}
 			armP47HourTimer()
-		case <-at.stopMonitorCh:
+		case <-stopCh:
 			at.logInfof("⏹ Stop signal received, exiting automatic trading main loop")
 			return nil
 		}
@@ -659,10 +748,16 @@ func (at *AutoTrader) Stop() {
 		return
 	}
 	at.isRunning = false
+	at.isStopping = true
+	stopCh := at.stopMonitorCh
 	at.isRunningMutex.Unlock()
 
-	close(at.stopMonitorCh) // Notify monitoring goroutine to stop
-	at.monitorWg.Wait()     // Wait for monitoring goroutine to finish
+	close(stopCh)       // Notify monitoring and OrderSync goroutines to stop
+	at.monitorWg.Wait() // Wait for Run, monitoring, and OrderSync goroutines to finish
+
+	at.isRunningMutex.Lock()
+	at.isStopping = false
+	at.isRunningMutex.Unlock()
 	logger.Info("⏹ Automatic trading system stopped")
 }
 

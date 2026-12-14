@@ -279,8 +279,8 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 }
 
 // StartOrderSync starts background order sync task for OKX
-func (t *OKXTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) {
-	syncloop.Run(stop, interval, "OKX", func() error {
+func (t *OKXTrader) StartOrderSync(traderID string, exchangeID string, exchangeType string, st *store.Store, interval time.Duration, stop <-chan struct{}) <-chan struct{} {
+	return syncloop.Run(stop, interval, "OKX", func() error {
 		return t.SyncOrdersFromOKX(traderID, exchangeID, exchangeType, st)
 	})
 }

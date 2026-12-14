@@ -77,31 +77,50 @@ func NewFuturesTraderWithTestnet(apiKey, secretKey string, userId string, testne
 func newFuturesTrader(apiKey, secretKey string, userId string, testnet bool) *FuturesTrader {
 	trader := NewExecutionTraderWithTestnet(apiKey, secretKey, userId, testnet)
 	syncBinanceServerTime(trader.client)
-
-	// Set dual-side position mode (Hedge Mode)
-	// This is required because the code uses PositionSide (LONG/SHORT)
-	if err := trader.setDualSidePosition(); err != nil {
-		logger.Infof("⚠️ Failed to set dual-side position mode: %v (ignore this warning if already in dual-side mode)", err)
-	}
-
 	return trader
 }
 
-// setDualSidePosition sets dual-side position mode (called during initialization)
+// EnsureHedgeMode verifies that the Binance Futures account is in Hedge Mode
+// (dualSidePosition == true). If the account is already in Hedge Mode, it
+// returns nil with zero POST mutations; otherwise it enables Hedge Mode via
+// POST /fapi/v1/positionSide/dual and fails closed on any non-"No need to change" error.
+func (t *FuturesTrader) EnsureHedgeMode() error {
+	if t == nil || t.client == nil {
+		return fmt.Errorf("binance futures client is not initialized")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	mode, err := t.client.NewGetPositionModeService().Do(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to query Binance position mode: %w", err)
+	}
+	if mode != nil && mode.DualSidePosition {
+		logger.Infof("  ✓ Account is already in dual-side position mode (Hedge Mode)")
+		return nil
+	}
+
+	return t.setDualSidePositionWithContext(ctx)
+}
+
+// setDualSidePosition sets dual-side position mode (Hedge Mode).
 func (t *FuturesTrader) setDualSidePosition() error {
+	return t.setDualSidePositionWithContext(context.Background())
+}
+
+func (t *FuturesTrader) setDualSidePositionWithContext(ctx context.Context) error {
 	// Try to set dual-side position mode
 	err := t.client.NewChangePositionModeService().
 		DualSide(true). // true = dual-side position (Hedge Mode)
-		Do(context.Background())
+		Do(ctx)
 
 	if err != nil {
 		// If error message contains "No need to change", it means already in dual-side position mode
-		if strings.Contains(err.Error(), "No need to change position side") {
+		if strings.Contains(err.Error(), "No need to change position side") || strings.Contains(err.Error(), "No need to change") {
 			logger.Infof("  ✓ Account is already in dual-side position mode (Hedge Mode)")
 			return nil
 		}
-		// Other errors are returned (but won't interrupt initialization in the caller)
-		return err
+		return fmt.Errorf("failed to enable Binance dual-side position mode (Hedge Mode): %w", err)
 	}
 
 	logger.Infof("  ✓ Account has been switched to dual-side position mode (Hedge Mode)")
