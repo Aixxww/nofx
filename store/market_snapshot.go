@@ -21,8 +21,8 @@ type MarketDataStore struct {
 // perpetual, open interest for the top candidates only).
 type MarketSnapshot struct {
 	ID              int64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	CapturedAt      time.Time `gorm:"not null;index:idx_market_snapshot_time,sort:desc;index:idx_market_snapshot_symbol_time" json:"captured_at"`
-	Symbol          string    `gorm:"not null;index:idx_market_snapshot_symbol_time" json:"symbol"` // e.g. BTCUSDT
+	CapturedAt      time.Time `gorm:"not null;index:idx_market_snapshot_time,sort:desc;index:idx_market_snapshot_symbol_time,priority:2" json:"captured_at"`
+	Symbol          string    `gorm:"not null;index:idx_market_snapshot_symbol_time,priority:1" json:"symbol"` // e.g. BTCUSDT
 	LastPrice       float64   `gorm:"not null;default:0" json:"last_price"`
 	PriceChangePct  float64   `gorm:"not null;default:0" json:"price_change_pct"` // 24h change, already x100 (5.0 = 5%)
 	QuoteVolume     float64   `gorm:"not null;default:0" json:"quote_volume"`     // 24h quote-asset (USDT) volume
@@ -65,9 +65,25 @@ func NewMarketDataStore(db *gorm.DB) *MarketDataStore {
 	return &MarketDataStore{db: db}
 }
 
-// initTables initializes market snapshot tables and maintains fast, idempotent
-// index hygiene on flow_stats_snapshots (§5.1).
-func (s *MarketDataStore) initTables() error {
+// sqliteIndexCol captures one row of SQLite PRAGMA index_info('<index>').
+type sqliteIndexCol struct {
+	Seqno int    `gorm:"column:seqno"`
+	Cid   int    `gorm:"column:cid"`
+	Name  string `gorm:"column:name"`
+}
+
+func sqliteIndexColumns(db *gorm.DB, indexName string) ([]sqliteIndexCol, error) {
+	var cols []sqliteIndexCol
+	if err := db.Raw(fmt.Sprintf("PRAGMA index_info('%s')", indexName)).Scan(&cols).Error; err != nil {
+		return nil, err
+	}
+	return cols, nil
+}
+
+// InitTables initializes market snapshot tables, repairs legacy inverted
+// market_snapshots composite index order on SQLite, and maintains fast,
+// idempotent index hygiene on flow_stats_snapshots (§5.1).
+func (s *MarketDataStore) InitTables() error {
 	if err := s.db.Exec(`
 		CREATE TABLE IF NOT EXISTS system_config (
 			key TEXT PRIMARY KEY,
@@ -93,7 +109,48 @@ func (s *MarketDataStore) initTables() error {
 	if err := s.db.AutoMigrate(&MarketSnapshot{}, &AI500PoolEntry{}, &FlowStatsSnapshot{}); err != nil {
 		return err
 	}
+	if err := s.ensureMarketSnapshotIndexes(); err != nil {
+		return err
+	}
 	return s.ensureFlowStatsIndexes()
+}
+
+func (s *MarketDataStore) initTables() error {
+	return s.InitTables()
+}
+
+// ensureMarketSnapshotIndexes repairs the legacy inverted composite index
+// idx_market_snapshot_symbol_time (captured_at, symbol) -> (symbol, captured_at)
+// on SQLite and drops any redundant idx_market_snapshots_captured_at duplicate.
+func (s *MarketDataStore) ensureMarketSnapshotIndexes() error {
+	if s.db.Dialector.Name() == "sqlite" {
+		cols, err := sqliteIndexColumns(s.db, "idx_market_snapshot_symbol_time")
+		if err != nil {
+			return fmt.Errorf("inspect idx_market_snapshot_symbol_time: %w", err)
+		}
+		needRebuild := false
+		for _, c := range cols {
+			if c.Seqno == 0 && c.Name == "captured_at" {
+				needRebuild = true
+				break
+			}
+		}
+		if !needRebuild && len(cols) > 0 && (len(cols) < 2 || cols[0].Name != "symbol" || cols[1].Name != "captured_at") {
+			needRebuild = true
+		}
+		if needRebuild {
+			if err := s.db.Exec(`DROP INDEX IF EXISTS idx_market_snapshot_symbol_time`).Error; err != nil {
+				return fmt.Errorf("drop inverted index idx_market_snapshot_symbol_time: %w", err)
+			}
+		}
+		if err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_market_snapshot_symbol_time ON market_snapshots(symbol, captured_at)`).Error; err != nil {
+			return fmt.Errorf("ensure index idx_market_snapshot_symbol_time: %w", err)
+		}
+	}
+	if err := s.db.Exec(`DROP INDEX IF EXISTS idx_market_snapshots_captured_at`).Error; err != nil {
+		return fmt.Errorf("drop redundant index idx_market_snapshots_captured_at: %w", err)
+	}
+	return nil
 }
 
 // ensureFlowStatsIndexes drops the redundant duplicate composite index

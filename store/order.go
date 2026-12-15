@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"strconv"
 	"time"
 
 	"gorm.io/gorm"
@@ -14,7 +13,7 @@ import (
 type TraderOrder struct {
 	ID                int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID          string  `gorm:"column:trader_id;not null;index:idx_orders_trader_id" json:"trader_id"`
-	ExchangeID        string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID        string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_orders_exchange_unique,priority:1" json:"exchange_id"`
 	ExchangeType      string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	ExchangeOrderID   string  `gorm:"column:exchange_order_id;not null;uniqueIndex:idx_orders_exchange_unique,priority:2" json:"exchange_order_id"`
 	ClientOrderID     string  `gorm:"column:client_order_id;default:''" json:"client_order_id"`
@@ -53,12 +52,12 @@ func (TraderOrder) TableName() string {
 type TraderFill struct {
 	ID              int64   `gorm:"primaryKey;autoIncrement" json:"id"`
 	TraderID        string  `gorm:"column:trader_id;not null;index:idx_fills_trader_id" json:"trader_id"`
-	ExchangeID      string  `gorm:"column:exchange_id;not null;default:''" json:"exchange_id"`
+	ExchangeID      string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_fills_exchange_unique,priority:1;index:idx_fills_exchange_id;index:idx_fills_exch_sym,priority:1" json:"exchange_id"`
 	ExchangeType    string  `gorm:"column:exchange_type;not null;default:''" json:"exchange_type"`
 	OrderID         int64   `gorm:"column:order_id;not null;index:idx_fills_order_id" json:"order_id"`
 	ExchangeOrderID string  `gorm:"column:exchange_order_id;not null" json:"exchange_order_id"`
 	ExchangeTradeID string  `gorm:"column:exchange_trade_id;not null;uniqueIndex:idx_fills_exchange_unique,priority:2" json:"exchange_trade_id"`
-	Symbol          string  `gorm:"column:symbol;not null" json:"symbol"`
+	Symbol          string  `gorm:"column:symbol;not null;index:idx_fills_exch_sym,priority:2" json:"symbol"`
 	Side            string  `gorm:"column:side;not null" json:"side"`
 	Price           float64 `gorm:"column:price;not null" json:"price"`
 	Quantity        float64 `gorm:"column:quantity;not null" json:"quantity"`
@@ -159,6 +158,8 @@ func (s *OrderStore) InitTables() error {
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_orders_status ON trader_orders(status)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_trader_id ON trader_fills(trader_id)`)
 			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_order_id ON trader_fills(order_id)`)
+			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_exchange_id ON trader_fills(exchange_id)`)
+			s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_exch_sym ON trader_fills(exchange_id, symbol)`)
 			return nil
 		}
 	}
@@ -167,10 +168,43 @@ func (s *OrderStore) InitTables() error {
 		return fmt.Errorf("failed to migrate order tables: %w", err)
 	}
 
+	// Repair legacy 1-column unique indexes created when ExchangeID lacked priority:1 tags.
+	if s.db.Dialector.Name() == "sqlite" {
+		orderCols, err := sqliteIndexColumns(s.db, "idx_orders_exchange_unique")
+		if err != nil {
+			return fmt.Errorf("inspect idx_orders_exchange_unique: %w", err)
+		}
+		if len(orderCols) > 0 && (len(orderCols) < 2 || orderCols[0].Name != "exchange_id" || orderCols[1].Name != "exchange_order_id") {
+			if err := s.db.Exec(`DROP INDEX IF EXISTS idx_orders_exchange_unique`).Error; err != nil {
+				return fmt.Errorf("drop legacy idx_orders_exchange_unique: %w", err)
+			}
+		}
+
+		fillCols, err := sqliteIndexColumns(s.db, "idx_fills_exchange_unique")
+		if err != nil {
+			return fmt.Errorf("inspect idx_fills_exchange_unique: %w", err)
+		}
+		if len(fillCols) > 0 && (len(fillCols) < 2 || fillCols[0].Name != "exchange_id" || fillCols[1].Name != "exchange_trade_id") {
+			if err := s.db.Exec(`DROP INDEX IF EXISTS idx_fills_exchange_unique`).Error; err != nil {
+				return fmt.Errorf("drop legacy idx_fills_exchange_unique: %w", err)
+			}
+		}
+	}
+
 	// Create unique composite index for exchange_id + exchange_order_id
-	s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_exchange_unique ON trader_orders(exchange_id, exchange_order_id)`)
+	if err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_exchange_unique ON trader_orders(exchange_id, exchange_order_id)`).Error; err != nil {
+		return fmt.Errorf("ensure idx_orders_exchange_unique: %w", err)
+	}
 	// Create unique composite index for exchange_id + exchange_trade_id
-	s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_exchange_unique ON trader_fills(exchange_id, exchange_trade_id)`)
+	if err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_fills_exchange_unique ON trader_fills(exchange_id, exchange_trade_id)`).Error; err != nil {
+		return fmt.Errorf("ensure idx_fills_exchange_unique: %w", err)
+	}
+	if err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_exchange_id ON trader_fills(exchange_id)`).Error; err != nil {
+		return fmt.Errorf("ensure idx_fills_exchange_id: %w", err)
+	}
+	if err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fills_exch_sym ON trader_fills(exchange_id, symbol)`).Error; err != nil {
+		return fmt.Errorf("ensure idx_fills_exch_sym: %w", err)
+	}
 
 	return nil
 }
@@ -422,33 +456,44 @@ func (s *OrderStore) GetDuplicateFillsCount() (int, error) {
 	return int(total - distinct), nil
 }
 
-// GetMaxTradeIDsByExchange returns max trade ID for each symbol for a given exchange
+// GetMaxTradeIDsByExchange returns max numeric trade ID for each symbol for a given exchange.
 func (s *OrderStore) GetMaxTradeIDsByExchange(exchangeID string) (map[string]int64, error) {
-	type symbolTradeID struct {
-		Symbol          string
-		ExchangeTradeID string
+	type symbolMaxTradeID struct {
+		Symbol     string `gorm:"column:symbol"`
+		MaxTradeID int64  `gorm:"column:max_trade_id"`
 	}
-	var results []symbolTradeID
+	var rows []symbolMaxTradeID
 
-	// Query all trade IDs grouped by symbol, find max in Go to avoid database-specific CAST issues
-	// (PostgreSQL INTEGER is 32-bit, can't handle Binance trade IDs > 2.1B)
-	err := s.db.Model(&TraderFill{}).
-		Select("symbol, exchange_trade_id").
-		Where("exchange_id = ? AND exchange_trade_id != ''", exchangeID).
-		Find(&results).Error
-	if err != nil {
+	var query string
+	if s.db.Dialector.Name() == "postgres" {
+		query = `
+			SELECT symbol, MAX(CAST(exchange_trade_id AS BIGINT)) AS max_trade_id
+			FROM trader_fills
+			WHERE exchange_id = ?
+			  AND symbol <> ''
+			  AND exchange_trade_id ~ '^[0-9]{1,18}$'
+			GROUP BY symbol
+		`
+	} else {
+		query = `
+			SELECT symbol, MAX(CAST(exchange_trade_id AS INTEGER)) AS max_trade_id
+			FROM trader_fills
+			WHERE exchange_id = ?
+			  AND symbol <> ''
+			  AND exchange_trade_id GLOB '[0-9]*'
+			  AND exchange_trade_id NOT GLOB '*[^0-9]*'
+			GROUP BY symbol
+		`
+	}
+
+	if err := s.db.Raw(query, exchangeID).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("failed to query trade IDs: %w", err)
 	}
 
-	// Find max trade ID per symbol in Go (handles 64-bit integers properly)
-	result := make(map[string]int64)
-	for _, r := range results {
-		tradeID, err := strconv.ParseInt(r.ExchangeTradeID, 10, 64)
-		if err != nil {
-			continue // Skip non-numeric trade IDs
-		}
-		if tradeID > result[r.Symbol] {
-			result[r.Symbol] = tradeID
+	result := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		if r.MaxTradeID > 0 {
+			result[r.Symbol] = r.MaxTradeID
 		}
 	}
 

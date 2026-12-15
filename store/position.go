@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"math"
+	"nofx/logger"
 	"strconv"
 	"strings"
 	"time"
@@ -161,7 +162,7 @@ func (s *PositionStore) InitTables() error {
 
 			// Just ensure index exists
 			s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_positions_exchange_pos_unique ON trader_positions(exchange_id, exchange_position_id) WHERE exchange_position_id != ''`)
-			return nil
+			return s.ensureSingleOpenPerSideIndex()
 		}
 	}
 
@@ -179,6 +180,41 @@ func (s *PositionStore) InitTables() error {
 	if err := s.db.Exec(indexSQL).Error; err != nil {
 		if !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return fmt.Errorf("failed to create unique index: %w", err)
+		}
+	}
+
+	return s.ensureSingleOpenPerSideIndex()
+}
+
+// ensureSingleOpenPerSideIndex idempotently closes older duplicate OPEN rows
+// within any (trader_id, exchange_id, symbol, side) group (keeping MAX(id) OPEN)
+// and enforces at most one OPEN row per (trader_id, exchange_id, symbol, side).
+func (s *PositionStore) ensureSingleOpenPerSideIndex() error {
+	nowMs := time.Now().UTC().UnixMilli()
+	dedupRes := s.db.Exec(`
+		UPDATE trader_positions
+		SET status = 'CLOSED',
+		    close_reason = 'dedup_schema_migration',
+		    updated_at = ?
+		WHERE status = 'OPEN'
+		  AND id NOT IN (
+		      SELECT MAX(id)
+		      FROM trader_positions
+		      WHERE status = 'OPEN'
+		      GROUP BY trader_id, exchange_id, symbol, side
+		  )
+	`, nowMs)
+	if dedupRes.Error != nil {
+		return fmt.Errorf("failed to deduplicate open positions: %w", dedupRes.Error)
+	}
+	if dedupRes.RowsAffected > 0 {
+		logger.Warnf("dedup_schema_migration: closed %d legacy duplicate OPEN trader_positions row(s) before creating partial unique index", dedupRes.RowsAffected)
+	}
+
+	const openPerSideIdxSQL = `CREATE UNIQUE INDEX IF NOT EXISTS idx_positions_one_open_per_side ON trader_positions(trader_id, exchange_id, symbol, side) WHERE status = 'OPEN'`
+	if err := s.db.Exec(openPerSideIdxSQL).Error; err != nil {
+		if !strings.Contains(err.Error(), "already exists") {
+			return fmt.Errorf("failed to create idx_positions_one_open_per_side: %w", err)
 		}
 	}
 
