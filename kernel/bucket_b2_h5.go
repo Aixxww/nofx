@@ -182,7 +182,9 @@ func (e *B2H5Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		okFlow := nfBuckets >= P47H5MinFlowBuckets
 
 		hasAllDBFeatures := okOINow && okOI6h && oi6h > 0 && okLS && okFlow
-		hasAllFeatures := hasAllDBFeatures && (in.DeferATR || (ok14 && ok56 && atr14 > 0 && atr56 > 0))
+		atrReady := (in.DeferATR && len(symIn.Bars1h) == 0 && symIn.ATR14_1h <= 0 && symIn.ATR56_1h <= 0) ||
+			(ok14 && ok56 && atr14 > 0 && atr56 > 0)
+		hasAllFeatures := hasAllDBFeatures && atrReady
 		if hasAllFeatures {
 			dataReadyN++
 		}
@@ -199,8 +201,9 @@ func (e *B2H5Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			}
 		}
 
-		// When DeferATR=true (pre-kline-fetch DB pass), check DB features first so
-		// 1h klines only need to be fetched for symbols passing OI + LS + Flow + Funding.
+		// When DeferATR=true without pre-warmed 1h bars, check DB features first;
+		// when rolling 1h bars are pre-populated across $10M+ symbols, exact coil
+		// compression is evaluated across 100% of eligible coins ("The H5 Guard").
 		if !in.DeferATR {
 			if !ok14 || !ok56 || atr14 <= 0 || atr56 <= 0 {
 				addSuppression(sym, "", ReasonRouteATRUnavailable, "completed 1h ATR14/ATR56 unavailable (requires >=57 completed 1h bars)")

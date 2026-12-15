@@ -64,7 +64,7 @@ type BucketShadowSignal struct {
 	VetoStatus       string `gorm:"column:veto_status;not null;default:'not_evaluated'" json:"veto_status"`
 	FeaturesJSON     string `gorm:"column:features_json;not null;default:'[]'" json:"features_json"`
 
-	// Post-hoc 1m path grading (populated at >= t + 12h02m)
+	// Post-hoc 1m path grading (populated at >= t + 12h12m)
 	Status            string     `gorm:"column:status;not null;default:'pending';index:idx_bucket_shadow_status" json:"status"`
 	TakerExitReason   string     `gorm:"column:taker_exit_reason;not null;default:''" json:"taker_exit_reason,omitempty"`
 	TakerExitPrice    float64    `gorm:"column:taker_exit_price;not null;default:0" json:"taker_exit_price,omitempty"`
@@ -73,6 +73,7 @@ type BucketShadowSignal struct {
 	TakerNetR         *float64   `gorm:"column:taker_net_r" json:"taker_net_r,omitempty"`
 	TakerMFER         *float64   `gorm:"column:taker_mfe_r" json:"taker_mfe_r,omitempty"`
 	TakerMAER         *float64   `gorm:"column:taker_mae_r" json:"taker_mae_r,omitempty"`
+	FundingR          float64    `gorm:"column:funding_r;not null;default:0" json:"funding_r"`
 	MakerSimFilled    bool       `gorm:"column:maker_sim_filled;not null;default:false" json:"maker_sim_filled"`
 	MakerSimStatus    string     `gorm:"column:maker_sim_status;not null;default:'not_evaluated'" json:"maker_sim_status"`
 	MakerFillTimeUnix int64      `gorm:"column:maker_fill_time_unix;not null;default:0" json:"maker_fill_time_unix,omitempty"`
@@ -120,7 +121,7 @@ type BucketHourlyTelemetryRow struct {
 func (BucketHourlyTelemetryRow) TableName() string { return "bucket_hourly_telemetry" }
 
 // BucketShadowGradeUpdate carries 1m path & simulated Post-Only maker fill
-// outcomes written once a pending signal matures past t + 12h02m.
+// outcomes written once a pending signal matures past t + 12h12m.
 type BucketShadowGradeUpdate struct {
 	TakerExitReason   string
 	TakerExitPrice    float64
@@ -129,6 +130,7 @@ type BucketShadowGradeUpdate struct {
 	TakerNetR         float64
 	TakerMFER         float64
 	TakerMAER         float64
+	FundingR          float64
 	MakerSimFilled    bool
 	MakerSimStatus    string
 	MakerFillTimeUnix int64
@@ -171,6 +173,7 @@ type BucketTrailingCoverageSummary struct {
 	ParadoxHours6h           int     `gorm:"column:paradox_hours_6h" json:"paradox_hours_6h"`
 	GlobalDataReadyPct       float64 `gorm:"column:-" json:"global_data_ready_pct"`
 	TargetCohortDataReadyPct float64 `gorm:"column:-" json:"target_cohort_data_ready_pct"`
+	TargetCohortEmpty        bool    `gorm:"column:-" json:"target_cohort_empty"`
 }
 
 // BucketShadowStore manages SQLite/Postgres persistence for BucketShadowService.
@@ -276,7 +279,7 @@ func (s *BucketShadowStore) SaveHourlyTelemetry(row *BucketHourlyTelemetryRow) e
 }
 
 // ListPendingMaturedSignals returns pending shadow signals whose time-exit
-// horizon plus maturityBuffer (e.g. 2m per §5.4 `t + 12h02m`) has elapsed as-of now.
+// horizon plus maturityBuffer (e.g. 12m for `t + 12h12m`) has elapsed as-of now.
 func (s *BucketShadowStore) ListPendingMaturedSignals(now time.Time, maturityBuffer time.Duration, limit int) ([]BucketShadowSignal, error) {
 	if limit <= 0 {
 		limit = 20
@@ -309,6 +312,7 @@ func (s *BucketShadowStore) MarkSignalGraded(id int64, g BucketShadowGradeUpdate
 		"taker_net_r":          g.TakerNetR,
 		"taker_mfe_r":          g.TakerMFER,
 		"taker_mae_r":          g.TakerMAER,
+		"funding_r":            g.FundingR,
 		"maker_sim_filled":     g.MakerSimFilled,
 		"maker_sim_status":     g.MakerSimStatus,
 		"maker_fill_time_unix": g.MakerFillTimeUnix,
@@ -455,15 +459,16 @@ func (s *BucketShadowStore) TrailingCoverageSummary(bucketID string, sinceEvalHo
 		return BucketTrailingCoverageSummary{}, fmt.Errorf("failed to query trailing bucket coverage: %w", err)
 	}
 	if len(rows) == 0 {
-		return BucketTrailingCoverageSummary{BucketID: normID}, nil
+		return BucketTrailingCoverageSummary{BucketID: normID, TargetCohortEmpty: true}, nil
 	}
 	r := rows[0]
-	globalPct := 100.0
+	globalPct := 0.0
 	if r.EligibleSum6h > 0 {
 		globalPct = float64(r.DataReadySum6h) * 100.0 / float64(r.EligibleSum6h)
 	}
-	targetPct := 100.0
-	if r.TargetEligibleSum6h > 0 {
+	targetEmpty := r.TargetEligibleSum6h == 0
+	targetPct := globalPct
+	if !targetEmpty {
 		targetPct = float64(r.TargetReadySum6h) * 100.0 / float64(r.TargetEligibleSum6h)
 	}
 	return BucketTrailingCoverageSummary{
@@ -478,5 +483,6 @@ func (s *BucketShadowStore) TrailingCoverageSummary(bucketID string, sinceEvalHo
 		ParadoxHours6h:           r.ParadoxHours6h,
 		GlobalDataReadyPct:       globalPct,
 		TargetCohortDataReadyPct: targetPct,
+		TargetCohortEmpty:        targetEmpty,
 	}, nil
 }

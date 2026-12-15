@@ -42,7 +42,6 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 	evalTime := in.EvalTime.UTC()
 	evalHour := evalTime.Truncate(time.Hour)
 	evalHourUnix := evalHour.Unix()
-	evalUnix := evalTime.Unix()
 
 	out := RouteEvalOutput{
 		BucketID:      e.BucketID(),
@@ -51,6 +50,31 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		EvaluatedHour: evalHour,
 		ReasonCounts:  make(map[string]int),
 		NextCooldowns: make(map[string]time.Time, len(in.Cooldowns)),
+	}
+
+	if in.EnforceHourlyCadence {
+		win := in.OnHourWindow
+		if win <= 0 {
+			win = P47H1OnHourWindow
+		}
+		if !IsOnUTCHourWindow(evalTime, win) {
+			out.CycleSuppressed = true
+			out.CycleReason = ReasonP47H1NotOnHour
+			out.Suppressions = append(out.Suppressions, RouteSuppression{
+				BucketID: e.BucketID(),
+				Reason:   ReasonP47H1NotOnHour,
+				Detail:   fmt.Sprintf("eval_time=%s outside UTC top-of-hour window (%s)", evalTime.Format(time.RFC3339), win),
+			})
+			out.ReasonCounts[ReasonP47H1NotOnHour]++
+			out.Telemetry = BucketCoverageTelemetry{
+				BucketID:       e.BucketID(),
+				RuleHash:       e.RuleHash(),
+				EvalHour:       evalHour,
+				ConservationOK: true,
+				ReasonCounts:   out.ReasonCounts,
+			}
+			return out
+		}
 	}
 
 	h1Symbols := make([]P47H1SymbolInput, 0, len(in.Symbols))
@@ -70,7 +94,9 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		}
 		universeTotal++
 
-		// Resolve latest causal snapshot <= evalTime for H1 input forwarding.
+		// Resolve latest causal snapshot <= evalHour for H1 input forwarding so
+		// B1H1Evaluator and standalone LoadH1UniverseData observe identical
+		// pre-hour snapshots across any intra-hour offset in [HH:00, HH:10).
 		curSnap := RouteSnapshotPoint{
 			CapturedAt:           symIn.SnapshotAt,
 			LastPrice:            symIn.LastPrice,
@@ -81,7 +107,7 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			OpenInterestBase:     symIn.OpenInterestBase,
 			OpenInterestValueUSD: symIn.OpenInterestValueUSD,
 		}
-		if resolved, ok := ResolveSnapshotAsOf(symIn, evalTime, evalTime, P47H1MaxSnapshotStaleness); ok {
+		if resolved, ok := ResolveSnapshotAsOf(symIn, evalHour, evalTime, P47H1MaxSnapshotStaleness); ok {
 			curSnap = resolved
 		}
 		markBySym[normSym] = curSnap.MarkPrice
@@ -132,7 +158,7 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 
 		// Compute coverage honesty counters (§7.4) without altering H1 filtering.
 		isExcluded := len(in.ExcludedSymbols) > 0 && in.ExcludedSymbols[normSym]
-		snapFresh := !curSnap.CapturedAt.IsZero() && !curSnap.CapturedAt.After(evalTime) && evalTime.Sub(curSnap.CapturedAt) <= P47H1MaxSnapshotStaleness
+		snapFresh := !curSnap.CapturedAt.IsZero() && !curSnap.CapturedAt.After(evalHour) && evalHour.Sub(curSnap.CapturedAt) <= P47H1MaxSnapshotStaleness
 		priceOK := curSnap.LastPrice > 0 && !math.IsNaN(curSnap.LastPrice) && !math.IsInf(curSnap.LastPrice, 0)
 		fundOK := curSnap.FundingKnown && !math.IsNaN(curSnap.FundingRate) && !math.IsInf(curSnap.FundingRate, 0)
 		if !isExcluded && snapFresh && priceOK && curSnap.QuoteVolume24h >= P47H1MinQuoteVolumeUSD && fundOK {
@@ -141,8 +167,8 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			if inTargetFunding {
 				targetEligibleN++
 			}
-			_, _, _, lsOK := extractLatestLSRatios(closedBuckets, evalUnix, P47H1MaxLSStaleness)
-			_, nfCount := computeNetFlow4h(closedBuckets, evalUnix)
+			_, _, _, lsOK := extractLatestLSRatios(closedBuckets, evalHourUnix, P47H1MaxLSStaleness)
+			_, nfCount := computeNetFlow4h(closedBuckets, evalHourUnix)
 			atrOK := in.DeferATR || symIn.ATR14_1h > 0
 			if !atrOK && len(filteredBars) > 0 {
 				_, atrOK = ComputeCompleted1hATR14(filteredBars, evalHour)
@@ -168,14 +194,24 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		})
 	}
 
+	var h1Cooldowns map[string]time.Time
+	if len(in.Cooldowns) > 0 {
+		h1Cooldowns = make(map[string]time.Time, len(in.Cooldowns))
+		for k, v := range in.Cooldowns {
+			if !v.IsZero() {
+				h1Cooldowns[k] = v.UTC().Truncate(time.Hour)
+			}
+		}
+	}
+
 	h1Res := EvaluateP47H1(P47H1EvalInput{
-		EvalTime:             evalTime,
+		EvalTime:             evalHour,
 		EnforceHourlyCadence: in.EnforceHourlyCadence,
 		OnHourWindow:         in.OnHourWindow,
 		LastEvaluatedHour:    in.LastEvaluatedHour,
 		Symbols:              h1Symbols,
 		ExcludedSymbols:      in.ExcludedSymbols,
-		Cooldowns:            in.Cooldowns,
+		Cooldowns:            h1Cooldowns,
 		DeferATR:             in.DeferATR,
 	})
 

@@ -204,6 +204,20 @@ func ComputeCompleted1hATR14(bars []market.KlineBar, evalTime time.Time) (float6
 				completed = append(completed, b)
 			}
 		}
+		sort.SliceStable(completed, func(i, j int) bool {
+			return completed[i].Time < completed[j].Time
+		})
+		if len(completed) > 1 {
+			dedup := completed[:1]
+			for i := 1; i < len(completed); i++ {
+				if completed[i].Time != dedup[len(dedup)-1].Time {
+					dedup = append(dedup, completed[i])
+				} else {
+					dedup[len(dedup)-1] = completed[i]
+				}
+			}
+			completed = dedup
+		}
 	} else {
 		if len(bars) < P47H1ATRPeriod+2 {
 			return 0, false
@@ -279,28 +293,76 @@ func extractLatestLSRatios(buckets []P47H1FlowBucket, evalUnix int64, maxStalene
 	return *best.GlobalLSAccount, *best.TopLSPosition, best.Ts, true
 }
 
-// computeNetFlow4h sums NetFlowQuote across distinct 5m buckets in the
-// half-open interval (evalUnix - 4h, evalUnix], returning the sum and bucket
-// count (matching netflow_4h in p47_screen.py).
+// hasUnclosedCurrentHourBucket reports whether buckets contain an unclosed
+// top-of-hour 5m row (`b.Ts + 300 > evalHourUnix` with `b.Ts <= evalUnix`),
+// allowing hour-anchored causal callers (`B1H1Evaluator`, `LoadH1UniverseData`)
+// to evaluate the exact 48-bucket `[H-4h, H)` window while keeping legacy
+// synthetic `(t-4h, t]` unit-test fixtures backward-compatible.
+func hasUnclosedCurrentHourBucket(buckets []P47H1FlowBucket, evalUnix, evalHourUnix int64) bool {
+	for i := range buckets {
+		b := &buckets[i]
+		if b.Ts <= evalUnix && b.Ts+RouteFlowBucketSeconds > evalHourUnix {
+			if b.NetFlowQuote != nil || (b.GlobalLSAccount != nil && b.TopLSPosition != nil) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// computeNetFlow4h sums NetFlowQuote across distinct 5m buckets in `[H-4h, H)`
+// (`b.Ts >= evalHourUnix - 14400 && b.Ts + 300 <= evalHourUnix`, exact 48 closed
+// 5m buckets matching ExtractClosedNetFlowWindow) when evaluating hour-anchored
+// closed buckets, or `(evalUnix - 4h, evalUnix]` on legacy unclosed fixtures.
+// Timestamp keys are sorted ascending before summation for bit-identical
+// IEEE-754 float determinism (MF-43).
 func computeNetFlow4h(buckets []P47H1FlowBucket, evalUnix int64) (sum float64, count int) {
 	if len(buckets) == 0 {
 		return 0, 0
 	}
-	windowStart := evalUnix - int64(P47H1NetFlowWindow.Seconds())
+	windowSec := int64(P47H1NetFlowWindow.Seconds())
+	evalHourUnix := evalUnix - (evalUnix % 3600)
+	if evalUnix < 0 && evalUnix%3600 != 0 {
+		evalHourUnix -= 3600
+	}
+
+	hourAnchoredClosed := !hasUnclosedCurrentHourBucket(buckets, evalUnix, evalHourUnix)
 	byTs := make(map[int64]float64, 48)
-	for i := range buckets {
-		b := &buckets[i]
-		if b.NetFlowQuote == nil || math.IsNaN(*b.NetFlowQuote) || math.IsInf(*b.NetFlowQuote, 0) {
-			continue
+	if hourAnchoredClosed {
+		winStart := evalHourUnix - windowSec
+		for i := range buckets {
+			b := &buckets[i]
+			if b.NetFlowQuote == nil || math.IsNaN(*b.NetFlowQuote) || math.IsInf(*b.NetFlowQuote, 0) {
+				continue
+			}
+			if b.Ts >= winStart && b.Ts+RouteFlowBucketSeconds <= evalHourUnix {
+				byTs[b.Ts] = *b.NetFlowQuote
+			}
 		}
-		if b.Ts > windowStart && b.Ts <= evalUnix {
-			byTs[b.Ts] = *b.NetFlowQuote
+	} else {
+		windowStart := evalUnix - windowSec
+		for i := range buckets {
+			b := &buckets[i]
+			if b.NetFlowQuote == nil || math.IsNaN(*b.NetFlowQuote) || math.IsInf(*b.NetFlowQuote, 0) {
+				continue
+			}
+			if b.Ts > windowStart && b.Ts <= evalUnix {
+				byTs[b.Ts] = *b.NetFlowQuote
+			}
 		}
 	}
-	for _, v := range byTs {
-		sum += v
+	if len(byTs) == 0 {
+		return 0, 0
 	}
-	return sum, len(byTs)
+	keys := make([]int64, 0, len(byTs))
+	for ts := range byTs {
+		keys = append(keys, ts)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	for _, ts := range keys {
+		sum += byTs[ts]
+	}
+	return sum, len(keys)
 }
 
 // EvaluateP47H1 runs the locked P47 H1 microstructure crowding rules as a pure
@@ -350,6 +412,8 @@ func EvaluateP47H1(in P47H1EvalInput) P47H1EvalOutput {
 	}
 
 	evalUnix := evalTime.Unix()
+	evalHourUnix := evalHour.Unix()
+	onHourAnchor := IsOnUTCHourWindow(evalTime, in.OnHourWindow)
 
 	for _, symIn := range in.Symbols {
 		sym := market.Normalize(strings.TrimSpace(symIn.Symbol))
@@ -364,8 +428,12 @@ func EvaluateP47H1(in P47H1EvalInput) P47H1EvalOutput {
 			addSuppression(sym, "", ReasonP47H1InvalidPrice, fmt.Sprintf("last_price=%.6g", symIn.LastPrice))
 			continue
 		}
-		if symIn.SnapshotAt.IsZero() || symIn.SnapshotAt.After(evalTime) || evalTime.Sub(symIn.SnapshotAt) > P47H1MaxSnapshotStaleness {
-			age := evalTime.Sub(symIn.SnapshotAt)
+		snapAnchor := evalTime
+		if onHourAnchor && !symIn.SnapshotAt.IsZero() && !symIn.SnapshotAt.After(evalHour) {
+			snapAnchor = evalHour
+		}
+		if symIn.SnapshotAt.IsZero() || symIn.SnapshotAt.After(evalTime) || snapAnchor.Sub(symIn.SnapshotAt) > P47H1MaxSnapshotStaleness {
+			age := snapAnchor.Sub(symIn.SnapshotAt)
 			addSuppression(sym, "", ReasonP47H1SnapshotStale,
 				fmt.Sprintf("snapshot_at=%s age=%s > %s", symIn.SnapshotAt.UTC().Format(time.RFC3339), age.Round(time.Second), P47H1MaxSnapshotStaleness))
 			continue
@@ -380,7 +448,11 @@ func EvaluateP47H1(in P47H1EvalInput) P47H1EvalOutput {
 			continue
 		}
 
-		globalLS, topLS, lsTs, lsOK := extractLatestLSRatios(symIn.FlowBuckets, evalUnix, P47H1MaxLSStaleness)
+		lsAnchorUnix := evalUnix
+		if onHourAnchor && !hasUnclosedCurrentHourBucket(symIn.FlowBuckets, evalUnix, evalHourUnix) {
+			lsAnchorUnix = evalHourUnix
+		}
+		globalLS, topLS, lsTs, lsOK := extractLatestLSRatios(symIn.FlowBuckets, lsAnchorUnix, P47H1MaxLSStaleness)
 		if !lsOK {
 			addSuppression(sym, "", ReasonP47H1LSMissingOrStale,
 				fmt.Sprintf("no Binance LS row within %s of %s", P47H1MaxLSStaleness, evalTime.Format(time.RFC3339)))
@@ -739,10 +811,11 @@ func (e *StrategyEngine) selectP47H1Candidates() ([]CandidateCoin, error) {
 	// Mark this UTC hour evaluated only once valid fresh universe snapshots exist,
 	// so a 1-minute cold-start race never burns the entire hour.
 	hasFreshUniverse := false
+	evalHourForSnap := evalTime.Truncate(time.Hour)
 	symInputs := make([]P47H1SymbolInput, 0, len(uData.Snapshots))
 	for i := range uData.Snapshots {
 		s := &uData.Snapshots[i]
-		age := evalTime.Sub(s.CapturedAt)
+		age := evalHourForSnap.Sub(s.CapturedAt)
 		if s.LastPrice > 0 && age >= 0 && age <= P47H1MaxSnapshotStaleness {
 			hasFreshUniverse = true
 		}

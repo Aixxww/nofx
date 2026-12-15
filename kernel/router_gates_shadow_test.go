@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -508,7 +509,7 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 		t.Fatalf("save official LS: %v", err)
 	}
 
-	kline1hCalls := 0
+	var kline1hCalls atomic.Int32
 	syncReady := false
 	svc := NewBucketShadowService(st, localdata.NewProvider(md), BucketShadowConfig{
 		Enabled: true,
@@ -527,7 +528,7 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 			return true, ""
 		},
 		Fetch1hKlines: func(symbol string, limit int) ([]market.Kline, error) {
-			kline1hCalls++
+			kline1hCalls.Add(1)
 			base := 100.0
 			tr := 2.0
 			if symbol == "OVERHANGUSDT" {
@@ -566,7 +567,7 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 					if m == 0 {
 						kl = append(kl, market.Kline{OpenTime: ot, Open: 99.5, High: 99.8, Low: 99.2, Close: 99.4})
 					} else if m == 3 {
-						kl = append(kl, market.Kline{OpenTime: ot, Open: 99.0, High: 99.1, Low: 95.8, Close: 98.9})
+						kl = append(kl, market.Kline{OpenTime: ot, Open: 99.0, High: 99.1, Low: 95.2, Close: 98.9})
 					} else {
 						kl = append(kl, market.Kline{OpenTime: ot, Open: 99.0, High: 99.5, Low: 98.5, Close: 99.0})
 					}
@@ -591,8 +592,8 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 	if _, ranOffBucket := rep.BucketTelemetry[store.BucketIDP47H5]; ranOffBucket {
 		t.Fatalf("disabled bucket p47_h5 must not run in shadow service")
 	}
-	if kline1hCalls != 2 {
-		t.Fatalf("expected 1h klines fetched once per pre-ATR survivor symbol (2 calls), got %d", kline1hCalls)
+	if gotCalls := kline1hCalls.Load(); gotCalls != 2 {
+		t.Fatalf("expected 1h klines fetched once per $10M+ symbol (2 calls), got %d", gotCalls)
 	}
 
 	// Verify shadow scored BOTH opposing signals on CLASHUSDT with route_disposition="conflict_opposite" (§3.1)!
@@ -615,10 +616,16 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 		t.Fatalf("expected both opposing CLASHUSDT signals persisted in shadow, got %d", clashCount)
 	}
 
-	// Grade at t + 12h03m and verify 1m Taker + Simulated Post-Only Maker results!
-	gradedN, err := svc.GradePendingOnce(evalHour.Add(12*time.Hour + 3*time.Minute))
+	// At t + 12h03m (< 12h12m DefaultShadowMaturityBuffer), signals must remain pending!
+	earlyGradedN, err := svc.GradePendingOnce(evalHour.Add(12*time.Hour + 3*time.Minute))
+	if err != nil || earlyGradedN != 0 {
+		t.Fatalf("expected 0 signals graded before t+12h12m maturity buffer, got %d (err=%v)", earlyGradedN, err)
+	}
+
+	// Grade at t + 12h12m and verify 1m Taker + Simulated Post-Only Maker results!
+	gradedN, err := svc.GradePendingOnce(evalHour.Add(12*time.Hour + 12*time.Minute))
 	if err != nil || gradedN != 3 {
-		t.Fatalf("expected 3 signals graded on 1m paths, got %d (err=%v)", gradedN, err)
+		t.Fatalf("expected 3 signals graded on 1m paths at t+12h12m, got %d (err=%v)", gradedN, err)
 	}
 
 	b3Rows, _ := st.BucketShadow().ListSignalsByBucket(store.BucketIDB3OverhangShort, 5)
@@ -626,12 +633,15 @@ func TestBucketShadowServiceRealSQLiteStoppedTraderAnd1mGrading(t *testing.T) {
 		t.Fatalf("B3 row not graded: %+v", b3Rows)
 	}
 	b3 := b3Rows[0]
-	// Entry 50, Exit 46, 1R=2.0 (4.0% stop) -> Gross = +2.00R;
-	// Taker net = 2.00 - 0.0015/0.04 = 1.9625R; Maker filled = true, Maker net = 2.00 - 0.0005/0.04 = 1.9875R!
+	// Taker anchored to m=0 Open=49.95, Exit=46.0, 1R=2.0 -> Gross = (49.95-46.0)/2.0 = +1.975R,
+	// stopPct = 2.0/49.95 -> Taker net = 1.975 - 0.0015/(2.0/49.95) = 1.9375375R;
+	// Maker resting limit @ 50.0, Exit=46.0, 1R=2.0 (4.0% stop) -> Gross = +2.00R,
+	// 9.5 bps Maker+exit friction -> Maker net = 2.00 - 0.00095/0.04 = 1.97625R!
+	wantTakerNetB3 := 1.975 - (0.0015 / (2.0 / 49.95))
 	if !b3.MakerSimFilled || b3.MakerSimStatus != store.MakerSimStatusFilled ||
-		b3.TakerGrossR == nil || math.Abs(*b3.TakerGrossR-2.0) > 1e-6 ||
-		b3.TakerNetR == nil || math.Abs(*b3.TakerNetR-1.9625) > 1e-6 ||
-		b3.MakerNetR == nil || math.Abs(*b3.MakerNetR-1.9875) > 1e-6 {
+		b3.TakerGrossR == nil || math.Abs(*b3.TakerGrossR-1.975) > 1e-6 ||
+		b3.TakerNetR == nil || math.Abs(*b3.TakerNetR-wantTakerNetB3) > 1e-6 ||
+		b3.MakerNetR == nil || math.Abs(*b3.MakerNetR-1.97625) > 1e-6 {
 		t.Fatalf("B3 1m taker/maker grading mismatch: %+v", b3)
 	}
 
