@@ -51,25 +51,6 @@ func (at *AutoTrader) runCycle() error {
 		return fmt.Errorf("trading authorization check failed: %w", err)
 	}
 
-	// 1. Check if trading needs to be stopped
-	if time.Now().Before(at.stopUntil) {
-		remaining := at.stopUntil.Sub(time.Now())
-		at.logWarnf("⏸ Risk control: Trading paused, remaining %.0f minutes", remaining.Minutes())
-		record.Success = false
-		record.ErrorMessage = fmt.Sprintf("Risk control paused, remaining %.0f minutes", remaining.Minutes())
-		if err := at.saveDecision(record); err != nil {
-			at.logWarnf("⚠ Failed to save decision record: %v", err)
-		}
-		return nil
-	}
-
-	// 2. Reset daily P&L (reset every day)
-	if time.Since(at.lastResetTime) > 24*time.Hour {
-		at.dailyPnL = 0
-		at.lastResetTime = time.Now()
-		logger.Info("📅 Daily P&L reset")
-	}
-
 	// 4. Collect trading context
 	ctx, err := at.buildTradingContext()
 	if err != nil {
@@ -90,8 +71,8 @@ func (at *AutoTrader) runCycle() error {
 	// When tripped, the execution gate below blocks new opens for the rest of
 	// the UTC day (closes and holds still execute; nothing is force-closed).
 	// A nil breaker (no limit configured) skips this entirely.
-	if at.dailyLossBreaker != nil {
-		dlStatus := at.dailyLossBreaker.Evaluate(ctx.Account.TotalEquity)
+	if dlb := at.getDailyLossBreaker(); dlb != nil {
+		dlStatus := dlb.Evaluate(ctx.Account.TotalEquity)
 		dlLine := fmt.Sprintf("Daily-loss breaker: day-start equity %.2f → current %.2f (loss %.2f%%, limit %.2f%%)",
 			dlStatus.DayStartEquity, dlStatus.CurrentEquity, dlStatus.LossPct, dlStatus.LimitPct)
 		if dlStatus.Tripped {
@@ -388,8 +369,8 @@ func (at *AutoTrader) runCycle() error {
 		}
 
 		// Daily-loss gate: a tripped breaker blocks new opens only.
-		if at.dailyLossBreaker != nil && at.dailyLossBreaker.BlocksAction(d.Action) {
-			dlStatus := at.dailyLossBreaker.Status()
+		if dlb := at.getDailyLossBreaker(); dlb != nil && dlb.BlocksAction(d.Action) {
+			dlStatus := dlb.Status()
 			reason := fmt.Sprintf("daily loss limit reached (loss %.2f%% ≥ limit %.2f%% of day-start equity %.2f) — new opens blocked until next UTC day",
 				dlStatus.LossPct, dlStatus.LimitPct, dlStatus.DayStartEquity)
 			at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)

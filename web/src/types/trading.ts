@@ -8,8 +8,9 @@ export interface SystemStatus {
   call_count: number
   initial_balance: number
   scan_interval: string
-  stop_until: string
-  last_reset_time: string
+  // stop_until / last_reset_time removed (P1-T9): dead backend fields
+  stop_until?: string
+  last_reset_time?: string
   ai_provider: string
   strategy_type?: 'ai_trading' | 'grid_trading'
   grid_symbol?: string

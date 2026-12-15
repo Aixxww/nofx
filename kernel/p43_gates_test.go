@@ -425,3 +425,89 @@ func TestSymmetricShortGates_PrintsShortAlignedAndCloseRejectsEmptyOrAllSymbol(t
 		t.Fatalf("valid concrete close_short should pass: %v", err)
 	}
 }
+
+// P1-T9 / MF-19: leverage is stepped down so liquidation stays beyond the
+// stop plus LiquidationSafetyCushion (3%). Only leverage changes — the
+// PositionSizeUSD risk budget and every signal threshold are untouched.
+func TestLeverageAutoClampedAboveStopDistanceLiquidationThreshold(t *testing.T) {
+	// Pure helper: 15% stop → floor(1/0.18) = 5x; 6% stop → floor(1/0.09) = 11x;
+	// a stop wider than ~97% still floors at 1x; unusable inputs never clamp.
+	cases := []struct {
+		name               string
+		lev                int
+		stopDist, refPrice float64
+		wantLev            int
+		wantNote           bool
+	}{
+		{"15% stop clamps 10x to 5x", 10, 15, 100, 5, true},
+		{"15% stop leaves 5x alone", 5, 15, 100, 5, false},
+		{"6% stop leaves 10x alone", 10, 6, 100, 10, false},
+		{"6% stop clamps 20x to 11x", 20, 6, 100, 11, true},
+		{"1% stop clamps 50x to 25x", 50, 1, 100, 25, true},
+		{"huge stop floors at 1x", 3, 99, 100, 1, true},
+		{"no stop distance: no clamp", 20, 0, 100, 20, false},
+		{"no ref price: no clamp", 20, 15, 0, 20, false},
+	}
+	for _, c := range cases {
+		gotLev, note := ClampLeverageForLiquidation(c.lev, c.stopDist, c.refPrice)
+		if gotLev != c.wantLev || (note != "") != c.wantNote {
+			t.Fatalf("%s: ClampLeverageForLiquidation(%d, %.2f, %.2f) = (%d, %q), want lev %d note=%v",
+				c.name, c.lev, c.stopDist, c.refPrice, gotLev, note, c.wantLev, c.wantNote)
+		}
+		if c.wantNote && !strings.Contains(note, "to keep liquidation outside") {
+			t.Fatalf("%s: note %q missing liquidation wording", c.name, note)
+		}
+	}
+
+	gates := decisionGateParams{
+		minPositionSize:    12,
+		minRiskRewardRatio: 1.8,
+		priceOf:            func(string) (float64, bool) { return 100, true },
+	}
+
+	// Validator path, long: 10x with a 15% stop (85 vs ref 100) → 5x.
+	long := Decision{Symbol: "SOLUSDT", Action: "open_long", Leverage: 10, PositionSizeUSD: 100,
+		StopLoss: 85, TakeProfit: 160, Confidence: 90, DecisionRefPrice: 100}
+	if err := validateDecision(&long, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("long 15%% stop: err = %v, want pass with clamp", err)
+	}
+	if long.Leverage != 5 {
+		t.Fatalf("long 15%% stop: leverage = %dx, want 5x", long.Leverage)
+	}
+	if long.PositionSizeUSD != 100 {
+		t.Fatalf("clamp must not touch the risk budget: size = %.2f, want 100", long.PositionSizeUSD)
+	}
+	if !strings.Contains(strings.Join(long.PricingNotes, "|"), "leverage stepped down 10x -> 5x to keep liquidation outside 15.00% stop") {
+		t.Fatalf("long 15%% stop: missing clamp pricing note, notes=%v", long.PricingNotes)
+	}
+
+	// Validator path, short: 10x with a 15% stop above (115 vs 100) → 5x.
+	short := Decision{Symbol: "SOLUSDT", Action: "open_short", Leverage: 10, PositionSizeUSD: 100,
+		StopLoss: 115, TakeProfit: 40, Confidence: 90, DecisionRefPrice: 100}
+	if err := validateDecision(&short, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("short 15%% stop: err = %v, want pass with clamp", err)
+	}
+	if short.Leverage != 5 {
+		t.Fatalf("short 15%% stop: leverage = %dx, want 5x", short.Leverage)
+	}
+
+	// No DecisionRefPrice: falls back to the live price (priceOf = 100).
+	noRef := Decision{Symbol: "SOLUSDT", Action: "open_long", Leverage: 10, PositionSizeUSD: 100,
+		StopLoss: 85, TakeProfit: 160, Confidence: 90}
+	if err := validateDecision(&noRef, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("live-price fallback: err = %v, want pass with clamp", err)
+	}
+	if noRef.Leverage != 5 {
+		t.Fatalf("live-price fallback: leverage = %dx, want 5x", noRef.Leverage)
+	}
+
+	// Tight 6% stop: 10x is already liquidation-safe (max 11x) → unchanged, no note.
+	tight := Decision{Symbol: "SOLUSDT", Action: "open_long", Leverage: 10, PositionSizeUSD: 100,
+		StopLoss: 94, TakeProfit: 120, Confidence: 90, DecisionRefPrice: 100}
+	if err := validateDecision(&tight, 1000, 10, 10, 3, 3, gates); err != nil {
+		t.Fatalf("tight stop: err = %v, want pass", err)
+	}
+	if tight.Leverage != 10 || len(tight.PricingNotes) != 0 {
+		t.Fatalf("tight stop: leverage = %dx notes=%v, want 10x and no notes", tight.Leverage, tight.PricingNotes)
+	}
+}

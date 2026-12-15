@@ -93,6 +93,24 @@ func (s *EquityStore) GetByTimeRange(traderID string, start, end time.Time) ([]*
 	return snapshots, nil
 }
 
+// GetFirstSince returns the earliest equity snapshot at or after since
+// (nil, nil when there is none). Used for the UTC day-start equity
+// behind the account "daily_pnl" figure (P1-T9).
+func (s *EquityStore) GetFirstSince(traderID string, since time.Time) (*EquitySnapshot, error) {
+	var snapshots []*EquitySnapshot
+	err := s.db.Where("trader_id = ? AND timestamp >= ? AND total_equity > 0", traderID, since).
+		Order("timestamp ASC").
+		Limit(1).
+		Find(&snapshots).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query equity records: %w", err)
+	}
+	if len(snapshots) == 0 {
+		return nil, nil
+	}
+	return snapshots[0], nil
+}
+
 // GetAllTradersLatest gets latest equity for all traders (for leaderboards)
 func (s *EquityStore) GetAllTradersLatest() (map[string]*EquitySnapshot, error) {
 	// Use raw SQL for this complex query with subquery

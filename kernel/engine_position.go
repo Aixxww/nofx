@@ -555,6 +555,42 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			return fmt.Errorf("stop loss must be greater than 0")
 		}
 
+		// P1-T9 / MF-19: liquidation-safe leverage auto-clamp. Whenever the
+		// stop distance and a reference price are known, step leverage down
+		// so the liquidation price stays beyond the stop plus a
+		// LiquidationSafetyCushion (maintenance margin + mark/last basis).
+		// Only leverage changes — PositionSizeUSD / risk budget is untouched.
+		{
+			var liqRef, liqStop float64
+			switch {
+			case gates.routeMode && routeCand != nil:
+				liqRef, liqStop = routeCand.EntryRefPrice, routeCand.StopDistance
+			case gates.p47H1Mode && h1Cand != nil:
+				liqRef, liqStop = h1Cand.EntryRefPrice, h1Cand.StopDistance
+			}
+			if liqRef <= 0 || liqStop <= 0 {
+				liqRef = d.DecisionRefPrice
+				if liqRef <= 0 && gates.priceOf != nil {
+					if p, ok := gates.priceOf(d.Symbol); ok && p > 0 {
+						liqRef = p
+					}
+				}
+				liqStop = 0
+				if liqRef > 0 {
+					if d.Action == "open_long" {
+						liqStop = liqRef - d.StopLoss
+					} else {
+						liqStop = d.StopLoss - liqRef
+					}
+				}
+			}
+			if newLev, note := ClampLeverageForLiquidation(d.Leverage, liqStop, liqRef); note != "" {
+				logger.Infof("⚠️  [Liquidation Clamp] %s %s", d.Symbol, note)
+				d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s %s", d.Action, d.Symbol, note))
+				d.Leverage = newLev
+			}
+		}
+
 		// The confidence gate is the strategy's configured
 		// min_confidence — the same value written into the AI prompt
 		// (P41). It was prompt-only until now: the model was told

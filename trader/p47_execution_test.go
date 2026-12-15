@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,6 +41,9 @@ type p47MockExchange struct {
 	cancelSucceeded   bool
 
 	placePostOnlyCalls int
+	postOnlyLeverages  []int     // P1-T9: leverage passed to each post-only entry
+	postOnlyQtys       []float64 // P1-T9: quantity of each post-only entry
+	postOnlyPrices     []float64 // P1-T9: limit price of each post-only entry
 	marketOpenCalls    int
 	cancelOrderCalls   int
 	canceledOrderIDs   []string
@@ -153,6 +157,9 @@ func (m *p47MockExchange) PlacePostOnlyOrder(symbol, side, positionSide string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.placePostOnlyCalls++
+	m.postOnlyLeverages = append(m.postOnlyLeverages, leverage)
+	m.postOnlyQtys = append(m.postOnlyQtys, quantity)
+	m.postOnlyPrices = append(m.postOnlyPrices, price)
 	m.record("place_post_only")
 	if m.postOnlyRejectErr != nil {
 		m.record("post_only_rejected")
@@ -888,4 +895,62 @@ func TestMakerTimeoutCancelFailureKeepsIntentAliveForNextTickCancel(t *testing.T
 			t.Fatalf("expected finalized open lifecycle (qty=0.8, StopConfirmed=true) after next-tick cancel, got %+v", lcOpen)
 		}
 	})
+}
+
+// P1-T9 / MF-19: the P47 maker open steps leverage down at the maker limit
+// price and the resolved 1R stop so liquidation stays beyond the stop plus
+// the 3% cushion. The risk budget (PositionSizeUSD → quantity) is unchanged.
+func TestLeverageAutoClampedAboveStopDistanceLiquidationThreshold(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	ex := newP47MockExchange()
+	// Abandon right after submission: we only need the submitted order.
+	ex.postOnlyRejectErr = errors.New("post-only would cross (test)")
+
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.P47H1Enabled = true
+	cfg.RiskControl.P47ExitMode = true
+	cfg.RiskControl.P47MakerEntry = true
+	cfg.RiskControl.P47MakerTimeoutMinutes = 10
+	cfg.RiskControl.P47TimeExitHours = 12
+
+	at := newP47TestAutoTrader(t, nil, ex, cfg, &now)
+	dec := kernel.Decision{
+		Symbol:           "SOLUSDT",
+		Action:           "open_long",
+		Leverage:         10,
+		PositionSizeUSD:  200.0, // 2.0 SOL @ 100.0
+		StopLoss:         85.0,  // 15% stop → max safe leverage floor(1/0.18) = 5x
+		Confidence:       85,
+		DecisionRefPrice: 100.0,
+		DecisionATR14:    7.5,
+		DecisionStopDist: 15.0,
+	}
+	rec := store.DecisionAction{Leverage: dec.Leverage}
+	_ = at.executeDecisionWithRecord(&dec, &rec)
+
+	if len(ex.postOnlyLeverages) != 1 {
+		t.Fatalf("expected exactly 1 post-only submission, got %d", len(ex.postOnlyLeverages))
+	}
+	if ex.postOnlyLeverages[0] != 5 || dec.Leverage != 5 || rec.Leverage != 5 {
+		t.Fatalf("15%% stop must clamp 10x → 5x: submitted=%dx decision=%dx record=%dx",
+			ex.postOnlyLeverages[0], dec.Leverage, rec.Leverage)
+	}
+	if math.Abs(ex.postOnlyQtys[0]-2.0) > 1e-9 {
+		t.Fatalf("clamp must not change the risk budget: qty=%.6f, want 2.0", ex.postOnlyQtys[0])
+	}
+	if !strings.Contains(strings.Join(dec.PricingNotes, "|"), "leverage stepped down 10x -> 5x to keep liquidation outside 15.00% stop") {
+		t.Fatalf("missing clamp note: %v", dec.PricingNotes)
+	}
+
+	// A 6% stop keeps 10x (max safe 11x): no clamp, no note.
+	ex2 := newP47MockExchange()
+	ex2.postOnlyRejectErr = errors.New("post-only would cross (test)")
+	now2 := now
+	at2 := newP47TestAutoTrader(t, nil, ex2, cfg, &now2)
+	dec2 := dec
+	dec2.Leverage, dec2.StopLoss, dec2.DecisionStopDist, dec2.PricingNotes = 10, 94.0, 6.0, nil
+	_ = at2.executeDecisionWithRecord(&dec2, &store.DecisionAction{})
+	if len(ex2.postOnlyLeverages) != 1 || ex2.postOnlyLeverages[0] != 10 || len(dec2.PricingNotes) != 0 {
+		t.Fatalf("6%% stop must keep 10x: submitted=%v notes=%v", ex2.postOnlyLeverages, dec2.PricingNotes)
+	}
 }

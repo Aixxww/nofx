@@ -3,6 +3,7 @@ package trader
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"nofx/logger"
 	"sync"
 	"time"
@@ -82,7 +83,58 @@ func NewDailyLossBreaker(traderID string, limitPct float64, kv dailyLossKV) *Dai
 
 // Enabled reports whether a positive limit is configured.
 func (b *DailyLossBreaker) Enabled() bool {
-	return b != nil && b.limitPct > 0
+	return b.LimitPct() > 0
+}
+
+// LimitPct returns the currently configured limit (0 for a nil breaker).
+// limitPct is hot-reloadable (SetLimitPct), so it is read under b.mu.
+func (b *DailyLossBreaker) LimitPct() float64 {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limitPct
+}
+
+// SetLimitPct hot-reloads the breaker limit (P1-T9 / MF-36). The UTC
+// day-start baseline (DayStartEquity) and the rest of the persisted state
+// are preserved. When limit > 0 and today's state is known, the latch is
+// immediately re-evaluated against the new limit from the last measured
+// loss (Tripped = LastLossPct >= limit), so tightening the limit trips at
+// once and loosening it releases a trip the old limit caused. limit <= 0
+// disables the breaker (callers normally disarm by dropping it instead).
+// If the persisted state cannot be read, only the limit changes — nothing
+// is mutated or persisted, and the breaker keeps failing closed.
+func (b *DailyLossBreaker) SetLimitPct(limit float64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if math.IsNaN(limit) || math.IsInf(limit, 0) {
+		return
+	}
+	b.limitPct = limit
+	if limit <= 0 || !b.loadLocked() {
+		return
+	}
+	now := b.nowFn().UTC()
+	if b.state.Day != now.Format("2006-01-02") || b.state.DayStartEquity <= 0 {
+		// No baseline for today yet: the next Evaluate establishes it
+		// and judges against the new limit.
+		return
+	}
+	tripped := b.state.LastLossPct >= limit
+	if tripped && !b.state.Tripped {
+		b.state.TrippedAt = now
+	}
+	if !tripped {
+		b.state.TrippedAt = time.Time{}
+	}
+	b.state.Tripped = tripped
+	b.state.UpdatedAt = now
+	b.persistLocked()
 }
 
 func (b *DailyLossBreaker) storageKey() string {
@@ -184,12 +236,14 @@ func (b *DailyLossBreaker) snapshotLocked(justTripped bool) DailyLossStatus {
 // resulting status. A non-positive equity reading is treated as "no data":
 // it never moves the baseline and never trips the latch.
 func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
-	if !b.Enabled() {
-		return DailyLossStatus{Enabled: false, LimitPct: b.limitPctOrZero()}
+	if b == nil {
+		return DailyLossStatus{}
 	}
-
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.limitPct <= 0 {
+		return DailyLossStatus{Enabled: false, LimitPct: b.limitPct}
+	}
 	if !b.loadLocked() {
 		// State unknown: mutate nothing, persist nothing, fail closed.
 		return b.unknownStatus()
@@ -231,11 +285,14 @@ func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
 
 // Status returns the last evaluated state without folding in a new reading.
 func (b *DailyLossBreaker) Status() DailyLossStatus {
-	if !b.Enabled() {
-		return DailyLossStatus{Enabled: false, LimitPct: b.limitPctOrZero()}
+	if b == nil {
+		return DailyLossStatus{}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.limitPct <= 0 {
+		return DailyLossStatus{Enabled: false, LimitPct: b.limitPct}
+	}
 	if !b.loadLocked() {
 		return b.unknownStatus()
 	}
@@ -254,11 +311,4 @@ func (b *DailyLossBreaker) BlocksAction(action string) bool {
 		return false
 	}
 	return b.Status().Tripped
-}
-
-func (b *DailyLossBreaker) limitPctOrZero() float64 {
-	if b == nil {
-		return 0
-	}
-	return b.limitPct
 }

@@ -1766,7 +1766,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 			BTCETHMaxLeverage:            10,                             // Moderate leverage: a wide (-5%) stop is ~-50% margin, survivable, not an instant liquidation
 			AltcoinMaxLeverage:           10,                             // Moderate leverage: a wide (-5%) stop is ~-50% margin, survivable, not an instant liquidation
 			BTCETHMaxPositionValueRatio:  AutopilotMaxPositionValueRatio, // Per-position hard cap = equity × 5
-			AltcoinMaxPositionValueRatio: AutopilotMaxPositionValueRatio, // Per-position hard cap = equity × 5
+			AltcoinMaxPositionValueRatio: 1.0,                            // Altcoin per-position cap = equity × 1 (matches struct contract "default: 1"; P1-T9)
 			MaxMarginUsage:               1.0,                            // Autopilot intentionally uses full margin when opening
 			MinPositionSize:              12,                             // Min 12 USDT per position (CODE ENFORCED)
 			MinRiskRewardRatio:           3.0,                            // Min 3:1 profit/loss ratio (AI guided)

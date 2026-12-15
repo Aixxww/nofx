@@ -2,6 +2,7 @@ package trader
 
 import (
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
@@ -519,10 +520,74 @@ func (at *AutoTrader) ClearPeakPnLCache(symbol, side string) {
 // Risk Control Helpers
 // ============================================================================
 
-// isBTCETH checks if a symbol is BTC or ETH
+// isBTCETH checks if a symbol is BTC or ETH. It delegates to the exact-base
+// classifier market.IsBTCOrETH (P1-T5) so prefix look-alikes such as ETHFI,
+// BTCDOM or ETHW are NOT promoted into the BTC/ETH tier (P1-T9).
 func isBTCETH(symbol string) bool {
-	symbol = strings.ToUpper(symbol)
-	return strings.HasPrefix(symbol, "BTC") || strings.HasPrefix(symbol, "ETH")
+	return market.IsBTCOrETH(symbol)
+}
+
+// marginUsageCappedBalance applies RiskControl.MaxMarginUsage (CODE ENFORCED)
+// to the margin a new open may consume. It returns the usable margin budget
+// for the open and whether the MaxMarginUsage cap was the binding limit.
+//
+//	occupiedMargin     = max(sumPositionMarginUsed, totalEquity - availableBalance)
+//	remainingMarginCap = max(0, totalEquity*maxMarginUsage - occupiedMargin)
+//	usableMargin       = min(availableBalance*0.98, remainingMarginCap)
+//
+// maxMarginUsage <= 0 or >= 1.0 is a no-op: usableMargin = availableBalance.
+func marginUsageCappedBalance(maxMarginUsage, totalEquity, availableBalance, sumPositionMarginUsed float64) (usableMargin float64, capped bool) {
+	if maxMarginUsage <= 0 || maxMarginUsage >= 1.0 || totalEquity <= 0 {
+		return availableBalance, false
+	}
+	occupiedMargin := math.Max(sumPositionMarginUsed, totalEquity-availableBalance)
+	remainingMarginCap := math.Max(0, totalEquity*maxMarginUsage-occupiedMargin)
+	usableMargin = math.Min(availableBalance*0.98, remainingMarginCap)
+	if usableMargin < 0 {
+		usableMargin = 0
+	}
+	return usableMargin, remainingMarginCap < availableBalance*0.98
+}
+
+// sumPositionsMarginUsed sums the per-position initial margin of the live
+// positions, using the same positionMarginUsed rule as GetAccountInfo
+// (exchange-reported "initialMargin" wins; else notional/leverage).
+func sumPositionsMarginUsed(positions []map[string]interface{}) float64 {
+	total := 0.0
+	for _, pos := range positions {
+		if pos == nil {
+			continue
+		}
+		qty, _ := pos["positionAmt"].(float64)
+		mark, _ := pos["markPrice"].(float64)
+		lev := 0
+		if l, ok := pos["leverage"].(float64); ok {
+			lev = int(l)
+		}
+		total += positionMarginUsed(pos, math.Abs(qty), mark, lev)
+	}
+	return total
+}
+
+// applyMaxMarginUsage wraps marginUsageCappedBalance with the trader's live
+// strategy config and logs when the cap binds.
+func (at *AutoTrader) applyMaxMarginUsage(symbol string, equity, availableBalance float64, positions []map[string]interface{}) float64 {
+	at.configMu.RLock()
+	cfg := at.config.StrategyConfig
+	mmu := 0.0
+	if cfg != nil {
+		mmu = cfg.RiskControl.MaxMarginUsage
+	}
+	at.configMu.RUnlock()
+	if cfg == nil {
+		return availableBalance
+	}
+	usable, capped := marginUsageCappedBalance(mmu, equity, availableBalance, sumPositionsMarginUsed(positions))
+	if capped {
+		logger.Infof("  ⚠️ [RISK CONTROL] %s max_margin_usage %.0f%%: usable margin capped %.2f -> %.2f USDT (equity %.2f)",
+			symbol, mmu*100, availableBalance, usable, equity)
+	}
+	return usable
 }
 
 // isMajorAsset returns true for assets that should use the BTC/ETH higher

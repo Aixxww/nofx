@@ -112,14 +112,15 @@ type AutoTraderConfig struct {
 	// Account configuration
 	InitialBalance float64 // Initial balance (for P&L calculation, must be set manually)
 
-	// Risk control (only as hints, AI can make autonomous decisions)
-	// MaxDailyLoss is the exception: it is a hard, code-enforced limit.
+	// Risk control: MaxDailyLoss is a hard, code-enforced limit.
 	// When > 0, the daily-loss circuit breaker (daily_loss_breaker.go)
 	// blocks new opens once the day's equity loss versus the UTC day-start
-	// equity reaches this percentage. 0 = disabled.
-	MaxDailyLoss    float64
-	MaxDrawdown     float64       // Maximum drawdown percentage (hint)
-	StopTradingTime time.Duration // Pause duration after risk control triggers
+	// equity reaches this percentage. When 0, the strategy's
+	// RiskControl.DailyLossLimitPct is used instead (any mode, hot-reloaded;
+	// see effectiveDailyLossLimit). Both 0 = disabled (breaker nil).
+	// (The dead hint fields MaxDrawdown / StopTradingTime were removed in
+	// P1-T9: nothing ever read or enforced them.)
+	MaxDailyLoss float64
 
 	// Position mode
 	IsCrossMargin bool // true=cross margin mode, false=isolated margin mode
@@ -147,11 +148,8 @@ type AutoTrader struct {
 	strategyEngine        *kernel.StrategyEngine // Strategy engine (uses strategy configuration)
 	cycleNumber           int                    // Current cycle number
 	initialBalance        float64
-	dailyPnL              float64
 	customPrompt          string // Custom trading strategy prompt
 	overrideBasePrompt    bool   // Whether to override base prompt
-	lastResetTime         time.Time
-	stopUntil             time.Time
 	isRunning             bool
 	isStopping            bool
 	isRunningMutex        sync.RWMutex       // Mutex to protect isRunning/isStopping flags
@@ -397,11 +395,10 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 	logger.Infof("✓ [%s] Using strategy engine (strategy configuration loaded)", config.Name)
 
 	// Daily-loss circuit breaker: only constructed when a limit is set, so
-	// unconfigured traders keep the exact pre-existing behavior.
-	dailyLossLimit := config.MaxDailyLoss
-	if dailyLossLimit <= 0 && config.StrategyConfig.CoinSource.MultiRouteEnabled && config.StrategyConfig.RiskControl.DailyLossLimitPct > 0 {
-		dailyLossLimit = config.StrategyConfig.RiskControl.DailyLossLimitPct
-	}
+	// unconfigured traders keep the exact pre-existing behavior. The limit
+	// is the trader's MaxDailyLoss, else the strategy's DailyLossLimitPct —
+	// in every mode (P1-T9: no longer gated on MultiRouteEnabled).
+	dailyLossLimit := effectiveDailyLossLimit(config.MaxDailyLoss, config.StrategyConfig)
 	var dailyLossBreaker *DailyLossBreaker
 	if dailyLossLimit > 0 {
 		var kv dailyLossKV
@@ -427,7 +424,6 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		dailyLossBreaker:      dailyLossBreaker,
 		cycleNumber:           cycleNumber,
 		initialBalance:        config.InitialBalance,
-		lastResetTime:         time.Now(),
 		startTime:             time.Now(),
 		isRunning:             false,
 		positionFirstSeenTime: make(map[string]int64),
@@ -573,9 +569,69 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	at.config.StrategyConfig = strategyConfig
 	at.config.StrategyConfigRaw = strategy.Config
 	at.strategyEngine = newEngine
+	// P1-T9 / MF-36: hot-reload the daily-loss breaker with the strategy.
+	breakerToRetune, retuneLimit := at.reconcileDailyLossBreakerLocked()
 	at.configMu.Unlock()
+	if breakerToRetune != nil {
+		// SetLimitPct may persist (KV write): done outside configMu.
+		breakerToRetune.SetLimitPct(retuneLimit)
+	}
 	at.logInfof("🔄 Strategy config refreshed from DB: %s", strategy.Name)
 	return nil
+}
+
+// effectiveDailyLossLimit resolves the daily-loss breaker limit (percent of
+// UTC day-start equity): the trader's MaxDailyLoss when > 0, otherwise the
+// strategy's RiskControl.DailyLossLimitPct — regardless of
+// MultiRouteEnabled (P1-T9 / MF-36). <= 0 means unarmed: choosing the
+// arming percentage stays a user decision, nothing is armed implicitly.
+func effectiveDailyLossLimit(traderMaxDailyLoss float64, cfg *store.StrategyConfig) float64 {
+	if traderMaxDailyLoss > 0 {
+		return traderMaxDailyLoss
+	}
+	if cfg != nil && cfg.RiskControl.DailyLossLimitPct > 0 {
+		return cfg.RiskControl.DailyLossLimitPct
+	}
+	return 0
+}
+
+// getDailyLossBreaker returns the current breaker (nil = unarmed). The
+// pointer is swapped by strategy hot-reload, so reads go through configMu.
+func (at *AutoTrader) getDailyLossBreaker() *DailyLossBreaker {
+	at.configMu.RLock()
+	defer at.configMu.RUnlock()
+	return at.dailyLossBreaker
+}
+
+// reconcileDailyLossBreakerLocked brings at.dailyLossBreaker in line with
+// effectiveDailyLossLimit for the current config. Caller holds
+// configMu.Lock. It constructs (limit newly > 0), nil-disarms (limit now
+// <= 0) or — when the limit merely changed — returns the existing breaker
+// and the new limit so the caller can SetLimitPct outside the lock
+// (preserving the persisted day-start baseline and latch).
+func (at *AutoTrader) reconcileDailyLossBreakerLocked() (*DailyLossBreaker, float64) {
+	limit := effectiveDailyLossLimit(at.config.MaxDailyLoss, at.config.StrategyConfig)
+	cur := at.dailyLossBreaker
+	switch {
+	case limit <= 0:
+		if cur != nil {
+			at.dailyLossBreaker = nil
+			logger.Infof("🛑 [%s] Daily-loss circuit breaker disarmed (no limit configured)", at.name)
+		}
+		return nil, 0
+	case cur == nil:
+		var kv dailyLossKV
+		if at.store != nil {
+			kv = at.store
+		}
+		at.dailyLossBreaker = NewDailyLossBreaker(at.id, limit, kv)
+		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed on reload: limit %.2f%% of UTC day-start equity", at.name, limit)
+		return nil, 0
+	case cur.LimitPct() != limit:
+		logger.Infof("🛑 [%s] Daily-loss circuit breaker limit hot-reloaded: %.2f%% -> %.2f%%", at.name, cur.LimitPct(), limit)
+		return cur, limit
+	}
+	return nil, 0
 }
 
 // Run runs the automatic trading main loop

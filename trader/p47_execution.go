@@ -778,8 +778,23 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		decision.PositionSizeUSD = adjustedPositionSize
 	}
 
+	// [CODE ENFORCED] P1-T9: liquidation-safe leverage auto-clamp at the
+	// maker limit price and the resolved 1R stop distance.
+	if newLev, note := kernel.ClampLeverageForLiquidation(decision.Leverage, stopDist, entryRefPrice); note != "" {
+		logger.Infof("  ⚠️ [P47 Maker] [Liquidation Clamp] %s %s", decision.Symbol, note)
+		decision.PricingNotes = append(decision.PricingNotes, fmt.Sprintf("%s %s %s (execution)", decision.Action, decision.Symbol, note))
+		decision.Leverage = newLev
+		if actionRecord != nil {
+			actionRecord.Leverage = newLev
+		}
+	}
+
+	// [CODE ENFORCED] P1-T9: RiskControl.MaxMarginUsage caps the margin this
+	// open may consume (no-op when max_margin_usage <= 0 or >= 1.0).
+	usableMargin := at.applyMaxMarginUsage(decision.Symbol, equity, availableBalance, positions)
+
 	marginFactor := marginOverheadFactor/float64(decision.Leverage) + makerFeeRateApprox
-	maxAffordablePositionSize := availableBalance / marginFactor
+	maxAffordablePositionSize := usableMargin / marginFactor
 	actualPositionSize := decision.PositionSizeUSD
 	if actualPositionSize > maxAffordablePositionSize {
 		adjustedSize := maxAffordablePositionSize * positionSizeSafetyFactor

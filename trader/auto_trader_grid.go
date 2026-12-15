@@ -562,13 +562,13 @@ func (at *AutoTrader) RunGridCycle() error {
 	// account-level semantic across both engines. A trip does not pause
 	// or exit the grid; it only stops NEW open orders at the decision
 	// gate in executeGridDecision (closes and cancels still execute).
-	if at.dailyLossBreaker != nil {
+	if dlb := at.getDailyLossBreaker(); dlb != nil {
 		equity, equityOK := at.gridCurrentEquity()
 		at.gridState.mu.Lock()
 		at.gridState.BreakerEquityUnknown = !equityOK
 		at.gridState.mu.Unlock()
 		if equityOK {
-			st := at.dailyLossBreaker.Evaluate(equity)
+			st := dlb.Evaluate(equity)
 			if st.Tripped {
 				if st.JustTripped {
 					logger.Warnf("[Grid] Daily-loss circuit breaker TRIPPED (loss %.2f%% of day-start equity %.2f, limit %.2f%%): grid opens blocked until next UTC day",
@@ -592,7 +592,7 @@ func (at *AutoTrader) RunGridCycle() error {
 			// breaker's own fail-closed state handling). A latch
 			// from an earlier reading keeps blocking via Status().
 			logger.Warnf("[Grid] Daily-loss breaker: equity reading unavailable this cycle; grid opens blocked until a reading succeeds (fail-closed)")
-			if at.dailyLossBreaker.Status().Tripped {
+			if dlb.Status().Tripped {
 				at.cancelGridOrdersOnBreakerLatch()
 			}
 		}
@@ -749,7 +749,8 @@ func (at *AutoTrader) gridOpenBlocked(action string) bool {
 	if action != "place_buy_limit" && action != "place_sell_limit" {
 		return false
 	}
-	if at.dailyLossBreaker == nil {
+	dlb := at.getDailyLossBreaker()
+	if dlb == nil {
 		return false
 	}
 	// P32/#43: fail closed while the current cycle has no trustworthy
@@ -763,7 +764,7 @@ func (at *AutoTrader) gridOpenBlocked(action string) bool {
 			return true
 		}
 	}
-	return at.dailyLossBreaker.Status().Tripped
+	return dlb.Status().Tripped
 }
 
 // cancelGridOrdersOnBreakerLatch cancels the grid's resting limit

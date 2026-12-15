@@ -226,6 +226,34 @@ func (at *AutoTrader) checkSymbolOpenConflict(symbol string, positions []map[str
 	return nil
 }
 
+// applyLiquidationLeverageClamp steps decision.Leverage down so the
+// liquidation price stays beyond the stop plus kernel.LiquidationSafetyCushion
+// (P1-T9 / MF-19). refPrice is the price the open will execute near (live
+// price for market opens, the limit price for maker opens). Position size is
+// unchanged. Returns true when the leverage was lowered.
+func applyLiquidationLeverageClamp(decision *kernel.Decision, refPrice float64) bool {
+	if decision == nil || refPrice <= 0 || decision.StopLoss <= 0 {
+		return false
+	}
+	var stopDist float64
+	switch decision.Action {
+	case "open_long":
+		stopDist = refPrice - decision.StopLoss
+	case "open_short":
+		stopDist = decision.StopLoss - refPrice
+	default:
+		return false
+	}
+	newLev, note := kernel.ClampLeverageForLiquidation(decision.Leverage, stopDist, refPrice)
+	if note == "" {
+		return false
+	}
+	logger.Infof("  ⚠️ [Liquidation Clamp] %s %s", decision.Symbol, note)
+	decision.PricingNotes = append(decision.PricingNotes, fmt.Sprintf("%s %s %s (execution)", decision.Action, decision.Symbol, note))
+	decision.Leverage = newLev
+	return true
+}
+
 // executeOpenLongWithRecord executes open long position and records detailed information
 func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	logger.Infof("  📈 Open long: %s", decision.Symbol)
@@ -304,9 +332,19 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		decision.PositionSizeUSD = adjustedPositionSize
 	}
 
+	// [CODE ENFORCED] P1-T9: liquidation-safe leverage auto-clamp against
+	// the live price, so STOP_MARKET always triggers before liquidation.
+	if applyLiquidationLeverageClamp(decision, marketData.CurrentPrice) && actionRecord != nil {
+		actionRecord.Leverage = decision.Leverage
+	}
+
+	// [CODE ENFORCED] P1-T9: RiskControl.MaxMarginUsage caps the margin this
+	// open may consume (no-op when max_margin_usage <= 0 or >= 1.0).
+	usableMargin := at.applyMaxMarginUsage(decision.Symbol, equity, availableBalance, positions)
+
 	// ⚠️ Auto-adjust position size if insufficient margin
 	marginFactor := marginOverheadFactor/float64(decision.Leverage) + takerFeeRate
-	maxAffordablePositionSize := availableBalance / marginFactor
+	maxAffordablePositionSize := usableMargin / marginFactor
 
 	actualPositionSize := decision.PositionSizeUSD
 	if actualPositionSize > maxAffordablePositionSize {
@@ -486,9 +524,19 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		decision.PositionSizeUSD = adjustedPositionSize
 	}
 
+	// [CODE ENFORCED] P1-T9: liquidation-safe leverage auto-clamp against
+	// the live price, so STOP_MARKET always triggers before liquidation.
+	if applyLiquidationLeverageClamp(decision, marketData.CurrentPrice) && actionRecord != nil {
+		actionRecord.Leverage = decision.Leverage
+	}
+
+	// [CODE ENFORCED] P1-T9: RiskControl.MaxMarginUsage caps the margin this
+	// open may consume (no-op when max_margin_usage <= 0 or >= 1.0).
+	usableMargin := at.applyMaxMarginUsage(decision.Symbol, equity, availableBalance, positions)
+
 	// ⚠️ Auto-adjust position size if insufficient margin
 	marginFactor := marginOverheadFactor/float64(decision.Leverage) + takerFeeRate
-	maxAffordablePositionSize := availableBalance / marginFactor
+	maxAffordablePositionSize := usableMargin / marginFactor
 
 	actualPositionSize := decision.PositionSizeUSD
 	if actualPositionSize > maxAffordablePositionSize {

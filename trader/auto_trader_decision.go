@@ -105,8 +105,6 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		"call_count":      int(at.callCount.Load()),
 		"initial_balance": at.initialBalance,
 		"scan_interval":   at.config.ScanInterval.String(),
-		"stop_until":      at.stopUntil.Format(time.RFC3339),
-		"last_reset_time": at.lastResetTime.Format(time.RFC3339),
 		"ai_provider":     aiProvider,
 	}
 
@@ -138,8 +136,8 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 
 	// Daily-loss circuit breaker state (only present when a limit is
 	// configured; absence means disabled, matching the zero-change rule).
-	if at.dailyLossBreaker != nil {
-		dl := at.dailyLossBreaker.Status()
+	if dlb := at.getDailyLossBreaker(); dlb != nil {
+		dl := dlb.Status()
 		result["daily_loss_limit_pct"] = dl.LimitPct
 		result["daily_loss_day"] = dl.Day
 		result["daily_loss_day_start_equity"] = dl.DayStartEquity
@@ -231,6 +229,14 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 		marginUsedPct = (totalMarginUsed / totalEquity) * 100
 	}
 
+	// P1-T9 / MF-36: honest daily P&L = current equity - UTC day-start
+	// equity (realized + unrealized). The old at.dailyPnL was never
+	// written and always reported 0.
+	dailyPnL := 0.0
+	if dayStart, ok := at.dayStartEquity(time.Now()); ok && totalEquity > 0 {
+		dailyPnL = totalEquity - dayStart
+	}
+
 	return map[string]interface{}{
 		// Core fields
 		"total_equity":      totalEquity,           // Account equity = wallet + unrealized
@@ -242,13 +248,36 @@ func (at *AutoTrader) GetAccountInfo() (map[string]interface{}, error) {
 		"total_pnl":       totalPnL,          // Total P&L = equity - initial
 		"total_pnl_pct":   totalPnLPct,       // Total P&L percentage
 		"initial_balance": at.initialBalance, // Initial balance
-		"daily_pnl":       at.dailyPnL,       // Daily P&L
+		"daily_pnl":       dailyPnL,          // Equity change vs UTC day-start equity (P1-T9)
 
 		// Position information
 		"position_count":  len(positions),  // Position count
 		"margin_used":     totalMarginUsed, // Margin used
 		"margin_used_pct": marginUsedPct,   // Margin usage rate
 	}, nil
+}
+
+// dayStartEquity returns the UTC day-start equity used for "daily_pnl":
+// the daily-loss breaker's baseline when it is armed and holds today's
+// baseline, else the earliest equity snapshot of the current UTC day.
+// ok=false when neither is available.
+func (at *AutoTrader) dayStartEquity(now time.Time) (float64, bool) {
+	now = now.UTC()
+	today := now.Format("2006-01-02")
+	if dlb := at.getDailyLossBreaker(); dlb != nil {
+		if st := dlb.Status(); st.Enabled && st.Day == today && st.DayStartEquity > 0 {
+			return st.DayStartEquity, true
+		}
+	}
+	if at.store == nil || at.id == "" {
+		return 0, false
+	}
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	snap, err := at.store.Equity().GetFirstSince(at.id, dayStart)
+	if err != nil || snap == nil || snap.TotalEquity <= 0 {
+		return 0, false
+	}
+	return snap.TotalEquity, true
 }
 
 // positionMarginUsed returns the margin occupied by one raw exchange

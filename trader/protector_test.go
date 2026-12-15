@@ -656,7 +656,6 @@ func TestConfigMuConcurrentReadersAndPromptUpdates(t *testing.T) {
 		config:         AutoTraderConfig{StrategyConfig: &cfg, ScanInterval: 5 * time.Minute},
 		strategyEngine: kernel.NewStrategyEngine(&cfg),
 		startTime:      time.Now(),
-		lastResetTime:  time.Now(),
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
