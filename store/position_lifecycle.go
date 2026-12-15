@@ -245,14 +245,17 @@ func (s *PositionLifecycleStore) update(id int64, fields map[string]interface{})
 }
 
 // MarkFilled transitions an intent (or an unlinked adopted row) to open with
-// the fill data reconciled from the position book.
+// the fill data reconciled from the position book. When positionID <= 0, any
+// position_id already linked by syncLifecycles is preserved.
 func (s *PositionLifecycleStore) MarkFilled(id int64, positionID int64, entryPrice, quantity float64, entryTimeMs int64, entryOrderID string) error {
 	fields := map[string]interface{}{
 		"state":       LifecycleStateOpen,
-		"position_id": positionID,
 		"entry_price": entryPrice,
 		"quantity":    quantity,
 		"entry_time":  entryTimeMs,
+	}
+	if positionID > 0 {
+		fields["position_id"] = positionID
 	}
 	if entryOrderID != "" {
 		fields["entry_order_id"] = entryOrderID

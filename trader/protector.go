@@ -490,7 +490,7 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		} else {
 			partialFilled = true
 			logger.Infof("🛡️ [P44] %s %s banked partial %.4f at peak %.2fR — %s", symbol, side, dec.PartialQty, dec.PeakR, dec.Reason)
-			at.invalidatePositionCache()
+			at.invalidateAccountCaches()
 			// The close cancels the symbol's pending orders on Binance;
 			// re-read the true remainder before re-placing protections.
 			time.Sleep(1 * time.Second)
@@ -678,6 +678,20 @@ func (at *AutoTrader) invalidatePositionCache() {
 	if ic, ok := at.trader.(interface{ InvalidatePositionCache() }); ok {
 		ic.InvalidatePositionCache()
 	}
+}
+
+func (at *AutoTrader) invalidateBalanceCache() {
+	if ic, ok := at.trader.(interface{ InvalidateBalanceCache() }); ok {
+		ic.InvalidateBalanceCache()
+	}
+}
+
+// invalidateAccountCaches drops both cached positions and cached balance
+// after an order placement, close, or cancel so subsequent opens in a
+// multi-slot cycle never size against stale available margin.
+func (at *AutoTrader) invalidateAccountCaches() {
+	at.invalidatePositionCache()
+	at.invalidateBalanceCache()
 }
 
 // findFreshPosition fetches a fresh exchange position book and returns

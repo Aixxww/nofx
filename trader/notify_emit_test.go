@@ -23,6 +23,14 @@ func TestRunEmitsTraderErrorOnMissingExchange(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	localDispatcher := notify.NewDispatcher(16)
+	origDispatcher := notify.Default
+	notify.Default = localDispatcher
+	t.Cleanup(func() {
+		localDispatcher.Shutdown(100 * time.Millisecond)
+		notify.Default = origDispatcher
+	})
+
 	sink := &captureSink{events: make(chan notify.Event, 4)}
 	// Run() emits through the process-wide dispatcher (the same one main.go
 	// registers the Telegram notifier on), so register there.

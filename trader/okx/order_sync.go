@@ -10,8 +10,25 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var (
+	okxSyncMutexes   = make(map[string]*sync.Mutex)
+	okxSyncMutexesMu sync.Mutex
+)
+
+func getOKXSyncMutex(exchangeID string) *sync.Mutex {
+	okxSyncMutexesMu.Lock()
+	defer okxSyncMutexesMu.Unlock()
+	mu, ok := okxSyncMutexes[exchangeID]
+	if !ok {
+		mu = &sync.Mutex{}
+		okxSyncMutexes[exchangeID] = mu
+	}
+	return mu
+}
 
 // OKXTrade represents a trade record from OKX fills history
 type OKXTrade struct {
@@ -155,6 +172,10 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 		return fmt.Errorf("store is nil")
 	}
 
+	syncMu := getOKXSyncMutex(exchangeID)
+	syncMu.Lock()
+	defer syncMu.Unlock()
+
 	// Get recent trades (last 24 hours)
 	startTime := time.Now().Add(-24 * time.Hour)
 
@@ -221,9 +242,13 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 			UpdatedAt:       execTimeMs,
 		}
 
-		// Insert order record
-		if err := orderStore.CreateOrder(orderRecord); err != nil {
+		// Atomically insert order record; skip fill + position update on conflict.
+		created, err := orderStore.CreateOrderIfAbsent(orderRecord)
+		if err != nil {
 			logger.Infof("  ⚠️ Failed to sync trade %s: %v", trade.TradeID, err)
+			continue
+		}
+		if !created {
 			continue
 		}
 
@@ -247,8 +272,13 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 			CreatedAt:       execTimeMs,
 		}
 
-		if err := orderStore.CreateFill(fillRecord); err != nil {
+		fillCreated, err := orderStore.CreateFillIfAbsent(fillRecord)
+		if err != nil {
 			logger.Infof("  ⚠️ Failed to sync fill for trade %s: %v", trade.TradeID, err)
+			continue
+		}
+		if !fillCreated {
+			continue
 		}
 
 		// Create/update position record using PositionBuilder.
@@ -275,7 +305,58 @@ func (t *OKXTrader) SyncOrdersFromOKX(traderID string, exchangeID string, exchan
 	}
 
 	logger.Infof("✅ OKX order sync completed: %d new trades synced", syncedCount)
+
+	if err := t.reconcilePositions(exchangeID, positionStore); err != nil {
+		logger.Infof("⚠️ OKX position reconcile skipped: %v", err)
+	}
 	return nil
+}
+
+// reconcilePositions fetches fresh live positions from OKX, builds the
+// LivePositionKey(symbol, side) -> quantity map, and reconciles any stale local
+// OPEN rows on exchangeID.
+func (t *OKXTrader) reconcilePositions(exchangeID string, positionStore *store.PositionStore) error {
+	if positionStore == nil || exchangeID == "" {
+		return nil
+	}
+	openRows, err := positionStore.GetOpenPositionsByExchange(exchangeID)
+	if err != nil {
+		return fmt.Errorf("failed to list open positions: %w", err)
+	}
+	if len(openRows) == 0 {
+		return nil
+	}
+
+	t.InvalidatePositionCache()
+	livePositions, err := t.GetPositions()
+	if err != nil {
+		return fmt.Errorf("failed to get live positions: %w", err)
+	}
+
+	liveQty := make(map[string]float64, len(livePositions))
+	for _, pos := range livePositions {
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		rawAmt, _ := pos["positionAmt"].(float64)
+		qty := rawAmt
+		if qty < 0 {
+			qty = -qty
+		}
+		if symbol == "" || qty <= 0 {
+			continue
+		}
+		if side == "" {
+			if rawAmt < 0 {
+				side = "SHORT"
+			} else {
+				side = "LONG"
+			}
+		}
+		liveQty[store.LivePositionKey(market.Normalize(symbol), side)] += qty
+	}
+
+	_, err = positionStore.ReconcileOpenPositionsWithLive(exchangeID, liveQty)
+	return err
 }
 
 // StartOrderSync starts background order sync task for OKX

@@ -236,21 +236,56 @@ func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, 
 		traderID, exchangeOrderID).Error
 }
 
-// CreateOrder creates order record
-func (s *OrderStore) CreateOrder(order *TraderOrder) error {
-	// Check if order already exists
+// IsSystemCloseOrder reports whether exchangeOrderID was registered by this
+// system as an explicit close order (close_long or close_short).
+func (s *OrderStore) IsSystemCloseOrder(traderID, exchangeID, exchangeOrderID string) bool {
+	if s == nil || s.db == nil || exchangeOrderID == "" {
+		return false
+	}
+	q := s.db.Model(&SystemOrderID{}).
+		Where("exchange_order_id = ? AND action IN ?", exchangeOrderID, []string{"close_long", "close_short"})
+	if exchangeID != "" {
+		q = q.Where("exchange_id = ?", exchangeID)
+	} else if traderID != "" {
+		q = q.Where("trader_id = ?", traderID)
+	} else {
+		return false
+	}
+	var count int64
+	if err := q.Count(&count).Error; err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// CreateOrderIfAbsent atomically inserts an order record using
+// ON CONFLICT DO NOTHING on (exchange_id, exchange_order_id) and reports
+// whether a new row was inserted. When the row already existed, order.ID,
+// order.CreatedAt, and order.UpdatedAt are populated from the existing row.
+func (s *OrderStore) CreateOrderIfAbsent(order *TraderOrder) (bool, error) {
+	res := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(order)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
 	existing, err := s.GetOrderByExchangeID(order.ExchangeID, order.ExchangeOrderID)
 	if err != nil {
-		return fmt.Errorf("failed to check existing order: %w", err)
+		return false, fmt.Errorf("failed to load existing order: %w", err)
 	}
 	if existing != nil {
 		order.ID = existing.ID
 		order.CreatedAt = existing.CreatedAt
 		order.UpdatedAt = existing.UpdatedAt
-		return nil
 	}
+	return false, nil
+}
 
-	return s.db.Create(order).Error
+// CreateOrder creates order record (idempotent via CreateOrderIfAbsent).
+func (s *OrderStore) CreateOrder(order *TraderOrder) error {
+	_, err := s.CreateOrderIfAbsent(order)
+	return err
 }
 
 // UpdateOrderStatus updates order status
@@ -270,20 +305,33 @@ func (s *OrderStore) UpdateOrderStatus(id int64, status string, filledQty, avgPr
 	return s.db.Model(&TraderOrder{}).Where("id = ?", id).Updates(updates).Error
 }
 
-// CreateFill creates fill record
-func (s *OrderStore) CreateFill(fill *TraderFill) error {
-	// Check if fill already exists
+// CreateFillIfAbsent atomically inserts a fill record using
+// ON CONFLICT DO NOTHING on (exchange_id, exchange_trade_id) and reports
+// whether a new row was inserted. When the row already existed, fill.ID and
+// fill.CreatedAt are populated from the existing row.
+func (s *OrderStore) CreateFillIfAbsent(fill *TraderFill) (bool, error) {
+	res := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(fill)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
 	existing, err := s.GetFillByExchangeTradeID(fill.ExchangeID, fill.ExchangeTradeID)
 	if err != nil {
-		return fmt.Errorf("failed to check existing fill: %w", err)
+		return false, fmt.Errorf("failed to load existing fill: %w", err)
 	}
 	if existing != nil {
 		fill.ID = existing.ID
 		fill.CreatedAt = existing.CreatedAt
-		return nil
 	}
+	return false, nil
+}
 
-	return s.db.Create(fill).Error
+// CreateFill creates fill record (idempotent via CreateFillIfAbsent).
+func (s *OrderStore) CreateFill(fill *TraderFill) error {
+	_, err := s.CreateFillIfAbsent(fill)
+	return err
 }
 
 // GetFillByExchangeTradeID gets fill by exchange trade ID

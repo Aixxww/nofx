@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+// InvalidateBalanceCache clears the balance cache to force fresh data on next call.
+func (t *OKXTrader) InvalidateBalanceCache() {
+	t.balanceCacheMutex.Lock()
+	t.cachedBalance = nil
+	t.balanceCacheTime = time.Time{}
+	t.balanceCacheMutex.Unlock()
+}
+
 // GetBalance gets account balance
 func (t *OKXTrader) GetBalance() (map[string]interface{}, error) {
 	if t.accountOnly {

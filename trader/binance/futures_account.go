@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+// InvalidateBalanceCache forces the next balance read to hit the exchange.
+func (t *FuturesTrader) InvalidateBalanceCache() {
+	t.balanceCacheMutex.Lock()
+	t.cachedBalance = nil
+	t.balanceCacheTime = time.Time{}
+	t.balanceCacheMutex.Unlock()
+}
+
 // GetBalance gets account balance (with cache)
 func (t *FuturesTrader) GetBalance() (map[string]interface{}, error) {
 	// First check if cache is valid

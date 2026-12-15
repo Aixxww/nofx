@@ -39,6 +39,14 @@ func lifecycleKey(symbol, side string) string {
 	return market.Normalize(symbol) + "|" + strings.ToUpper(strings.TrimSpace(side))
 }
 
+// isPersistedRestingMakerIntent reports whether lc is an active P47 Post-Only
+// maker intent that has already been submitted to the exchange (EntryOrderID != "")
+// and must remain owned by reconcileP47RestingMakerIntents across restarts
+// until confirmed filled or cancelled on the exchange.
+func isPersistedRestingMakerIntent(lc *store.PositionLifecycle) bool {
+	return lc != nil && lc.State == store.LifecycleStateIntent && strings.TrimSpace(lc.EntryOrderID) != ""
+}
+
 // recordLifecycleIntent persists the plan for an open that is about to be
 // placed. Returns the row id (0 when lifecycles are unavailable — recording
 // must never block or fail an order).
@@ -136,6 +144,7 @@ func (at *AutoTrader) persistLifecyclePeak(symbol, side string, peakPnLPct, pric
 // vanished, reporting whether the miss has lasted past the grace
 // period (lifecycleMissingGrace).
 func (at *AutoTrader) lifecycleMissingLongEnough(id int64) bool {
+	now := at.p47Now()
 	at.lifecycleMissingMutex.Lock()
 	defer at.lifecycleMissingMutex.Unlock()
 	if at.lifecycleMissingSince == nil {
@@ -143,10 +152,10 @@ func (at *AutoTrader) lifecycleMissingLongEnough(id int64) bool {
 	}
 	since, ok := at.lifecycleMissingSince[id]
 	if !ok {
-		at.lifecycleMissingSince[id] = time.Now()
+		at.lifecycleMissingSince[id] = now
 		return false
 	}
-	return time.Since(since) >= lifecycleMissingGrace
+	return now.Sub(since) >= lifecycleMissingGrace
 }
 
 // clearLifecycleMissing drops a lifecycle's first-miss marker (the
@@ -203,6 +212,9 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 		}
 		key := lifecycleKey(bp.Symbol, bp.Side)
 		if intent, err := ls.OldestOpenIntent(at.id, market.Normalize(bp.Symbol), strings.ToUpper(bp.Side)); err == nil && intent != nil {
+			if at.isInFlightP47MakerIntent(intent.ID) || isPersistedRestingMakerIntent(intent) {
+				continue
+			}
 			// The book row must not predate the intent by more than a
 			// small clock/sync slack — otherwise it belongs to an older
 			// position in the same slot.
@@ -259,6 +271,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 			}
 		}
 	}
+	now := at.p47Now()
 	for key, pos := range liveByKey {
 		if openKeys[key] {
 			continue
@@ -274,13 +287,13 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 		}
 		side := strings.ToUpper(pos["side"].(string))
 		if intent := intentByKey[key]; intent != nil {
-			if at.isInFlightP47MakerIntent(intent.ID) {
-				continue // active P47 post-only polling owns this intent until fill or timeout
+			if at.isInFlightP47MakerIntent(intent.ID) || isPersistedRestingMakerIntent(intent) {
+				continue // active P47 post-only polling or restart resting-maker reconciler owns this intent until fill or timeout
 			}
-			if time.Since(intent.CreatedAt) < lifecycleIntentFillGrace {
+			if now.Sub(intent.CreatedAt) < lifecycleIntentFillGrace {
 				continue // give OrderSync a chance to land the book row first
 			}
-			if err := ls.MarkFilled(intent.ID, 0, entryPrice, qty, time.Now().UTC().UnixMilli(), ""); err != nil {
+			if err := ls.MarkFilled(intent.ID, 0, entryPrice, qty, now.UnixMilli(), ""); err != nil {
 				at.logWarnf("⚠ Lifecycle sync: failed to fill intent %d from live book: %v", intent.ID, err)
 			} else {
 				openKeys[key] = true
@@ -295,7 +308,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 			Side:         side,
 			EntryPrice:   entryPrice,
 			Quantity:     qty,
-			EntryTime:    time.Now().UTC().UnixMilli(),
+			EntryTime:    now.UnixMilli(),
 			Leverage:     leverage,
 		}
 		if err := ls.CreateAdopted(adopted); err != nil {
@@ -311,11 +324,11 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 		at.logWarnf("⚠ Lifecycle sync: failed to re-list active lifecycles for close reconciliation: %v", err)
 		return
 	}
-	now := time.Now().UTC()
+	now = at.p47Now()
 	for _, lc := range active {
 		switch lc.State {
 		case store.LifecycleStateIntent:
-			if at.isInFlightP47MakerIntent(lc.ID) {
+			if at.isInFlightP47MakerIntent(lc.ID) || isPersistedRestingMakerIntent(lc) {
 				continue
 			}
 			if now.Sub(lc.CreatedAt) > lifecycleIntentTTL {
@@ -329,10 +342,7 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 			if lc.PositionID > 0 {
 				row, err := ps.GetPositionByID(lc.PositionID)
 				if err == nil && row != nil && row.Status == "CLOSED" {
-					reason := row.CloseReason
-					if reason == "" {
-						reason = "exchange_sync"
-					}
+					reason := at.classifyLifecycleCloseReason(lc, row.CloseReason, row.ExitPrice, row.ExitTime, row.ExitOrderID, row.RealizedPnL)
 					if err := ls.MarkClosed(lc.ID, row.ExitPrice, row.ExitTime, row.ExitOrderID, reason, row.RealizedPnL, row.Fee); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close lifecycle %d: %v", lc.ID, err)
 					} else {
@@ -379,7 +389,8 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 					if lc.Side == "SHORT" {
 						pnl = -pnl
 					}
-					if err := ls.MarkClosed(lc.ID, exitPrice, now.UnixMilli(), "", "closed_external", pnl, 0); err != nil {
+					extReason := at.classifyLifecycleCloseReason(lc, "closed_external", exitPrice, now.UnixMilli(), "", pnl)
+					if err := ls.MarkClosed(lc.ID, exitPrice, now.UnixMilli(), "", extReason, pnl, 0); err != nil {
 						at.logWarnf("⚠ Lifecycle sync: failed to close external lifecycle %d: %v", lc.ID, err)
 					} else {
 						at.clearLifecycleMissing(lc.ID)
@@ -391,12 +402,97 @@ func (at *AutoTrader) syncLifecycles(live []map[string]interface{}) {
 						// (exchange SL/TP or manual close outside the book);
 						// pnl is the gross price-difference estimate computed
 						// above — no settlement record exists for it.
-						at.emitCloseNotification(lc, exitPrice, pnl, 0, "closed_external")
+						at.emitCloseNotification(lc, exitPrice, pnl, 0, extReason)
 					}
 				}
 			}
 		}
 	}
+}
+
+// classifyLifecycleCloseReason upgrades generic sync/reconcile/external close
+// reasons to "stop_loss" when a position closed at a realized loss at or beyond
+// its effective stop-loss price (within 0.3% tolerance, or matching SLOrderID)
+// and the close was not an explicit system-time / LLM / protector / emergency close.
+func (at *AutoTrader) classifyLifecycleCloseReason(
+	lc *store.PositionLifecycle,
+	rawReason string,
+	exitPrice float64,
+	exitTimeMs int64,
+	exitOrderID string,
+	realizedPnL float64,
+) string {
+	reason := strings.TrimSpace(rawReason)
+	isGeneric := reason == "" || reason == "exchange_sync" || reason == "sync" || reason == "reconcile" || reason == "closed_external"
+	if isGeneric && lc != nil && realizedPnL < 0 && !at.isExplicitSystemClose(lc, exitOrderID, exitTimeMs) {
+		effSL := lc.StopLoss
+		if lc.ProtectorStopPrice > 0 {
+			effSL = lc.ProtectorStopPrice
+		}
+		ordID := strings.TrimSpace(exitOrderID)
+		slID := strings.TrimSpace(lc.SLOrderID)
+		slOrderMatched := ordID != "" && slID != "" && ordID == slID
+		priceReachedSL := false
+		if effSL > 0 && exitPrice > 0 {
+			if strings.EqualFold(lc.Side, "LONG") {
+				priceReachedSL = exitPrice <= effSL*1.003
+			} else if strings.EqualFold(lc.Side, "SHORT") {
+				priceReachedSL = exitPrice >= effSL*0.997
+			}
+		}
+		if effSL > 0 && (slOrderMatched || priceReachedSL) {
+			return "stop_loss"
+		}
+	}
+	if reason == "" {
+		return "exchange_sync"
+	}
+	return reason
+}
+
+func (at *AutoTrader) isExplicitSystemClose(lc *store.PositionLifecycle, exitOrderID string, exitTimeMs int64) bool {
+	if at == nil || lc == nil {
+		return false
+	}
+	ordID := strings.TrimSpace(exitOrderID)
+	slID := strings.TrimSpace(lc.SLOrderID)
+	if ordID != "" {
+		if slID != "" && ordID == slID {
+			return false
+		}
+		if at.store != nil {
+			exID := lc.ExchangeID
+			if exID == "" {
+				exID = at.exchangeID
+			}
+			trID := lc.TraderID
+			if trID == "" {
+				trID = at.id
+			}
+			if at.store.Order().IsSystemCloseOrder(trID, exID, ordID) {
+				return true
+			}
+		}
+		return false
+	}
+	key := fullCloseLookupKey(lc.Symbol, lc.Side)
+	if key == "" {
+		return false
+	}
+	at.lastClosedAtMu.RLock()
+	closedAt, ok := at.lastClosedAt[key]
+	at.lastClosedAtMu.RUnlock()
+	if !ok || closedAt.IsZero() {
+		return false
+	}
+	closedMs := closedAt.UTC().UnixMilli()
+	if lc.EntryTime > 0 && closedMs < lc.EntryTime {
+		return false
+	}
+	if exitTimeMs > 0 && exitTimeMs-closedMs > (10*time.Minute).Milliseconds() {
+		return false
+	}
+	return true
 }
 
 // emitCloseNotification fires the P24b trade-close event for a lifecycle

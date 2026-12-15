@@ -159,6 +159,7 @@ func (t *FuturesTrader) PlacePostOnlyOrder(symbol, side, positionSide string, pr
 	}
 
 	t.InvalidatePositionCache()
+	t.InvalidateBalanceCache()
 
 	execQty, _ := strconv.ParseFloat(order.ExecutedQuantity, 64)
 	avgPrice, _ := strconv.ParseFloat(order.AvgPrice, 64)

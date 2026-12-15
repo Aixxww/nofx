@@ -45,20 +45,39 @@ func (at *AutoTrader) closeUnprotectedPosition(symbol, side string, quantity flo
 	return fmt.Errorf("%w; opened position was emergency-closed", protectionErr)
 }
 
+func (at *AutoTrader) registerSystemCloseOrderResult(order map[string]interface{}, symbol, closeAction string) {
+	if at == nil || at.store == nil || order == nil {
+		return
+	}
+	rawID, ok := order["orderId"]
+	if !ok || rawID == nil {
+		return
+	}
+	orderID := strings.TrimSpace(fmt.Sprint(rawID))
+	if orderID == "" || orderID == "0" || orderID == "<nil>" {
+		return
+	}
+	_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, closeAction)
+}
+
 func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quantity float64) error {
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
+		var order map[string]interface{}
 		var err error
+		closeAction := "close_long"
 		if side == "long" {
-			_, err = at.trader.CloseLong(symbol, quantity)
+			order, err = at.trader.CloseLong(symbol, quantity)
 		} else if side == "short" {
-			_, err = at.trader.CloseShort(symbol, quantity)
+			closeAction = "close_short"
+			order, err = at.trader.CloseShort(symbol, quantity)
 		} else {
 			return fmt.Errorf("unknown position direction: %s", side)
 		}
 		if err != nil {
 			lastErr = err
 		} else {
+			at.registerSystemCloseOrderResult(order, symbol, closeAction)
 			positions, err := getFreshPositions(at.trader)
 			if err != nil {
 				lastErr = fmt.Errorf("verify flat position: %w", err)
@@ -81,6 +100,7 @@ func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quant
 					if len(openOrders) != 0 {
 						return fmt.Errorf("position is flat but %d open orders remain for %s", len(openOrders), symbol)
 					}
+					at.invalidateBalanceCache()
 					at.ClearPeakPnLCache(symbol, strings.ToLower(side))
 					return nil
 				}

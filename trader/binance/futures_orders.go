@@ -67,6 +67,7 @@ func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) 
 	logger.Infof("✓ Opened long position successfully: %s quantity: %s", symbol, quantityStr)
 	logger.Infof("  Order ID: %d", order.OrderID)
 	t.InvalidatePositionCache()
+	t.InvalidateBalanceCache()
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
@@ -123,6 +124,7 @@ func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int)
 	logger.Infof("✓ Opened short position successfully: %s quantity: %s", symbol, quantityStr)
 	logger.Infof("  Order ID: %d", order.OrderID)
 	t.InvalidatePositionCache()
+	t.InvalidateBalanceCache()
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
@@ -176,6 +178,7 @@ func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]i
 
 	logger.Infof("✓ Closed long position successfully: %s quantity: %s", symbol, quantityStr)
 	t.InvalidatePositionCache()
+	t.InvalidateBalanceCache()
 
 	// After closing position, cancel all pending orders for this symbol (stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
@@ -234,6 +237,7 @@ func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]
 
 	logger.Infof("✓ Closed short position successfully: %s quantity: %s", symbol, quantityStr)
 	t.InvalidatePositionCache()
+	t.InvalidateBalanceCache()
 
 	// After closing position, cancel all pending orders for this symbol (stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
@@ -446,6 +450,7 @@ func (t *FuturesTrader) CancelAllOrders(symbol string) error {
 		logger.Infof("  ✓ Canceled all Algo orders for %s", symbol)
 	}
 
+	t.InvalidateBalanceCache()
 	return nil
 }
 

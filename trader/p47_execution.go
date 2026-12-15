@@ -510,9 +510,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 	}
 
 	fillTimeMs := fillTime.UTC().UnixMilli()
-	if at.positionFirstSeenTime != nil {
-		at.positionFirstSeenTime[decision.Symbol+"_"+sideLower] = fillTimeMs
-	}
+	at.setFirstSeenMs(decision.Symbol+"_"+sideLower, fillTimeMs)
 	at.commitOpenCooldownAndQuota(decision, fillTime)
 
 	if !at.p47ExitModeEnabledForDecision(decision) {
@@ -525,6 +523,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 				return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory take profit: %w", err))
 			}
 		}
+		at.invalidateAccountCaches()
 		if at.store != nil && intentID > 0 {
 			_ = at.store.Lifecycle().MarkFilled(intentID, 0, fillPrice, filledQty, fillTimeMs, entryOrderID)
 		}
@@ -545,6 +544,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 		return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty,
 			fmt.Errorf("failed to set mandatory P47 sized stop loss: %w", err))
 	}
+	at.invalidateAccountCaches()
 
 	timeExitAt := fillTime.UTC().Add(at.p47TimeExitDurationForDecision(decision))
 	timeExitAtMs := timeExitAt.UnixMilli()
@@ -636,7 +636,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 
 	// ── Step 1: Pre-checks & Post-Only GTX submission under orderMu ──────
 	at.orderMu.Lock()
-	positions, err := at.trader.GetPositions()
+	positions, err := getFreshPositions(at.trader)
 	if err != nil {
 		at.orderMu.Unlock()
 		return fmt.Errorf("failed to get positions: %w", err)
@@ -739,6 +739,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		at.orderMu.Unlock()
 		return fmt.Errorf("post-only order for %s returned empty order ID", decision.Symbol)
 	}
+	at.invalidateAccountCaches()
 
 	orderID := strings.TrimSpace(res.OrderID)
 	if parsedID, perr := strconv.ParseInt(orderID, 10, 64); perr == nil {
@@ -869,7 +870,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		}
 	}
 
-	at.invalidatePositionCache()
+	at.invalidateAccountCaches()
 
 	if execQty <= 0 {
 		if curStatus == "EXPIRED" || curStatus == "EXPIRED_IN_MATCH" || curStatus == "REJECTED" {
@@ -904,7 +905,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		} else {
 			_, _ = at.trader.CloseShort(decision.Symbol, execQty)
 		}
-		at.invalidatePositionCache()
+		at.invalidateAccountCaches()
 		at.failLifecycleIntent(intentID, "partial_fill_below_min_notional")
 		return &MakerEntryAbandonedError{
 			Reason: fmt.Sprintf("post-only partial fill %.8f for %s (%.2f USDT) below min notional %.2f USDT — dust flattened",
@@ -1045,14 +1046,7 @@ func (at *AutoTrader) deriveP47FillTimeMs(symbol, side string, pos map[string]in
 		return lc.CreatedAt.UTC().UnixMilli()
 	}
 	posKey := symbol + "_" + strings.ToLower(side)
-	if firstSeen, ok := at.positionFirstSeenTime[posKey]; ok && firstSeen > 0 {
-		return firstSeen
-	}
-	nowMs := at.p47Now().UnixMilli()
-	if at.positionFirstSeenTime != nil {
-		at.positionFirstSeenTime[posKey] = nowMs
-	}
-	return nowMs
+	return at.getOrSetFirstSeenMs(posKey, at.p47Now().UnixMilli())
 }
 
 func matchingP47StopOrders(orders []OpenOrder, side string) []OpenOrder {
@@ -1167,7 +1161,7 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 			return
 		}
 		_ = at.cancelP47StopOrdersForSide(symbol, posSide)
-		at.invalidatePositionCache()
+		at.invalidateAccountCaches()
 		at.ClearPeakPnLCache(symbol, sideLower)
 		at.recordFullClose(symbol, sideLower, now)
 		if closeOrder != nil {
@@ -1326,10 +1320,7 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 	timeout := at.p47MakerTimeoutDuration()
 
 	for _, lc := range active {
-		if lc.State != store.LifecycleStateIntent || lc.EntryOrderID == "" {
-			continue
-		}
-		if lc.ExitMode != store.LifecycleExitModeP47 && !at.p47MakerEntryEnabled() {
+		if lc.State != store.LifecycleStateIntent || strings.TrimSpace(lc.EntryOrderID) == "" {
 			continue
 		}
 		if at.isInFlightP47MakerIntent(lc.ID) {
@@ -1358,6 +1349,7 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 				logger.Infof("⏱️ [P47 Reconcile] Cancelling expired resting maker order %s for %s (age=%s >= %s)",
 					lc.EntryOrderID, lc.Symbol, age.Round(time.Second), timeout)
 				_ = canceller.CancelOrder(lc.Symbol, lc.EntryOrderID)
+				at.invalidateAccountCaches()
 			}
 			if stAfter, err2 := at.trader.GetOrderStatus(lc.Symbol, lc.EntryOrderID); err2 == nil && stAfter != nil {
 				status = strings.ToUpper(strings.TrimSpace(fmt.Sprint(stAfter["status"])))
@@ -1395,6 +1387,7 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 			} else {
 				_, _ = at.trader.CloseShort(lc.Symbol, execQty)
 			}
+			at.invalidateAccountCaches()
 			_ = at.store.Lifecycle().MarkFailed(lc.ID, "reconciled_partial_below_min_notional")
 			at.orderMu.Unlock()
 			continue

@@ -334,7 +334,7 @@ func (at *AutoTrader) previousCycleCloseAttempt(symbol, side string) bool {
 	if time.Since(records[0].Timestamp) > 30*time.Minute {
 		return false
 	}
-	if firstSeen, ok := at.positionFirstSeenTime[symbol+"_"+side]; ok && firstSeen > 0 &&
+	if firstSeen, ok := at.getFirstSeenMs(symbol + "_" + side); ok && firstSeen > 0 &&
 		records[0].Timestamp.UnixMilli() < firstSeen {
 		return false
 	}

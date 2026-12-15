@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/market"
 	"nofx/mcp"
 	_ "nofx/mcp/provider"
 	"nofx/notify"
@@ -13,7 +14,9 @@ import (
 	"nofx/trader/binance"
 	"nofx/trader/hyperliquid"
 	"nofx/trader/okx"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -153,7 +156,8 @@ type AutoTrader struct {
 	isStopping            bool
 	isRunningMutex        sync.RWMutex       // Mutex to protect isRunning/isStopping flags
 	startTime             time.Time          // System start time
-	callCount             int                // AI call count
+	callCount             atomic.Int64       // AI call count (atomic: written by cycle loop, read by HTTP GetStatus)
+	firstSeenMu           sync.RWMutex       // Guards positionFirstSeenTime across cycle loop, execution, and 1m monitor
 	positionFirstSeenTime map[string]int64   // Position first seen time (symbol_side -> timestamp in milliseconds)
 	stopMonitorCh         chan struct{}      // Used to stop monitoring goroutine
 	monitorWg             sync.WaitGroup     // Used to wait for monitoring goroutine to finish
@@ -403,7 +407,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed: limit %.2f%% of UTC day-start equity", config.Name, dailyLossLimit)
 	}
 
-	return &AutoTrader{
+	at := &AutoTrader{
 		id:                    config.ID,
 		name:                  config.Name,
 		aiModel:               config.AIModel,
@@ -420,7 +424,6 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		initialBalance:        config.InitialBalance,
 		lastResetTime:         time.Now(),
 		startTime:             time.Now(),
-		callCount:             0,
 		isRunning:             false,
 		positionFirstSeenTime: make(map[string]int64),
 		stopMonitorCh:         make(chan struct{}),
@@ -430,7 +433,87 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		lastBalanceSyncTime:   time.Now(),
 		userID:                userID,
 		lastClosedAt:          make(map[string]time.Time),
-	}, nil
+	}
+
+	// One-shot read-only position reconciliation at trader load so stopped
+	// traders whose exchange credentials exist close any stale zombie OPEN rows
+	// (e.g. EDENUSDT id=20 when flat on Binance) with zero exchange mutations.
+	if st != nil && config.ExchangeID != "" && configHasExchangeCredentials(config) {
+		if _, recErr := at.ReconcileOpenPositionsOnce(); recErr != nil {
+			logger.Infof("⚠️  [%s] Startup read-only position reconcile skipped: %v", config.Name, recErr)
+		}
+	}
+
+	return at, nil
+}
+
+func configHasExchangeCredentials(config AutoTraderConfig) bool {
+	switch strings.ToLower(strings.TrimSpace(config.Exchange)) {
+	case "binance", "":
+		return strings.TrimSpace(config.BinanceAPIKey) != "" && strings.TrimSpace(config.BinanceSecretKey) != ""
+	case "okx":
+		return strings.TrimSpace(config.OKXAPIKey) != "" &&
+			strings.TrimSpace(config.OKXSecretKey) != "" &&
+			strings.TrimSpace(config.OKXPassphrase) != ""
+	case "hyperliquid":
+		return strings.TrimSpace(config.HyperliquidPrivateKey) != "" ||
+			strings.TrimSpace(config.HyperliquidWalletAddr) != ""
+	default:
+		return false
+	}
+}
+
+// ReconcileOpenPositionsOnce performs a single read-only live position fetch
+// and reconciles local OPEN rows in trader_positions for at.exchangeID. When no
+// local OPEN rows exist, it returns immediately without any exchange API call.
+func (at *AutoTrader) ReconcileOpenPositionsOnce() (int, error) {
+	if at == nil || at.store == nil || at.trader == nil || at.exchangeID == "" {
+		return 0, nil
+	}
+	openRows, err := at.store.Position().GetOpenPositionsByExchange(at.exchangeID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list open positions: %w", err)
+	}
+	if len(openRows) == 0 {
+		return 0, nil
+	}
+	livePositions, err := getFreshPositions(at.trader)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get live positions: %w", err)
+	}
+	liveQty := make(map[string]float64, len(livePositions))
+	for _, pos := range livePositions {
+		if pos == nil {
+			continue
+		}
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		var rawAmt float64
+		switch v := pos["positionAmt"].(type) {
+		case float64:
+			rawAmt = v
+		case int:
+			rawAmt = float64(v)
+		case int64:
+			rawAmt = float64(v)
+		}
+		qty := rawAmt
+		if qty < 0 {
+			qty = -qty
+		}
+		if strings.TrimSpace(symbol) == "" || qty <= 0 {
+			continue
+		}
+		if strings.TrimSpace(side) == "" {
+			if rawAmt < 0 {
+				side = "SHORT"
+			} else {
+				side = "LONG"
+			}
+		}
+		liveQty[store.LivePositionKey(market.Normalize(symbol), side)] += qty
+	}
+	return at.store.Position().ReconcileOpenPositionsWithLive(at.exchangeID, liveQty)
 }
 
 func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
@@ -882,6 +965,62 @@ func (at *AutoTrader) GetStrategyConfig() *store.StrategyConfig {
 // GetStore gets data store (for external access to decision records, etc.)
 func (at *AutoTrader) GetStore() *store.Store {
 	return at.store
+}
+
+// getOrSetFirstSeenMs returns the existing first-seen timestamp (ms UTC) for
+// posKey, or records and returns nowMs if none exists yet.
+func (at *AutoTrader) getOrSetFirstSeenMs(posKey string, nowMs int64) int64 {
+	at.firstSeenMu.RLock()
+	if at.positionFirstSeenTime != nil {
+		if ts, ok := at.positionFirstSeenTime[posKey]; ok && ts > 0 {
+			at.firstSeenMu.RUnlock()
+			return ts
+		}
+	}
+	at.firstSeenMu.RUnlock()
+
+	at.firstSeenMu.Lock()
+	defer at.firstSeenMu.Unlock()
+	if at.positionFirstSeenTime == nil {
+		at.positionFirstSeenTime = make(map[string]int64)
+	}
+	if ts, ok := at.positionFirstSeenTime[posKey]; ok && ts > 0 {
+		return ts
+	}
+	at.positionFirstSeenTime[posKey] = nowMs
+	return nowMs
+}
+
+// getFirstSeenMs reads the first-seen timestamp (ms UTC) for posKey.
+func (at *AutoTrader) getFirstSeenMs(posKey string) (int64, bool) {
+	at.firstSeenMu.RLock()
+	defer at.firstSeenMu.RUnlock()
+	if at.positionFirstSeenTime == nil {
+		return 0, false
+	}
+	ts, ok := at.positionFirstSeenTime[posKey]
+	return ts, ok
+}
+
+// setFirstSeenMs writes the first-seen timestamp (ms UTC) for posKey.
+func (at *AutoTrader) setFirstSeenMs(posKey string, tsMs int64) {
+	at.firstSeenMu.Lock()
+	defer at.firstSeenMu.Unlock()
+	if at.positionFirstSeenTime == nil {
+		at.positionFirstSeenTime = make(map[string]int64)
+	}
+	at.positionFirstSeenTime[posKey] = tsMs
+}
+
+// pruneFirstSeen deletes first-seen entries absent from liveKeys.
+func (at *AutoTrader) pruneFirstSeen(liveKeys map[string]bool) {
+	at.firstSeenMu.Lock()
+	defer at.firstSeenMu.Unlock()
+	for key := range at.positionFirstSeenTime {
+		if !liveKeys[key] {
+			delete(at.positionFirstSeenTime, key)
+		}
+	}
 }
 
 // calculatePnLPercentage calculates P&L percentage (based on margin, automatically considers leverage)

@@ -70,9 +70,7 @@ func (at *AutoTrader) checkPositionDrawdown() {
 	// newly filled intents are open before peak persistence and any
 	// closed row clears its stale peakPnLCache entry first.
 	at.syncLifecycles(positions)
-	if at.p47ExitModeEnabled() || at.p47MakerEntryEnabled() {
-		at.reconcileP47RestingMakerIntents()
-	}
+	at.reconcileP47RestingMakerIntents()
 
 	// P44/P45 shadow and partial-guard housekeeping (audit F-11, D-09):
 	// prune whenever any tracked map has entries/exceeds bounds, even
@@ -167,8 +165,37 @@ func (at *AutoTrader) checkPositionDrawdown() {
 				symbol, side, pricePnLPct, currentPnLPct, peakPnLPct, drawdownPct)
 
 			// Execute close position (serialized against the
-			// decision cycle's order execution, audit F-05)
+			// decision cycle's order execution; D-03 re-verifies against
+			// fresh exchange positions under orderMu before sending close).
 			at.orderMu.Lock()
+			freshEntry, freshMark, freshQty, found, ferr := at.findFreshPosition(symbol, side)
+			if ferr != nil {
+				at.orderMu.Unlock()
+				logger.Infof("⚠️ Drawdown monitoring: %s %s fresh position lookup failed: %v (skipping tick)", symbol, side, ferr)
+				continue
+			}
+			if !found || freshQty <= 0 {
+				at.ClearPeakPnLCache(symbol, side)
+				at.orderMu.Unlock()
+				continue
+			}
+			if freshEntry > 0 && freshMark > 0 {
+				var freshPricePnLPct float64
+				if side == "long" {
+					freshPricePnLPct = ((freshMark - freshEntry) / freshEntry) * 100
+				} else {
+					freshPricePnLPct = ((freshEntry - freshMark) / freshEntry) * 100
+				}
+				freshCurrentPnLPct := freshPricePnLPct * float64(leverage)
+				var freshDrawdownPct float64
+				if peakPnLPct > 0 && freshCurrentPnLPct < peakPnLPct {
+					freshDrawdownPct = ((peakPnLPct - freshCurrentPnLPct) / peakPnLPct) * 100
+				}
+				if !shouldDrawdownClose(freshPricePnLPct, freshDrawdownPct) {
+					at.orderMu.Unlock()
+					continue
+				}
+			}
 			err := at.emergencyClosePosition(symbol, side)
 			at.orderMu.Unlock()
 			if err != nil {
@@ -221,15 +248,19 @@ func (at *AutoTrader) checkPositionDrawdown() {
 
 // emergencyClosePosition emergency close position function
 func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
+	var order map[string]interface{}
+	var err error
+	closeAction := "close_long"
 	switch side {
 	case "long":
-		order, err := at.trader.CloseLong(symbol, 0) // 0 = close all
+		order, err = at.trader.CloseLong(symbol, 0) // 0 = close all
 		if err != nil {
 			return err
 		}
 		logger.Infof("✅ Emergency close long position succeeded, order ID: %v", order["orderId"])
 	case "short":
-		order, err := at.trader.CloseShort(symbol, 0) // 0 = close all
+		closeAction = "close_short"
+		order, err = at.trader.CloseShort(symbol, 0) // 0 = close all
 		if err != nil {
 			return err
 		}
@@ -238,7 +269,8 @@ func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
 		return fmt.Errorf("unknown position direction: %s", side)
 	}
 
-	at.invalidatePositionCache()
+	at.registerSystemCloseOrderResult(order, symbol, closeAction)
+	at.invalidateAccountCaches()
 	at.recordFullClose(symbol, side, at.p47Now())
 	return nil
 }

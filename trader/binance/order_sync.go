@@ -17,7 +17,21 @@ import (
 var (
 	binanceSyncState      = make(map[string]int64) // exchangeID -> lastSyncTimeMs (Unix ms)
 	binanceSyncStateMutex sync.RWMutex
+
+	binanceSyncMutexes   = make(map[string]*sync.Mutex)
+	binanceSyncMutexesMu sync.Mutex
 )
+
+func getBinanceSyncMutex(exchangeID string) *sync.Mutex {
+	binanceSyncMutexesMu.Lock()
+	defer binanceSyncMutexesMu.Unlock()
+	mu, ok := binanceSyncMutexes[exchangeID]
+	if !ok {
+		mu = &sync.Mutex{}
+		binanceSyncMutexes[exchangeID] = mu
+	}
+	return mu
+}
 
 // SyncOrdersFromBinance syncs Binance Futures trade history to local database
 // Uses COMMISSION detection + fromId for efficient incremental sync
@@ -26,6 +40,10 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 	if st == nil {
 		return fmt.Errorf("store is nil")
 	}
+
+	syncMu := getBinanceSyncMutex(exchangeID)
+	syncMu.Lock()
+	defer syncMu.Unlock()
 
 	orderStore := st.Order()
 
@@ -45,8 +63,10 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 					lastFillTimeMs, nowMs)
 				lastSyncTimeMs = nowMs - 24*60*60*1000 // 24 hours ago
 			} else {
-				// Add 1 second buffer to avoid re-fetching the same fill
-				lastSyncTimeMs = lastFillTimeMs + 1000
+				// Overlap by 60 seconds on restart recovery so sub-second or lagging
+				// fills around shutdown are never skipped (idempotent via FromID and
+				// CreateOrderIfAbsent / CreateFillIfAbsent).
+				lastSyncTimeMs = max(int64(0), lastFillTimeMs-60_000)
 				logger.Infof("📅 Recovered last sync time from DB: %s (UTC)",
 					time.UnixMilli(lastSyncTimeMs).UTC().Format("2006-01-02 15:04:05"))
 			}
@@ -112,10 +132,31 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 		}
 	}
 
+	// Method 5: Always include symbols with OPEN rows in local DB (trader_positions)
+	// so every DB-OPEN symbol is queried incrementally via FromID(lastID+1) even when
+	// /fapi/v1/income lags or the position is already flat on Binance.
+	openDBPositions, openDBErr := st.Position().GetOpenPositionsByExchange(exchangeID)
+	if openDBErr != nil {
+		logger.Infof("  ⚠️ Failed to get DB open positions: %v", openDBErr)
+	} else if len(openDBPositions) > 0 {
+		var dbOpenSymbols []string
+		for _, p := range openDBPositions {
+			if p != nil && p.Symbol != "" {
+				sym := market.Normalize(p.Symbol)
+				if sym != "" {
+					symbolMap[sym] = true
+					dbOpenSymbols = append(dbOpenSymbols, sym)
+				}
+			}
+		}
+		logger.Infof("  📋 DB OPEN position symbols found: %d - %v", len(dbOpenSymbols), dbOpenSymbols)
+	}
+
 	var changedSymbols []string
 	for s := range symbolMap {
 		changedSymbols = append(changedSymbols, s)
 	}
+	sort.Strings(changedSymbols)
 
 	if len(changedSymbols) == 0 {
 		logger.Infof("📭 No symbols with new trades to sync")
@@ -155,10 +196,15 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 	logger.Infof("📥 Received %d trades from Binance (%d API calls)", len(allTrades), apiCalls)
 
 	if len(allTrades) == 0 {
-		// No trades returned, but symbols were detected - might be false positive from COMMISSION/PnL detection
-		// Don't update lastSyncTime, keep using DB value
+		// No trades returned, but symbols were detected - might be false positive from
+		// COMMISSION/PnL detection, OR a stale zombie OPEN row with no new userTrades.
+		// Don't update lastSyncTime, keep using DB value.
 		if len(failedSymbols) > 0 {
 			logger.Infof("  ⚠️ %d symbols failed: %v", len(failedSymbols), failedSymbols)
+		} else if len(openDBPositions) > 0 {
+			if err := t.reconcilePositions(exchangeID, st.Position()); err != nil {
+				logger.Infof("⚠️ Binance position reconcile skipped: %v", err)
+			}
 		}
 		return nil
 	}
@@ -225,9 +271,14 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 			UpdatedAt:       tradeTimeMs,
 		}
 
-		// Insert order record
-		if err := orderStore.CreateOrder(orderRecord); err != nil {
+		// Atomically insert order record; skip fill + position update on conflict.
+		created, err := orderStore.CreateOrderIfAbsent(orderRecord)
+		if err != nil {
 			logger.Infof("  ⚠️ Failed to sync trade %s: %v", trade.TradeID, err)
+			continue
+		}
+		if !created {
+			skippedCount++
 			continue
 		}
 
@@ -251,8 +302,14 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 			CreatedAt:       tradeTimeMs,
 		}
 
-		if err := orderStore.CreateFill(fillRecord); err != nil {
+		fillCreated, err := orderStore.CreateFillIfAbsent(fillRecord)
+		if err != nil {
 			logger.Infof("  ⚠️ Failed to sync fill for trade %s: %v", trade.TradeID, err)
+			continue
+		}
+		if !fillCreated {
+			skippedCount++
+			continue
 		}
 
 		// Create/update position record using PositionBuilder. Pass the
@@ -295,7 +352,60 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 	}
 
 	logger.Infof("✅ Binance order sync completed: %d new trades synced, %d skipped (already exist)", syncedCount, skippedCount)
+
+	if len(failedSymbols) == 0 {
+		if err := t.reconcilePositions(exchangeID, positionStore); err != nil {
+			logger.Infof("⚠️ Binance position reconcile skipped: %v", err)
+		}
+	}
 	return nil
+}
+
+// reconcilePositions fetches fresh live positions from Binance, builds the
+// LivePositionKey(symbol, side) -> abs(positionAmt) map, and reconciles any
+// stale local OPEN rows on exchangeID.
+func (t *FuturesTrader) reconcilePositions(exchangeID string, positionStore *store.PositionStore) error {
+	if positionStore == nil || exchangeID == "" {
+		return nil
+	}
+	openRows, err := positionStore.GetOpenPositionsByExchange(exchangeID)
+	if err != nil {
+		return fmt.Errorf("failed to list open positions: %w", err)
+	}
+	if len(openRows) == 0 {
+		return nil
+	}
+
+	t.InvalidatePositionCache()
+	livePositions, err := t.GetPositions()
+	if err != nil {
+		return fmt.Errorf("failed to get live positions: %w", err)
+	}
+
+	liveQty := make(map[string]float64, len(livePositions))
+	for _, pos := range livePositions {
+		symbol, _ := pos["symbol"].(string)
+		side, _ := pos["side"].(string)
+		rawAmt, _ := pos["positionAmt"].(float64)
+		qty := rawAmt
+		if qty < 0 {
+			qty = -qty
+		}
+		if symbol == "" || qty <= 0 {
+			continue
+		}
+		if side == "" {
+			if rawAmt < 0 {
+				side = "SHORT"
+			} else {
+				side = "LONG"
+			}
+		}
+		liveQty[store.LivePositionKey(market.Normalize(symbol), side)] += qty
+	}
+
+	_, err = positionStore.ReconcileOpenPositionsWithLive(exchangeID, liveQty)
+	return err
 }
 
 // getPositionSymbols returns list of symbols that have active positions

@@ -7,6 +7,7 @@ import (
 	"nofx/kernel"
 	"nofx/market"
 	"nofx/mcp"
+	"nofx/notify"
 	"nofx/store"
 	"path/filepath"
 	"strings"
@@ -204,6 +205,10 @@ func TestTraderRouteDispatchAndBookContextHydration(t *testing.T) {
 }
 
 func TestMultiRoute_VetoedOrBreakerBlockedOr5022DoesNotBurn12hCooldownOrHourlyQuota(t *testing.T) {
+	origDispatcher := notify.Default
+	notify.Default = notify.NewDispatcher(128)
+	defer func() { notify.Default = origDispatcher }()
+
 	dbPath := filepath.Join(t.TempDir(), "post_veto_cooldown.db")
 	st, err := store.New(dbPath)
 	if err != nil {
@@ -494,5 +499,195 @@ func TestMultiRoute_8hFundingTickUpdateTimeDoesNotBlockHourlyOpensAndBleedGuardS
 	if !decBleed.Skipped || len(decBleed.Decisions) != 0 || ctxBleed.CandidateDrops["AVAXUSDT"] != kernel.RouteDispositionBlockedSameSideBleeding {
 		t.Fatalf("expected same-hour -0.60R position to block AVAXUSDT via bleed guard, got %+v (drops=%v)",
 			decBleed, ctxBleed.CandidateDrops)
+	}
+}
+
+// TestSyncLifecyclesClassifiesStopLossCloseReasonFor6hPostStopCooldown verifies:
+//  1. Generic close reasons ("", "sync", "reconcile", "closed_external") with
+//     RealizedPnL < 0 and ExitPrice reaching/crossing effective SL within 0.3%
+//     tolerance (ProtectorStopPrice if > 0 else StopLoss, or ExitOrderID == SLOrderID)
+//     are classified as close_reason="stop_loss", activating ListRecentStopLossCloses
+//     and the 6h multi-route post-stop cooldown.
+//  2. Explicit system closes (P47 time-exit / LLM close registered via
+//     RecordSystemOrderID) and winning trail stops (RealizedPnL >= 0) are NOT
+//     misclassified as "stop_loss".
+//  3. Stopped-trader one-shot ReconcileOpenPositionsOnce closes stale zombie
+//     OPEN rows (EDENUSDT) with close_reason="reconcile" and zero exchange mutations.
+func TestSyncLifecyclesClassifiesStopLossCloseReasonFor6hPostStopCooldown(t *testing.T) {
+	origDispatcher := notify.Default
+	notify.Default = notify.NewDispatcher(128)
+	defer func() { notify.Default = origDispatcher }()
+
+	st, err := store.New(filepath.Join(t.TempDir(), "sl_classify_6h.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.MultiRouteEnabled = true
+	makerFalse := false
+	cfg.CoinSource.Routes = map[string]store.RouteBucketConfig{
+		store.BucketIDB5OIFlush: {Mode: store.RouteModeLiveFull, VetoMode: store.RouteVetoModeNone, MakerEntry: &makerFalse, TimeExitHours: 8},
+	}
+
+	now := time.Date(2026, 12, 14, 10, 0, 5, 0, time.UTC)
+	eng := kernel.NewStrategyEngine(&cfg)
+	eng.ConfigureMultiRouteRuntime(func() time.Time { return now }, false, st, "trader-bx")
+
+	ex := newP47MockExchange()
+	at := &AutoTrader{
+		id:             "trader-bx",
+		exchangeID:     "ex-bx",
+		exchange:       "binance",
+		trader:         ex,
+		store:          st,
+		strategyEngine: eng,
+		config:         AutoTraderConfig{ID: "trader-bx", StrategyConfig: &cfg},
+		p47NowFunc:     func() time.Time { return now },
+		peakPnLCache:   make(map[string]float64),
+		lastClosedAt:   make(map[string]time.Time),
+	}
+
+	entryMs := now.Add(-3 * time.Hour).UnixMilli()
+	exitMs := now.Add(-1 * time.Hour).UnixMilli()
+
+	// Case 1: LONG synced close at loss within 0.3% of StopLoss (StopLoss=95.0, ExitPrice=95.20 <= 95*1.003=95.285).
+	posLongSL := &store.TraderPosition{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "WIFUSDT", Side: "LONG", Quantity: 10, EntryQuantity: 10, EntryPrice: 100.0,
+		EntryOrderID: "e-1", EntryTime: entryMs, Leverage: 5, Status: "OPEN",
+	}
+	if err := st.Position().Create(posLongSL); err != nil {
+		t.Fatalf("create posLongSL: %v", err)
+	}
+	lcLongSL := &store.PositionLifecycle{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "WIFUSDT", Side: "LONG", PlannedEntryPrice: 100.0, PlannedQuantity: 10, StopLoss: 95.0,
+	}
+	_ = st.Lifecycle().CreateIntent(lcLongSL)
+	_ = st.Lifecycle().MarkFilled(lcLongSL.ID, posLongSL.ID, 100.0, 10, entryMs, "e-1")
+	_ = st.Position().ClosePositionFully(posLongSL.ID, 95.20, "sl-exec-1", exitMs, -48.0, 0.5, "sync")
+
+	// Case 2: SHORT reconciled close hitting tightened ProtectorStopPrice (StopLoss=105.0, ProtectorStopPrice=102.0, ExitPrice=101.80 >= 102*0.997=101.694).
+	posShortProtSL := &store.TraderPosition{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "DOGEUSDT", Side: "SHORT", Quantity: 100, EntryQuantity: 100, EntryPrice: 100.0,
+		EntryOrderID: "e-2", EntryTime: entryMs, Leverage: 5, Status: "OPEN",
+	}
+	_ = st.Position().Create(posShortProtSL)
+	lcShortProtSL := &store.PositionLifecycle{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "DOGEUSDT", Side: "SHORT", PlannedEntryPrice: 100.0, PlannedQuantity: 100, StopLoss: 105.0,
+	}
+	_ = st.Lifecycle().CreateIntent(lcShortProtSL)
+	_ = st.Lifecycle().MarkFilled(lcShortProtSL.ID, posShortProtSL.ID, 100.0, 100, entryMs, "e-2")
+	_ = st.Lifecycle().UpdateProtector(lcShortProtSL.ID, 0, 102.0, 0.2)
+	_ = st.Position().ClosePositionFully(posShortProtSL.ID, 101.80, "", exitMs, -180.0, 1.0, "reconcile")
+
+	// Case 3: Explicit system time-exit / LLM close at a loss right at SL price (ExitPrice=95.0) -> MUST NOT become "stop_loss"!
+	_ = st.Order().RecordSystemOrderID("trader-bx", "ex-bx", "sys-close-3", "SUIUSDT", "close_long")
+	posSysClose := &store.TraderPosition{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "SUIUSDT", Side: "LONG", Quantity: 10, EntryQuantity: 10, EntryPrice: 100.0,
+		EntryOrderID: "e-3", EntryTime: entryMs, Leverage: 5, Status: "OPEN",
+	}
+	_ = st.Position().Create(posSysClose)
+	lcSysClose := &store.PositionLifecycle{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "SUIUSDT", Side: "LONG", PlannedEntryPrice: 100.0, PlannedQuantity: 10, StopLoss: 95.0,
+	}
+	_ = st.Lifecycle().CreateIntent(lcSysClose)
+	_ = st.Lifecycle().MarkFilled(lcSysClose.ID, posSysClose.ID, 100.0, 10, entryMs, "e-3")
+	_ = st.Position().ClosePositionFully(posSysClose.ID, 95.0, "sys-close-3", exitMs, -50.0, 0.5, "sync")
+
+	// Case 4: Winning protector stop (ProtectorStopPrice=104.0, ExitPrice=104.0, RealizedPnL=+40.0 > 0) -> MUST NOT become "stop_loss"!
+	posWinTrail := &store.TraderPosition{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "SOLUSDT", Side: "LONG", Quantity: 10, EntryQuantity: 10, EntryPrice: 100.0,
+		EntryOrderID: "e-4", EntryTime: entryMs, Leverage: 5, Status: "OPEN",
+	}
+	_ = st.Position().Create(posWinTrail)
+	lcWinTrail := &store.PositionLifecycle{
+		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "SOLUSDT", Side: "LONG", PlannedEntryPrice: 100.0, PlannedQuantity: 10, StopLoss: 95.0,
+	}
+	_ = st.Lifecycle().CreateIntent(lcWinTrail)
+	_ = st.Lifecycle().MarkFilled(lcWinTrail.ID, posWinTrail.ID, 100.0, 10, entryMs, "e-4")
+	_ = st.Lifecycle().UpdateProtector(lcWinTrail.ID, 2, 104.0, 1.8)
+	_ = st.Position().ClosePositionFully(posWinTrail.ID, 104.0, "trail-4", exitMs, 40.0, 0.5, "sync")
+
+	at.syncLifecycles([]map[string]interface{}{})
+
+	// Verify ListRecentStopLossCloses returns ONLY WIFUSDT and DOGEUSDT!
+	recentSL, err := st.Lifecycle().ListRecentStopLossCloses("trader-bx", now.Add(-6*time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatalf("ListRecentStopLossCloses: %v", err)
+	}
+	gotSLSyms := make(map[string]bool)
+	for _, row := range recentSL {
+		gotSLSyms[row.Symbol] = true
+	}
+	if len(gotSLSyms) != 2 || !gotSLSyms["WIFUSDT"] || !gotSLSyms["DOGEUSDT"] {
+		t.Fatalf("expected ListRecentStopLossCloses={WIFUSDT, DOGEUSDT}, got %v (rows=%+v)", gotSLSyms, recentSL)
+	}
+
+	// Verify 6h post-stop cooldown blocks WIFUSDT while admitting SUIUSDT (explicit system close)!
+	at.syncMultiRouteBookContext(nil)
+	evalH := now.Truncate(time.Hour)
+	bars := make([]market.KlineBar, 0, 70)
+	for i := 70; i >= 1; i-- {
+		ot := evalH.Add(-time.Duration(i) * time.Hour).UnixMilli()
+		bars = append(bars, market.KlineBar{Time: ot, Open: 100, High: 101, Low: 99, Close: 100, Volume: 100})
+	}
+	mkRoute := func(sym string) *kernel.RouteSignal {
+		return &kernel.RouteSignal{
+			BucketID: store.BucketIDB5OIFlush, RuleHash: "b5", EvalHour: evalH, TriggerTime: evalH,
+			Symbol: sym, Direction: "long", EntryRefPrice: 100, MarkPrice: 100, FundingKnown: true,
+			GovernanceMode: store.RouteModeLiveFull, ExitMode: store.RouteExitModeP47TimeSL,
+			VetoMode: store.RouteVetoModeNone, TimeExitHours: 8,
+			Features: []kernel.RouteFeatureKV{{Key: "price_4h_ago", Value: 112}},
+		}
+	}
+	ctx := &kernel.Context{
+		CurrentTime: evalH.Format(time.RFC3339),
+		Account:     kernel.AccountInfo{TotalEquity: 300, AvailableBalance: 300},
+		CandidateCoins: []kernel.CandidateCoin{
+			{Symbol: "WIFUSDT", Sources: []string{store.BucketIDB5OIFlush}, BoardSide: "long", Route: mkRoute("WIFUSDT")},
+			{Symbol: "SUIUSDT", Sources: []string{store.BucketIDB5OIFlush}, BoardSide: "long", Route: mkRoute("SUIUSDT")},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"WIFUSDT": {Symbol: "WIFUSDT", CurrentPrice: 100, TimeframeData: map[string]*market.TimeframeSeriesData{"1h": {Timeframe: "1h", Klines: bars, FullKlines: bars, ATR14: 2}}},
+			"SUIUSDT": {Symbol: "SUIUSDT", CurrentPrice: 100, TimeframeData: map[string]*market.TimeframeSeriesData{"1h": {Timeframe: "1h", Klines: bars, FullKlines: bars, ATR14: 2}}},
+		},
+	}
+	decOut, err := kernel.GetFullDecisionWithStrategy(ctx, nil, eng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy: %v", err)
+	}
+	if ctx.CandidateDrops["WIFUSDT"] != kernel.RouteDispositionBlockedPostStopCooldown {
+		t.Fatalf("expected WIFUSDT blocked by 6h post-stop cooldown, drops=%v", ctx.CandidateDrops)
+	}
+	if len(decOut.Decisions) != 1 || decOut.Decisions[0].Symbol != "SUIUSDT" {
+		t.Fatalf("expected SUIUSDT (explicit system close) admitted without false post-stop cooldown, got %+v (drops=%v)", decOut, ctx.CandidateDrops)
+	}
+
+	// Verify stopped-trader one-shot ReconcileOpenPositionsOnce closes stale EDENUSDT OPEN row!
+	edenZombie := &store.TraderPosition{
+		ID: 20, TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
+		Symbol: "EDENUSDT", Side: "LONG", Quantity: 50, EntryQuantity: 50, EntryPrice: 0.42,
+		EntryTime: entryMs, UpdatedAt: exitMs, Leverage: 3, RealizedPnL: -3.1, Status: "OPEN",
+	}
+	if err := st.Position().Create(edenZombie); err != nil {
+		t.Fatalf("seed edenZombie: %v", err)
+	}
+	ex.positions = nil // flat on exchange
+	closedCount, err := at.ReconcileOpenPositionsOnce()
+	if err != nil || closedCount != 1 {
+		t.Fatalf("ReconcileOpenPositionsOnce = (%d, %v), want (1, nil)", closedCount, err)
+	}
+	edenRow, _ := st.Position().GetPositionByID(20)
+	if edenRow == nil || edenRow.Status != "CLOSED" || edenRow.CloseReason != "reconcile" {
+		t.Fatalf("expected EDENUSDT id=20 CLOSED with close_reason='reconcile', got %+v", edenRow)
 	}
 }

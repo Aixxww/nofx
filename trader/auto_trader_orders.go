@@ -156,8 +156,8 @@ func (at *AutoTrader) checkSymbolOpenConflict(symbol string, positions []map[str
 func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	logger.Infof("  📈 Open long: %s", decision.Symbol)
 
-	// ⚠️ Get current positions for multiple checks
-	positions, err := at.trader.GetPositions()
+	// ⚠️ Get current positions from a fresh exchange read under orderMu (D-03)
+	positions, err := getFreshPositions(at.trader)
 	if err != nil {
 		return fmt.Errorf("failed to get positions: %w", err)
 	}
@@ -277,7 +277,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
 	}
-	at.invalidatePositionCache()
+	at.invalidateAccountCaches()
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -299,7 +299,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 
 	// Record position opening time
 	posKey := decision.Symbol + "_long"
-	at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
+	at.setFirstSeenMs(posKey, time.Now().UnixMilli())
 
 	// Keep a protective stop and take-profit on the exchange.
 	if err := at.trader.SetStopLoss(decision.Symbol, "LONG", quantity, decision.StopLoss); err != nil {
@@ -316,8 +316,8 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
 	logger.Infof("  📉 Open short: %s", decision.Symbol)
 
-	// ⚠️ Get current positions for multiple checks
-	positions, err := at.trader.GetPositions()
+	// ⚠️ Get current positions from a fresh exchange read under orderMu (D-03)
+	positions, err := getFreshPositions(at.trader)
 	if err != nil {
 		return fmt.Errorf("failed to get positions: %w", err)
 	}
@@ -437,7 +437,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		at.failLifecycleIntent(intentID, err.Error())
 		return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
 	}
-	at.invalidatePositionCache()
+	at.invalidateAccountCaches()
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -459,7 +459,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 
 	// Record position opening time
 	posKey := decision.Symbol + "_short"
-	at.positionFirstSeenTime[posKey] = time.Now().UnixMilli()
+	at.setFirstSeenMs(posKey, time.Now().UnixMilli())
 
 	// Keep a protective stop and take-profit on the exchange.
 	if err := at.trader.SetStopLoss(decision.Symbol, "SHORT", quantity, decision.StopLoss); err != nil {
@@ -501,7 +501,7 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 
 	// Fallback to exchange API if local data not found
 	if quantity == 0 {
-		positions, err := at.trader.GetPositions()
+		positions, err := getFreshPositions(at.trader)
 		if err == nil {
 			for _, pos := range positions {
 				if pos["symbol"] == decision.Symbol && pos["side"] == "long" {
@@ -523,7 +523,7 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 	if err != nil {
 		return fmt.Errorf("failed to close long position for %s: %w", decision.Symbol, err)
 	}
-	at.invalidatePositionCache()
+	at.invalidateAccountCaches()
 	at.ClearPeakPnLCache(decision.Symbol, "long")
 	at.recordFullClose(decision.Symbol, "long", at.p47Now())
 
@@ -568,7 +568,7 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 
 	// Fallback to exchange API if local data not found
 	if quantity == 0 {
-		positions, err := at.trader.GetPositions()
+		positions, err := getFreshPositions(at.trader)
 		if err == nil {
 			for _, pos := range positions {
 				if pos["symbol"] == decision.Symbol && pos["side"] == "short" {
@@ -590,7 +590,7 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 	if err != nil {
 		return fmt.Errorf("failed to close short position for %s: %w", decision.Symbol, err)
 	}
-	at.invalidatePositionCache()
+	at.invalidateAccountCaches()
 	at.ClearPeakPnLCache(decision.Symbol, "short")
 	at.recordFullClose(decision.Symbol, "short", at.p47Now())
 
