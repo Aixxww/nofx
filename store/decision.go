@@ -35,10 +35,21 @@ type DecisionRecordDB struct {
 	// Token usage of the AI call that produced this record. Zero on all
 	// three means "not measured" (historical records, or a provider that
 	// returned no usage block) — readers must not present 0 as measured.
-	InputTokens  int       `gorm:"column:input_tokens;default:0"`
-	OutputTokens int       `gorm:"column:output_tokens;default:0"`
-	TotalTokens  int       `gorm:"column:total_tokens;default:0"`
-	CreatedAt    time.Time `json:"created_at"`
+	InputTokens  int `gorm:"column:input_tokens;default:0"`
+	OutputTokens int `gorm:"column:output_tokens;default:0"`
+	TotalTokens  int `gorm:"column:total_tokens;default:0"`
+	// P2-T2 (MF-27): additive structured columns. All TEXT DEFAULT ''.
+	// cycle_skip_reason: non-empty when the cycle short-circuited
+	// (no_candidates / engine_skipped / ...).
+	// dropped_decisions_json: full kernel DroppedDecisions + P47
+	// VetoedDecisions (with pre-mutation proposals) as JSON.
+	// account_state_json / positions_json: the AccountState / Positions
+	// snapshots that DecisionRecord always carried but never persisted.
+	CycleSkipReason      string    `gorm:"column:cycle_skip_reason;default:''"`
+	DroppedDecisionsJSON string    `gorm:"column:dropped_decisions_json;default:''"`
+	AccountStateJSON     string    `gorm:"column:account_state_json;default:''"`
+	PositionsJSON        string    `gorm:"column:positions_json;default:''"`
+	CreatedAt            time.Time `json:"created_at"`
 }
 
 func (DecisionRecordDB) TableName() string { return "decision_records" }
@@ -69,6 +80,11 @@ type DecisionRecord struct {
 	AccountState        AccountSnapshot          `json:"account_state"`
 	Positions           []PositionSnapshot       `json:"positions"`
 	Decisions           []DecisionAction         `json:"decisions"`
+	// P2-T2 (MF-27): why the cycle short-circuited (empty on a full
+	// evaluation) and the JSON array of kernel-dropped / P47-vetoed
+	// proposals ("[]" when none, "" on records predating P2-T2).
+	CycleSkipReason      string `json:"cycle_skip_reason,omitempty"`
+	DroppedDecisionsJSON string `json:"dropped_decisions_json,omitempty"`
 }
 
 // CandidateMeta is one candidate's P30 selection metadata: the ai500
@@ -155,7 +171,19 @@ func (s *DecisionStore) initTables() error {
 			// gained candidate_meta (the early return skipped every
 			// later column). Add new columns idempotently, mirroring
 			// the users-table pattern.
-			return s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS candidate_meta TEXT NOT NULL DEFAULT ''`).Error
+			for _, col := range []string{
+				"candidate_meta",
+				// P2-T2 (MF-27): additive structured columns.
+				"cycle_skip_reason",
+				"dropped_decisions_json",
+				"account_state_json",
+				"positions_json",
+			} {
+				if err := s.db.Exec(`ALTER TABLE decision_records ADD COLUMN IF NOT EXISTS ` + col + ` TEXT NOT NULL DEFAULT ''`).Error; err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 	}
 	return s.db.AutoMigrate(&DecisionRecordDB{})
@@ -179,6 +207,15 @@ func (db *DecisionRecordDB) toRecord() *DecisionRecord {
 		InputTokens:         db.InputTokens,
 		OutputTokens:        db.OutputTokens,
 		TotalTokens:         db.TotalTokens,
+
+		CycleSkipReason:      db.CycleSkipReason,
+		DroppedDecisionsJSON: db.DroppedDecisionsJSON,
+	}
+	if db.AccountStateJSON != "" {
+		json.Unmarshal([]byte(db.AccountStateJSON), &record.AccountState)
+	}
+	if db.PositionsJSON != "" {
+		json.Unmarshal([]byte(db.PositionsJSON), &record.Positions)
 	}
 	json.Unmarshal([]byte(db.CandidateCoins), &record.CandidateCoins)
 	if db.CandidateSources != "" {
@@ -206,6 +243,12 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 	candidateMetaJSON, _ := json.Marshal(record.CandidateMeta)
 	executionLogJSON, _ := json.Marshal(record.ExecutionLog)
 	decisionsJSON, _ := json.Marshal(record.Decisions)
+	accountStateJSON, _ := json.Marshal(record.AccountState)
+	positions := record.Positions
+	if positions == nil {
+		positions = []PositionSnapshot{}
+	}
+	positionsJSON, _ := json.Marshal(positions)
 
 	dbRecord := &DecisionRecordDB{
 		TraderID:            record.TraderID,
@@ -227,6 +270,11 @@ func (s *DecisionStore) LogDecision(record *DecisionRecord) error {
 		InputTokens:         record.InputTokens,
 		OutputTokens:        record.OutputTokens,
 		TotalTokens:         record.TotalTokens,
+
+		CycleSkipReason:      record.CycleSkipReason,
+		DroppedDecisionsJSON: record.DroppedDecisionsJSON,
+		AccountStateJSON:     string(accountStateJSON),
+		PositionsJSON:        string(positionsJSON),
 	}
 
 	if err := s.db.Create(dbRecord).Error; err != nil {
@@ -357,8 +405,10 @@ func (s *DecisionStore) GetStatistics(traderID string) (*Statistics, error) {
 	stats.SuccessfulCycles = int(successCount)
 	stats.FailedCycles = stats.TotalCycles - stats.SuccessfulCycles
 
-	// Count from trader_positions table using raw query for cross-table
-	s.db.Raw("SELECT COUNT(*) FROM trader_positions WHERE trader_id = ?", traderID).Scan(&stats.TotalOpenPositions)
+	// Count from trader_positions table using raw query for cross-table.
+	// P2-T2 (MF-40): TotalOpenPositions counts OPEN rows only (it used
+	// to count every row ever written, OPEN + CLOSED).
+	s.db.Raw("SELECT COUNT(*) FROM trader_positions WHERE trader_id = ? AND status = 'OPEN'", traderID).Scan(&stats.TotalOpenPositions)
 	s.db.Raw("SELECT COUNT(*) FROM trader_positions WHERE trader_id = ? AND status = 'CLOSED'", traderID).Scan(&stats.TotalClosePositions)
 
 	return stats, nil
@@ -377,7 +427,7 @@ func (s *DecisionStore) GetAllStatistics() (*Statistics, error) {
 	stats.FailedCycles = stats.TotalCycles - stats.SuccessfulCycles
 
 	// Count from trader_positions table
-	s.db.Raw("SELECT COUNT(*) FROM trader_positions").Scan(&stats.TotalOpenPositions)
+	s.db.Raw("SELECT COUNT(*) FROM trader_positions WHERE status = 'OPEN'").Scan(&stats.TotalOpenPositions)
 	s.db.Raw("SELECT COUNT(*) FROM trader_positions WHERE status = 'CLOSED'").Scan(&stats.TotalClosePositions)
 
 	return stats, nil

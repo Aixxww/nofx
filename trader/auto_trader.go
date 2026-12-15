@@ -215,6 +215,12 @@ type AutoTrader struct {
 	p47NowFunc              func() time.Time
 	p47SleepFunc            func(time.Duration) bool
 	p47PollInterval         time.Duration
+	// executeDecisionFunc is a unit-test seam for executeSortedDecisions
+	// (P2-T2); nil in production => executeDecisionWithRecord.
+	executeDecisionFunc func(*kernel.Decision, *store.DecisionAction) error
+	// postExecDelay overrides the 1s pause after a successful sequential
+	// execution (tests only; 0 => 1s).
+	postExecDelay time.Duration
 
 	// Synchronous in-memory side-aware full-close timestamps ("SYMBOL|side" -> UTC close time)
 	// eliminating the 30s OrderSync blind window for discretionary 4h re-entry cooldowns.

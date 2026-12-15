@@ -9,7 +9,9 @@ import (
 	"nofx/notify"
 	"nofx/provider/hyperliquid"
 	"nofx/store"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -100,17 +102,24 @@ func (at *AutoTrader) runCycle() error {
 	// need managing, so only skip when there is also nothing open (P42.2:
 	// the outer loop previously skipped position management entirely
 	// whenever the screener returned zero candidates).
+	// P2-T2 (MF-27): persist the account / position snapshot on every
+	// record (the columns used to be dropped by LogDecision).
+	record.AccountState = at.accountSnapshotFromContext(ctx)
+	record.Positions = positionSnapshotsFromContext(ctx)
+
 	if len(ctx.CandidateCoins) == 0 && len(ctx.Positions) == 0 {
+		// P2-T2 (B2-OPT03): under the hourly P47-H1 / Multi-Route cadence
+		// an off-hour scan has nothing to evaluate by design. The equity
+		// snapshot and daily-loss breaker above already ran; do not write
+		// an empty decision_records row (~11 of 12 rows per hour).
+		if at.isOffHourCadenceScan() {
+			logger.Infof("⏸️ [%s] off-hour cadence scan: no candidates, no positions — decision record suppressed", at.name)
+			return nil
+		}
 		at.logInfof("ℹ️ No candidate coins available, skipping this cycle")
 		record.Success = true // Not an error, just no candidate coins
+		record.CycleSkipReason = cycleSkipNoCandidates
 		record.ExecutionLog = append(record.ExecutionLog, "No candidate coins available, cycle skipped")
-		record.AccountState = store.AccountSnapshot{
-			TotalBalance:          ctx.Account.TotalEquity,
-			AvailableBalance:      ctx.Account.AvailableBalance,
-			TotalUnrealizedProfit: ctx.Account.UnrealizedPnL,
-			PositionCount:         ctx.Account.PositionCount,
-			InitialBalance:        at.initialBalance,
-		}
 		if err := at.saveDecision(record); err != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", err)
 		}
@@ -172,6 +181,7 @@ func (at *AutoTrader) runCycle() error {
 	// manage — note it in the execution log so the saved record does
 	// not look like a silent no-op.
 	if aiDecision != nil && aiDecision.Skipped {
+		record.CycleSkipReason = cycleSkipEngineSkipped
 		record.ExecutionLog = append(record.ExecutionLog,
 			"Cycle skipped: no candidates after market-data/OI filters and no open positions; AI call skipped")
 	}
@@ -201,10 +211,16 @@ func (at *AutoTrader) runCycle() error {
 		record.InputPrompt = aiDecision.UserPrompt
 		record.CoTTrace = aiDecision.CoTTrace
 		record.RawResponse = aiDecision.RawResponse // Save raw AI response for debugging
+		// P2-T2 (MF-27): always valid JSON once the engine produced a
+		// result — "[]" (not "") for all-gated / all-vetoed / no-op
+		// cycles so json.Unmarshal(..., &[]Decision) never fails.
 		if len(aiDecision.Decisions) > 0 {
 			decisionJSON, _ := json.MarshalIndent(aiDecision.Decisions, "", "  ")
 			record.DecisionJSON = string(decisionJSON)
+		} else {
+			record.DecisionJSON = "[]"
 		}
+		record.DroppedDecisionsJSON = encodeDroppedDecisionsJSON(aiDecision)
 	}
 
 	// P38 / P46 F-09: annotate per-candidate prompt membership and drop reasons,
@@ -309,9 +325,9 @@ func (at *AutoTrader) runCycle() error {
 	logger.Info(strings.Repeat("-", 70))
 
 	// 8. Sort decisions: ensure close positions first, then open positions (prevent position stacking overflow)
-	sortedDecisions := sortDecisionsByPriority(aiDecision.Decisions)
+	sortedDecisions := sortDecisionsByPriorityWith(aiDecision.Decisions, at.p47MakerEntryEnabledForDecision)
 	sortedDecisions = at.filterDecisionsToStrategyUniverse(sortedDecisions, ctx)
-	sortedDecisions = sortDecisionsByPriority(sortedDecisions)
+	sortedDecisions = sortDecisionsByPriorityWith(sortedDecisions, at.p47MakerEntryEnabledForDecision)
 
 	logger.Info("🔄 Execution order (optimized): Close positions first → Open positions later")
 	for i, d := range sortedDecisions {
@@ -345,71 +361,9 @@ func (at *AutoTrader) runCycle() error {
 	}
 
 	// Execute decisions and record results. Position and exit safeguards are
-	// applied immediately before order placement.
-	for _, d := range sortedDecisions {
-		// Check if trader is stopped before each decision (allow immediate stop during execution)
-		at.isRunningMutex.RLock()
-		running = at.isRunning
-		at.isRunningMutex.RUnlock()
-		if !running {
-			at.logInfof("⏹ Trader stopped during decision execution, aborting remaining decisions")
-			break
-		}
-
-		actionRecord := store.DecisionAction{
-			Action:     d.Action,
-			Symbol:     d.Symbol,
-			Quantity:   0,
-			Leverage:   d.Leverage,
-			Price:      0,
-			StopLoss:   d.StopLoss,
-			TakeProfit: d.TakeProfit,
-			Confidence: d.Confidence,
-			Reasoning:  d.Reasoning,
-			Timestamp:  time.Now().UTC(),
-			Success:    false,
-		}
-
-		// Daily-loss gate: a tripped breaker blocks new opens only.
-		if dlb := at.getDailyLossBreaker(); dlb != nil && dlb.BlocksAction(d.Action) {
-			dlStatus := dlb.Status()
-			reason := fmt.Sprintf("daily loss limit reached (loss %.2f%% ≥ limit %.2f%% of day-start equity %.2f) — new opens blocked until next UTC day",
-				dlStatus.LossPct, dlStatus.LimitPct, dlStatus.DayStartEquity)
-			at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)
-			actionRecord.Error = reason
-			actionRecord.Blocked = true
-			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
-			record.Decisions = append(record.Decisions, actionRecord)
-			continue
-		}
-		if reason := at.tradeThrottleReason(d, ctx); reason != "" {
-			at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
-			actionRecord.Error = reason
-			actionRecord.Blocked = true
-			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason))
-			record.Decisions = append(record.Decisions, actionRecord)
-			continue
-		}
-		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
-			if IsPriceDriftBlocked(err) || IsMakerEntryAbandoned(err) {
-				at.logWarnf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err)
-				actionRecord.Error = err.Error()
-				actionRecord.Blocked = true
-				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err))
-			} else {
-				at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
-				actionRecord.Error = err.Error()
-				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
-			}
-		} else {
-			actionRecord.Success = true
-			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("✓ %s %s succeeded", d.Symbol, d.Action))
-			// Brief delay after successful execution
-			time.Sleep(1 * time.Second)
-		}
-
-		record.Decisions = append(record.Decisions, actionRecord)
-	}
+	// applied immediately before order placement. P2-T2 (MF-33): close_* and
+	// taker opens run sequentially; >= 2 Post-Only maker opens run in parallel.
+	at.executeSortedDecisions(sortedDecisions, ctx, record)
 
 	// 9. Save decision record
 	if err := at.saveDecision(record); err != nil {
@@ -931,39 +885,354 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	return ctx, nil
 }
 
-// sortDecisionsByPriority sorts decisions: close positions first, then open positions, finally hold/wait
-// This avoids position stacking overflow when changing positions
+// Decision execution priority tiers (P2-T2 / MF-33). Lower runs first.
+const (
+	decisionPriorityClose      = 1   // close_* first: frees slots/margin
+	decisionPriorityTakerOpen  = 2   // immediate-fill (taker) opens
+	decisionPriorityMakerOpen  = 3   // Post-Only (GTX) maker opens: 10m fill-wait
+	decisionPriorityHoldWait   = 4   // hold / wait
+	decisionPriorityUnknownAct = 999 // unknown actions last
+)
+
+// decisionActionPriority returns the execution tier of d. isMaker reports
+// whether an open is a Post-Only maker entry (nil => d.Route.MakerEntry).
+func decisionActionPriority(d *kernel.Decision, isMaker func(*kernel.Decision) bool) int {
+	switch d.Action {
+	case "close_long", "close_short":
+		return decisionPriorityClose
+	case "open_long", "open_short":
+		maker := false
+		if isMaker != nil {
+			maker = isMaker(d)
+		} else if d.Route != nil {
+			maker = d.Route.MakerEntry
+		}
+		if maker {
+			return decisionPriorityMakerOpen
+		}
+		return decisionPriorityTakerOpen
+	case "hold", "wait":
+		return decisionPriorityHoldWait
+	default:
+		return decisionPriorityUnknownAct
+	}
+}
+
+// sortDecisionsByPriority sorts decisions: close positions first, then taker
+// opens, then Post-Only maker opens, finally hold/wait. This avoids position
+// stacking overflow when changing positions.
+//
+// P2-T2 (MF-33): the former O(N^2) swap loop was NOT stable — it reordered
+// equal-priority opens and so silently discarded ArbitrateRoutes' 3-tier
+// fnv64a intra-tier slot priority. sort.SliceStable preserves the input
+// order within each tier.
 func sortDecisionsByPriority(decisions []kernel.Decision) []kernel.Decision {
+	return sortDecisionsByPriorityWith(decisions, nil)
+}
+
+// sortDecisionsByPriorityWith is sortDecisionsByPriority with an explicit
+// maker-entry classifier (the live trader passes
+// at.p47MakerEntryEnabledForDecision so a global P47MakerEntry toggle is
+// honoured for non-route opens too).
+func sortDecisionsByPriorityWith(decisions []kernel.Decision, isMaker func(*kernel.Decision) bool) []kernel.Decision {
 	if len(decisions) <= 1 {
 		return decisions
 	}
-
-	// Define priority
-	getActionPriority := func(action string) int {
-		switch action {
-		case "close_long", "close_short":
-			return 1 // Highest priority: close positions first
-		case "open_long", "open_short":
-			return 2 // Second priority: open positions later
-		case "hold", "wait":
-			return 3 // Lowest priority: wait
-		default:
-			return 999 // Unknown actions at the end
-		}
-	}
-
-	// Copy decision list
 	sorted := make([]kernel.Decision, len(decisions))
 	copy(sorted, decisions)
+	prio := make([]int, len(sorted))
+	for i := range sorted {
+		prio[i] = decisionActionPriority(&sorted[i], isMaker)
+	}
+	idx := make([]int, len(sorted))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool { return prio[idx[i]] < prio[idx[j]] })
+	out := make([]kernel.Decision, len(sorted))
+	for i, k := range idx {
+		out[i] = sorted[k]
+	}
+	return out
+}
 
-	// Sort by priority
-	for i := 0; i < len(sorted)-1; i++ {
-		for j := i + 1; j < len(sorted); j++ {
-			if getActionPriority(sorted[i].Action) > getActionPriority(sorted[j].Action) {
-				sorted[i], sorted[j] = sorted[j], sorted[i]
+// ── P2-T2 (MF-33): parallel multi-slot maker submission ───────────────────
+
+// cycleExecRecorder serializes writes to the shared cycle record from the
+// parallel maker goroutines.
+type cycleExecRecorder struct {
+	mu     sync.Mutex
+	record *store.DecisionRecord
+}
+
+func (r *cycleExecRecorder) log(line string) {
+	r.mu.Lock()
+	r.record.ExecutionLog = append(r.record.ExecutionLog, line)
+	r.mu.Unlock()
+}
+
+func (at *AutoTrader) isTraderRunning() bool {
+	at.isRunningMutex.RLock()
+	defer at.isRunningMutex.RUnlock()
+	return at.isRunning
+}
+
+func (at *AutoTrader) runDecisionExecution(d *kernel.Decision, actionRecord *store.DecisionAction) error {
+	if at.executeDecisionFunc != nil {
+		return at.executeDecisionFunc(d, actionRecord)
+	}
+	return at.executeDecisionWithRecord(d, actionRecord)
+}
+
+// freshDailyLossBlockReason re-evaluates the daily-loss breaker on a fresh
+// exchange balance immediately before an open is submitted (P2-T2): a
+// sequential close/taker open earlier in the same cycle — or a 10m maker
+// fill-wait — can move equity after the cycle-start Evaluate. Returns ""
+// when the action is allowed. Non-open actions are never blocked. When the
+// balance read fails the last evaluated (cycle-start) status is used.
+func (at *AutoTrader) freshDailyLossBlockReason(action string) string {
+	dlb := at.getDailyLossBreaker()
+	if dlb == nil || !isOpenDecision(action) {
+		return ""
+	}
+	if at.trader != nil {
+		if bal, err := at.trader.GetBalance(); err == nil {
+			if eq := balanceTotalEquity(bal); eq > 0 {
+				dlb.Evaluate(eq)
 			}
 		}
 	}
+	if !dlb.BlocksAction(action) {
+		return ""
+	}
+	st := dlb.Status()
+	return fmt.Sprintf("daily loss limit reached (loss %.2f%% ≥ limit %.2f%% of day-start equity %.2f) — new opens blocked until next UTC day",
+		st.LossPct, st.LimitPct, st.DayStartEquity)
+}
 
-	return sorted
+// balanceTotalEquity mirrors buildTradingContext's equity derivation:
+// totalEquity when reported, else totalWalletBalance + totalUnrealizedProfit.
+func balanceTotalEquity(balance map[string]interface{}) float64 {
+	if eq, ok := balance["totalEquity"].(float64); ok && eq > 0 {
+		return eq
+	}
+	wallet, _ := balance["totalWalletBalance"].(float64)
+	unrealized, _ := balance["totalUnrealizedProfit"].(float64)
+	return wallet + unrealized
+}
+
+// executeOneCycleDecision runs the pre-trade gates and the order for one
+// decision and returns its action record. Safe to call concurrently for
+// distinct decisions (record writes go through rec).
+func (at *AutoTrader) executeOneCycleDecision(d kernel.Decision, ctx *kernel.Context, rec *cycleExecRecorder, sleepAfterSuccess bool) store.DecisionAction {
+	actionRecord := store.DecisionAction{
+		Action:     d.Action,
+		Symbol:     d.Symbol,
+		Quantity:   0,
+		Leverage:   d.Leverage,
+		Price:      0,
+		StopLoss:   d.StopLoss,
+		TakeProfit: d.TakeProfit,
+		Confidence: d.Confidence,
+		Reasoning:  d.Reasoning,
+		Timestamp:  time.Now().UTC(),
+		Success:    false,
+	}
+
+	// Daily-loss gate: a tripped breaker blocks new opens only. Re-evaluated
+	// on a fresh balance right before submission (P2-T2).
+	if reason := at.freshDailyLossBlockReason(d.Action); reason != "" {
+		at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)
+		actionRecord.Error = reason
+		actionRecord.Blocked = true
+		rec.log(fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
+		return actionRecord
+	}
+	if reason := at.tradeThrottleReason(d, ctx); reason != "" {
+		at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
+		actionRecord.Error = reason
+		actionRecord.Blocked = true
+		rec.log(fmt.Sprintf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason))
+		return actionRecord
+	}
+	if err := at.runDecisionExecution(&d, &actionRecord); err != nil {
+		if IsPriceDriftBlocked(err) || IsMakerEntryAbandoned(err) {
+			at.logWarnf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err)
+			actionRecord.Error = err.Error()
+			actionRecord.Blocked = true
+			rec.log(fmt.Sprintf("⏱️ %s %s blocked: %v", d.Symbol, d.Action, err))
+		} else {
+			at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
+			actionRecord.Error = err.Error()
+			rec.log(fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
+		}
+	} else {
+		actionRecord.Success = true
+		rec.log(fmt.Sprintf("✓ %s %s succeeded", d.Symbol, d.Action))
+		if sleepAfterSuccess {
+			// Brief delay after successful execution
+			delay := at.postExecDelay
+			if delay <= 0 {
+				delay = 1 * time.Second
+			}
+			time.Sleep(delay)
+		}
+	}
+	return actionRecord
+}
+
+// executeSortedDecisions executes priority-sorted decisions and appends their
+// action records to record.Decisions in sorted order.
+//
+// P2-T2 (MF-33): close_* and taker open_* run sequentially first. When >= 2
+// Post-Only maker opens are queued in the same cycle they are launched
+// concurrently under a sync.WaitGroup: each executeP47MakerOpen serializes
+// its Step-1 slot/margin checks + GTX submission under at.orderMu and
+// releases orderMu for the Step-2 fill poll, so all maker orders are
+// submitted within milliseconds and the cycle waits max(timeout) instead
+// of N × timeout. hold/wait/unknown actions run last, sequentially.
+func (at *AutoTrader) executeSortedDecisions(sorted []kernel.Decision, ctx *kernel.Context, record *store.DecisionRecord) {
+	rec := &cycleExecRecorder{record: record}
+	isMaker := at.p47MakerEntryEnabledForDecision
+
+	var before, makers, after []kernel.Decision
+	for _, d := range sorted {
+		switch p := decisionActionPriority(&d, isMaker); {
+		case p < decisionPriorityMakerOpen:
+			before = append(before, d)
+		case p == decisionPriorityMakerOpen:
+			makers = append(makers, d)
+		default:
+			after = append(after, d)
+		}
+	}
+
+	runSequential := func(ds []kernel.Decision) bool {
+		for _, d := range ds {
+			// Check if trader is stopped before each decision (allow immediate stop during execution)
+			if !at.isTraderRunning() {
+				at.logInfof("⏹ Trader stopped during decision execution, aborting remaining decisions")
+				return false
+			}
+			ar := at.executeOneCycleDecision(d, ctx, rec, true)
+			rec.mu.Lock()
+			record.Decisions = append(record.Decisions, ar)
+			rec.mu.Unlock()
+		}
+		return true
+	}
+
+	if !runSequential(before) {
+		return
+	}
+
+	if len(makers) >= 2 {
+		if !at.isTraderRunning() {
+			at.logInfof("⏹ Trader stopped during decision execution, aborting remaining decisions")
+			return
+		}
+		at.logInfof("⚡ Submitting %d Post-Only maker opens in parallel", len(makers))
+		rec.log(fmt.Sprintf("⚡ %d Post-Only maker opens submitted in parallel", len(makers)))
+		results := make([]store.DecisionAction, len(makers))
+		var wg sync.WaitGroup
+		for i := range makers {
+			wg.Add(1)
+			go func(i int, d kernel.Decision) {
+				defer wg.Done()
+				results[i] = at.executeOneCycleDecision(d, ctx, rec, false)
+			}(i, makers[i])
+		}
+		wg.Wait()
+		rec.mu.Lock()
+		record.Decisions = append(record.Decisions, results...)
+		rec.mu.Unlock()
+	} else if !runSequential(makers) {
+		return
+	}
+
+	runSequential(after)
+}
+
+// ── P2-T2 (MF-27 / B2-OPT03): structured decision_records fields ──────────
+
+const (
+	cycleSkipNoCandidates  = "no_candidates"
+	cycleSkipEngineSkipped = "engine_skipped"
+)
+
+// isOffHourCadenceScan reports whether this cycle's empty candidate set is
+// solely due to the hourly P47-H1 / Multi-Route cadence gate (outside the
+// [HH:00, HH:window) window or the hour already evaluated).
+func (at *AutoTrader) isOffHourCadenceScan() bool {
+	if at.strategyEngine == nil {
+		return false
+	}
+	hourly := false
+	at.configMu.RLock()
+	if cfg := at.strategyEngine.GetConfig(); cfg != nil {
+		hourly = cfg.CoinSource.P47H1Enabled || cfg.CoinSource.MultiRouteEnabled
+	}
+	at.configMu.RUnlock()
+	return hourly && at.strategyEngine.CadenceSuppressedLastSelect()
+}
+
+func (at *AutoTrader) accountSnapshotFromContext(ctx *kernel.Context) store.AccountSnapshot {
+	if ctx == nil {
+		return store.AccountSnapshot{InitialBalance: at.initialBalance}
+	}
+	return store.AccountSnapshot{
+		TotalBalance:          ctx.Account.TotalEquity,
+		AvailableBalance:      ctx.Account.AvailableBalance,
+		TotalUnrealizedProfit: ctx.Account.UnrealizedPnL,
+		PositionCount:         ctx.Account.PositionCount,
+		MarginUsedPct:         ctx.Account.MarginUsedPct,
+		InitialBalance:        at.initialBalance,
+	}
+}
+
+func positionSnapshotsFromContext(ctx *kernel.Context) []store.PositionSnapshot {
+	if ctx == nil {
+		return []store.PositionSnapshot{}
+	}
+	out := make([]store.PositionSnapshot, 0, len(ctx.Positions))
+	for _, p := range ctx.Positions {
+		out = append(out, store.PositionSnapshot{
+			Symbol:           p.Symbol,
+			Side:             p.Side,
+			PositionAmt:      p.Quantity,
+			EntryPrice:       p.EntryPrice,
+			MarkPrice:        p.MarkPrice,
+			UnrealizedProfit: p.UnrealizedPnL,
+			Leverage:         float64(p.Leverage),
+			LiquidationPrice: p.LiquidationPrice,
+		})
+	}
+	return out
+}
+
+// droppedDecisionRecord is one entry of decision_records.dropped_decisions_json.
+type droppedDecisionRecord struct {
+	Kind string `json:"kind"` // "dropped" (kernel validation) | "vetoed" (LLM veto)
+	kernel.DroppedDecision
+}
+
+// encodeDroppedDecisionsJSON serializes the kernel DroppedDecisions and P47 /
+// Multi-Route VetoedDecisions (with their pre-mutation proposals) as a JSON
+// array; "[]" when there are none.
+func encodeDroppedDecisionsJSON(fd *kernel.FullDecision) string {
+	if fd == nil {
+		return "[]"
+	}
+	out := make([]droppedDecisionRecord, 0, len(fd.DroppedDecisions)+len(fd.VetoedDecisions))
+	for _, d := range fd.DroppedDecisions {
+		out = append(out, droppedDecisionRecord{Kind: "dropped", DroppedDecision: d})
+	}
+	for _, d := range fd.VetoedDecisions {
+		out = append(out, droppedDecisionRecord{Kind: "vetoed", DroppedDecision: d})
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
 }

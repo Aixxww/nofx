@@ -150,6 +150,9 @@ type BucketShadowPerfSummary struct {
 	TotalSignals      int      `gorm:"column:total_signals" json:"total_signals"`
 	SignalsGraded12h  int      `gorm:"column:signals_graded_12h" json:"signals_graded_12h"`
 	SignalsPending12h int      `gorm:"column:signals_pending_12h" json:"signals_pending_12h"`
+	// SignalsExpired12h (P2-T2 / MF-42): ungradable stale rows marked
+	// expired, so TotalSignals == graded + pending + expired is auditable.
+	SignalsExpired12h int      `gorm:"column:signals_expired_12h" json:"signals_expired_12h"`
 	TakerPositiveN    int      `gorm:"column:taker_positive_n" json:"taker_positive_n"`
 	AvgTakerGrossR    *float64 `gorm:"column:avg_taker_gross_r" json:"avg_taker_gross_r,omitempty"`
 	AvgTakerNetR      *float64 `gorm:"column:avg_taker_net_r" json:"avg_taker_net_r,omitempty"`
@@ -341,6 +344,43 @@ func (s *BucketShadowStore) MarkSignalExpired(id int64, reason string) error {
 	}).Error
 }
 
+// FindSignalID returns the id of the shadow signal row keyed by
+// (bucket_id, symbol, direction, eval_hour_unix), or 0 when none exists
+// (P2-T2 / MF-42: live-to-shadow attribution).
+func (s *BucketShadowStore) FindSignalID(bucketID, symbol, direction string, evalHourUnix int64) (int64, error) {
+	var ids []int64
+	err := s.db.Model(&BucketShadowSignal{}).
+		Where("bucket_id = ? AND symbol = ? AND direction = ? AND eval_hour_unix = ?",
+			strings.ToLower(strings.TrimSpace(bucketID)), strings.TrimSpace(symbol),
+			strings.ToLower(strings.TrimSpace(direction)), evalHourUnix).
+		Limit(1).
+		Pluck("id", &ids).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to look up shadow signal: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return ids[0], nil
+}
+
+// UpdateVetoStatus records the live LLM veto outcome ("passed" / "vetoed")
+// on a shadow signal row (P2-T2 / MF-42). Unknown statuses are rejected.
+func (s *BucketShadowStore) UpdateVetoStatus(id int64, status string) error {
+	if id <= 0 {
+		return nil
+	}
+	switch status {
+	case ShadowVetoPassed, ShadowVetoVetoed, ShadowVetoNotEvaluated:
+	default:
+		return fmt.Errorf("invalid shadow veto status %q", status)
+	}
+	return s.db.Model(&BucketShadowSignal{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"veto_status": status,
+		"updated_at":  time.Now().UTC(),
+	}).Error
+}
+
 // ListSignalsByBucket returns shadow signals for bucketID ordered newest-first.
 func (s *BucketShadowStore) ListSignalsByBucket(bucketID string, limit int) ([]BucketShadowSignal, error) {
 	if limit <= 0 {
@@ -365,6 +405,7 @@ func (s *BucketShadowStore) AggregateBucketPerformance(sinceEvalHourUnix int64) 
 		TotalSignals      int      `gorm:"column:total_signals"`
 		SignalsGraded12h  int      `gorm:"column:signals_graded_12h"`
 		SignalsPending12h int      `gorm:"column:signals_pending_12h"`
+		SignalsExpired12h int      `gorm:"column:signals_expired_12h"`
 		TakerPositiveN    int      `gorm:"column:taker_positive_n"`
 		AvgTakerGrossR    *float64 `gorm:"column:avg_taker_gross_r"`
 		AvgTakerNetR      *float64 `gorm:"column:avg_taker_net_r"`
@@ -379,6 +420,7 @@ func (s *BucketShadowStore) AggregateBucketPerformance(sinceEvalHourUnix int64) 
 			COUNT(*) AS total_signals,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS signals_graded_12h,
 			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS signals_pending_12h,
+			COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS signals_expired_12h,
 			COALESCE(SUM(CASE WHEN status = ? AND taker_net_r > 0 THEN 1 ELSE 0 END), 0) AS taker_positive_n,
 			AVG(CASE WHEN status = ? THEN taker_gross_r ELSE NULL END) AS avg_taker_gross_r,
 			AVG(CASE WHEN status = ? THEN taker_net_r ELSE NULL END) AS avg_taker_net_r,
@@ -387,6 +429,7 @@ func (s *BucketShadowStore) AggregateBucketPerformance(sinceEvalHourUnix int64) 
 			AVG(CASE WHEN status = ? AND maker_sim_filled = ? THEN maker_net_r ELSE NULL END) AS avg_maker_net_r`,
 			BucketShadowStatusGraded,
 			BucketShadowStatusPending,
+			BucketShadowStatusExpired,
 			BucketShadowStatusGraded,
 			BucketShadowStatusGraded,
 			BucketShadowStatusGraded,
@@ -412,6 +455,7 @@ func (s *BucketShadowStore) AggregateBucketPerformance(sinceEvalHourUnix int64) 
 			TotalSignals:      r.TotalSignals,
 			SignalsGraded12h:  r.SignalsGraded12h,
 			SignalsPending12h: r.SignalsPending12h,
+			SignalsExpired12h: r.SignalsExpired12h,
 			TakerPositiveN:    r.TakerPositiveN,
 			AvgTakerGrossR:    r.AvgTakerGrossR,
 			AvgTakerNetR:      r.AvgTakerNetR,

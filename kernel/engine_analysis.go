@@ -20,7 +20,7 @@ import (
 
 var (
 	// Safe regex: precisely match ```json code blocks
-	reJSONFence      = regexp.MustCompile(`(?is)` + "```json\\s*(\\[\\s*\\{.*?\\}\\s*\\])\\s*```")
+	reJSONFence = regexp.MustCompile(`(?is)` + "```json\\s*(\\[\\s*\\{.*?\\}\\s*\\])\\s*```")
 	// P38: fenced empty decision array (reJSONFence requires ≥1 object).
 	reJSONFenceEmpty = regexp.MustCompile(`(?is)` + "```json\\s*\\[\\s*\\]\\s*```")
 	reJSONArray      = regexp.MustCompile(`(?is)\[\s*\{.*?\}\s*\]`)
@@ -679,9 +679,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 					})
 					for _, idx := range idxs {
 						dropped = append(dropped, DroppedDecision{
-							Action: decisions[idx].Action,
-							Symbol: rcand.Symbol,
-							Reason: dupVetoReason,
+							Action:   decisions[idx].Action,
+							Proposal: proposalOf(decisions[idx]),
+							Symbol:   rcand.Symbol,
+							Reason:   dupVetoReason,
 						})
 					}
 					kept = append(kept, Decision{
@@ -692,9 +693,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 				} else {
 					for _, idx := range idxs {
 						dropped = append(dropped, DroppedDecision{
-							Action: decisions[idx].Action,
-							Symbol: decisions[idx].Symbol,
-							Reason: dupVetoReason,
+							Action:   decisions[idx].Action,
+							Proposal: proposalOf(decisions[idx]),
+							Symbol:   decisions[idx].Symbol,
+							Reason:   dupVetoReason,
 						})
 					}
 				}
@@ -718,9 +720,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 					})
 					for _, idx := range idxs {
 						dropped = append(dropped, DroppedDecision{
-							Action: decisions[idx].Action,
-							Symbol: cand.Symbol,
-							Reason: dupVetoReason,
+							Action:   decisions[idx].Action,
+							Proposal: proposalOf(decisions[idx]),
+							Symbol:   cand.Symbol,
+							Reason:   dupVetoReason,
 						})
 					}
 					kept = append(kept, Decision{
@@ -731,9 +734,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 				} else {
 					for _, idx := range idxs {
 						dropped = append(dropped, DroppedDecision{
-							Action: decisions[idx].Action,
-							Symbol: decisions[idx].Symbol,
-							Reason: dupVetoReason,
+							Action:   decisions[idx].Action,
+							Proposal: proposalOf(decisions[idx]),
+							Symbol:   decisions[idx].Symbol,
+							Reason:   dupVetoReason,
 						})
 					}
 				}
@@ -786,9 +790,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 					reason = "superseded by risk-reducing close decision for same symbol in LLM batch"
 				}
 				dropped = append(dropped, DroppedDecision{
-					Action: decisions[idx].Action,
-					Symbol: decisions[idx].Symbol,
-					Reason: reason,
+					Action:   decisions[idx].Action,
+					Proposal: proposalOf(decisions[idx]),
+					Symbol:   decisions[idx].Symbol,
+					Reason:   reason,
 				})
 			}
 		}
@@ -819,9 +824,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 					}
 					logger.Infof("🚫 [MultiRoute VETO] %s (%s/%s) vetoed by LLM: %s", rcand.Symbol, rcand.BucketID, strings.ToUpper(rcand.Direction), reason)
 					vetoed = append(vetoed, DroppedDecision{
-						Action: "veto_" + rcand.Direction,
-						Symbol: rcand.Symbol,
-						Reason: reason,
+						Action:   "veto_" + rcand.Direction,
+						Symbol:   rcand.Symbol,
+						Reason:   reason,
+						Proposal: proposalOf(decisions[i]),
 					})
 				}
 			}
@@ -845,9 +851,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 					}
 					logger.Infof("🚫 [P47 VETO] %s (%s) vetoed by LLM: %s", cand.Symbol, strings.ToUpper(cand.Direction), reason)
 					vetoed = append(vetoed, DroppedDecision{
-						Action: "veto_" + cand.Direction,
-						Symbol: cand.Symbol,
-						Reason: reason,
+						Action:   "veto_" + cand.Direction,
+						Symbol:   cand.Symbol,
+						Reason:   reason,
+						Proposal: proposalOf(decisions[i]),
 					})
 				}
 			}
@@ -855,7 +862,10 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 		orig := d
 		if err := validateDecision(&d, accountEquity, btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio, gates); err != nil {
 			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
-			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error()})
+			// P2-T2 (MF-27): keep the full pre-mutation proposal so the
+			// structured dropped_decisions_json preserves what the model
+			// actually asked for, not only action/symbol/reason.
+			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error(), Proposal: proposalOf(orig)})
 			continue
 		}
 		if gates.p47H1Mode && (d.Action == "open_long" || d.Action == "open_short") {

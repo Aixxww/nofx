@@ -643,15 +643,15 @@ func ComputeShadowDispositions(signals []RouteSignal, openPositions []RouteOpenP
 // watermarks, hourly open counters, and transient live-book snapshots for a
 // trader when CoinSource.MultiRouteEnabled is true.
 type MultiRouteRuntimeState struct {
-	mu                   sync.Mutex
-	nowFunc              func() time.Time
-	enforceHourlyCadence bool
-	onHourWindow         time.Duration
-	lastEvaluatedHour    time.Time
-	bucketCooldowns      map[string]map[string]time.Time // bucketID -> "SYM|dir" -> triggerTime
-	opensThisHour        []RouteHourlyOpen
-	openPositions        []RouteOpenPosition
-	postStopCooldowns    map[string]time.Time // "SYM|dir" -> last stop_loss exit time
+	mu                     sync.Mutex
+	nowFunc                func() time.Time
+	enforceHourlyCadence   bool
+	onHourWindow           time.Duration
+	lastEvaluatedHour      time.Time
+	bucketCooldowns        map[string]map[string]time.Time // bucketID -> "SYM|dir" -> triggerTime
+	opensThisHour          []RouteHourlyOpen
+	openPositions          []RouteOpenPosition
+	postStopCooldowns      map[string]time.Time // "SYM|dir" -> last stop_loss exit time
 	traderID               string
 	kv                     P47CooldownKV
 	kvKey                  string
@@ -1137,46 +1137,55 @@ func (e *StrategyEngine) selectMultiRouteCandidates() ([]CandidateCoin, error) {
 			sources = append(sources, s.BucketID)
 		}
 		primary := sigs[0]
+		// P2-T2 (MF-29): carry every pre-arbitration signal in-process via
+		// PendingRoutes (json:"-") instead of smuggling JSON through
+		// PatternTags, which leaked "__route_sig__:" blobs into
+		// decision_records.candidate_meta.tags.
+		pending := make([]RouteSignal, 0, len(sigs))
+		for i := range sigs {
+			pending = append(pending, *sigs[i].Clone())
+		}
 		candidates = append(candidates, CandidateCoin{
-			Symbol:      sym,
-			Sources:     sources,
-			BoardSide:   primary.Direction,
-			Route:       &primary,
-			PatternTags: encodePendingRouteSignals(sigs),
+			Symbol:        sym,
+			Sources:       dedupRouteSources(sources...),
+			BoardSide:     primary.Direction,
+			Route:         &primary,
+			PendingRoutes: pending,
 		})
 	}
 	return candidates, nil
 }
 
-const pendingRouteSignalTagPrefix = "__route_sig__:"
-
-func encodePendingRouteSignals(sigs []RouteSignal) []string {
-	if len(sigs) <= 1 {
-		return nil
-	}
-	tags := make([]string, 0, len(sigs))
-	for _, s := range sigs {
-		if raw, err := json.Marshal(s); err == nil {
-			tags = append(tags, pendingRouteSignalTagPrefix+string(raw))
+// dedupRouteSources returns ids with empty strings and duplicates removed,
+// preserving first-seen order (P2-T2: Case-2 co-fire CoBuckets already
+// contains the primary bucket, so Sources used to list it twice).
+func dedupRouteSources(ids ...string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
 		}
-	}
-	return tags
-}
-
-func decodePendingRouteSignals(coin CandidateCoin) []RouteSignal {
-	var out []RouteSignal
-	for _, t := range coin.PatternTags {
-		if strings.HasPrefix(t, pendingRouteSignalTagPrefix) {
-			var sig RouteSignal
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(t, pendingRouteSignalTagPrefix)), &sig); err == nil {
-				out = append(out, sig)
-			}
-		}
-	}
-	if len(out) == 0 && coin.Route != nil {
-		out = append(out, *coin.Route.Clone())
+		seen[id] = true
+		out = append(out, id)
 	}
 	return out
+}
+
+// pendingRouteSignals returns the pre-arbitration route signals attached to
+// a Multi-Route candidate (falls back to the single primary Route).
+func pendingRouteSignals(coin CandidateCoin) []RouteSignal {
+	if len(coin.PendingRoutes) > 0 {
+		out := make([]RouteSignal, 0, len(coin.PendingRoutes))
+		for i := range coin.PendingRoutes {
+			out = append(out, *coin.PendingRoutes[i].Clone())
+		}
+		return out
+	}
+	if coin.Route != nil {
+		return []RouteSignal{*coin.Route.Clone()}
+	}
+	return nil
 }
 
 // finalizeMultiRouteCandidates runs after fetchMarketDataWithStrategy when
@@ -1214,7 +1223,7 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 		}
 		bars1h := seriesBarsForChecks(s1h)
 
-		rawSigs := decodePendingRouteSignals(coin)
+		rawSigs := pendingRouteSignals(coin)
 		for _, sig := range rawSigs {
 			h := sig.EvalHour
 			if h.IsZero() {
@@ -1505,7 +1514,7 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 
 		kept = append(kept, CandidateCoin{
 			Symbol:    sigCopy.Symbol,
-			Sources:   append([]string{sigCopy.BucketID}, sigCopy.CoBuckets...),
+			Sources:   dedupRouteSources(append([]string{sigCopy.BucketID}, sigCopy.CoBuckets...)...),
 			BoardSide: sigCopy.Direction,
 			Route:     &sigCopy,
 		})

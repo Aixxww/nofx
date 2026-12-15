@@ -14,6 +14,7 @@ import (
 	"nofx/store"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,6 +66,11 @@ type CandidateCoin struct {
 	BoardSide   string          `json:"board_side,omitempty"`
 	P47H1       *P47H1Candidate `json:"p47_h1,omitempty"`
 	Route       *RouteSignal    `json:"route,omitempty"`
+	// PendingRoutes (P2-T2 / MF-29) carries the pre-arbitration route
+	// signals from the Multi-Route candidate builder to ArbitrateRoutes
+	// in-process. Replaces the former "__route_sig__:" JSON smuggling
+	// through PatternTags, which leaked into candidate_meta.tags.
+	PendingRoutes []RouteSignal `json:"-"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -102,16 +108,16 @@ type RecentOrder struct {
 
 // Context trading context (complete information passed to AI)
 type Context struct {
-	CurrentTime        string                             `json:"current_time"`
-	RuntimeMinutes     int                                `json:"runtime_minutes"`
-	CallCount          int                                `json:"call_count"`
-	Account            AccountInfo                        `json:"account"`
-	Positions          []PositionInfo                     `json:"positions"`
-	CandidateCoins     []CandidateCoin                    `json:"candidate_coins"`
-	PromptVariant      string                             `json:"prompt_variant,omitempty"`
-	TradingStats       *TradingStats                      `json:"trading_stats,omitempty"`
-	RecentOrders       []RecentOrder                      `json:"recent_orders,omitempty"`
-	MarketDataMap      map[string]*market.Data            `json:"-"`
+	CurrentTime    string                  `json:"current_time"`
+	RuntimeMinutes int                     `json:"runtime_minutes"`
+	CallCount      int                     `json:"call_count"`
+	Account        AccountInfo             `json:"account"`
+	Positions      []PositionInfo          `json:"positions"`
+	CandidateCoins []CandidateCoin         `json:"candidate_coins"`
+	PromptVariant  string                  `json:"prompt_variant,omitempty"`
+	TradingStats   *TradingStats           `json:"trading_stats,omitempty"`
+	RecentOrders   []RecentOrder           `json:"recent_orders,omitempty"`
+	MarketDataMap  map[string]*market.Data `json:"-"`
 	// P38: why each screener candidate was dropped before the prompt
 	// (oi_below_threshold | market_data_fetch_failed | no_market_data),
 	// recorded by the market-data fetch so the trader loop can persist
@@ -151,7 +157,7 @@ type Decision struct {
 	OrderID    string  `json:"order_id,omitempty"`    // Order ID (for cancel)
 
 	// Common parameters
-	Confidence int     `json:"confidence,omitempty"` // Confidence level (0-100)
+	Confidence int `json:"confidence,omitempty"` // Confidence level (0-100)
 	// CodeConfidence is the kernel's deterministic P43-rubric score
 	// (P45/P1-1), computed from the Computed checks at validation
 	// time and recorded next to the model's self-reported
@@ -159,7 +165,7 @@ type Decision struct {
 	// checks or no playbook pattern context). It gates nothing.
 	CodeConfidence *int    `json:"code_confidence,omitempty"`
 	RiskUSD        float64 `json:"risk_usd,omitempty"` // Maximum USD risk
-	Reasoning  string  `json:"reasoning"`
+	Reasoning      string  `json:"reasoning"`
 
 	// PricingNotes collects kernel audit notes for opens admitted
 	// under guard pricing mode (P42.3); harvested into the cycle
@@ -217,9 +223,20 @@ type FullDecision struct {
 // DroppedDecision records one AI decision the kernel validation
 // rejected, with the gate's reason (P42).
 type DroppedDecision struct {
-	Action string
-	Symbol string
-	Reason string
+	Action string `json:"action"`
+	Symbol string `json:"symbol"`
+	Reason string `json:"reason"`
+	// P2-T2 (MF-27): the model's full pre-mutation proposal (nil when
+	// the drop/veto has no originating decision, e.g. an implicit
+	// omission veto). Persisted in decision_records.dropped_decisions_json.
+	Proposal *Decision `json:"proposal,omitempty"`
+}
+
+// proposalOf returns a heap copy of d for DroppedDecision.Proposal so
+// later mutation of the loop variable cannot alter the recorded proposal.
+func proposalOf(d Decision) *Decision {
+	cp := d
+	return &cp
 }
 
 // QuantData quantitative data structure (fund flow, position changes, price changes)
@@ -270,6 +287,54 @@ type StrategyEngine struct {
 	traderPromptOverride bool
 	p47State             *P47H1RuntimeState
 	routeState           *MultiRouteRuntimeState
+	// cadenceSuppressed (P2-T2 / B2-OPT03) reports whether the most recent
+	// GetCandidateCoins call returned no candidates solely because the
+	// hourly P47-H1 / Multi-Route cadence gate suppressed selection
+	// (outside [HH:00, HH:window) or the hour was already evaluated).
+	cadenceSuppressed atomic.Bool
+}
+
+// CadenceSuppressedLastSelect reports whether the last GetCandidateCoins
+// call was an off-hour (cadence-suppressed) scan. The trader skips writing
+// an empty decision_records row for such scans (B2-OPT03).
+func (e *StrategyEngine) CadenceSuppressedLastSelect() bool {
+	if e == nil {
+		return false
+	}
+	return e.cadenceSuppressed.Load()
+}
+
+// hourlyCadenceSuppressedNow evaluates the same hourly gate that
+// selectMultiRouteCandidates / selectP47H1Candidates apply, from a state
+// snapshot taken BEFORE selection (selection advances lastEvaluatedHour).
+func hourlyCadenceSuppressedNow(now time.Time, enforce bool, window time.Duration, lastHour time.Time) bool {
+	if !enforce {
+		return false
+	}
+	if !IsOnUTCHourWindow(now, window) {
+		return true
+	}
+	return !lastHour.IsZero() && lastHour.UTC().Truncate(time.Hour).Equal(now.UTC().Truncate(time.Hour))
+}
+
+// cadenceSuppressedBeforeSelect snapshots the active hourly runtime state.
+func (e *StrategyEngine) cadenceSuppressedBeforeSelect(multiRoute bool) bool {
+	if multiRoute {
+		if !HasActiveLiveRouteBuckets(e.config.CoinSource) || e.board == nil {
+			return false
+		}
+		rs := e.ensureRouteState()
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		return hourlyCadenceSuppressedNow(rs.nowFunc().UTC(), rs.enforceHourlyCadence, rs.onHourWindow, rs.lastEvaluatedHour)
+	}
+	if e.board == nil {
+		return false
+	}
+	st := e.ensureP47State()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return hourlyCadenceSuppressedNow(st.nowFunc().UTC(), st.enforceHourlyCadence, st.onHourWindow, st.lastEvaluatedHour)
 }
 
 // NewStrategyEngine creates a strategy execution engine. Market-wide data
@@ -342,11 +407,18 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 	var candidates []CandidateCoin
 
 	coinSource := e.config.CoinSource
+	e.cadenceSuppressed.Store(false)
 	if coinSource.MultiRouteEnabled {
-		return e.selectMultiRouteCandidates()
+		suppressed := e.cadenceSuppressedBeforeSelect(true)
+		coins, err := e.selectMultiRouteCandidates()
+		e.cadenceSuppressed.Store(suppressed && err == nil && len(coins) == 0)
+		return coins, err
 	}
 	if coinSource.P47H1Enabled {
-		return e.selectP47H1Candidates()
+		suppressed := e.cadenceSuppressedBeforeSelect(false)
+		coins, err := e.selectP47H1Candidates()
+		e.cadenceSuppressed.Store(suppressed && err == nil && len(coins) == 0)
+		return coins, err
 	}
 
 	switch coinSource.SourceType {
