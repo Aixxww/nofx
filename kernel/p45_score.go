@@ -74,18 +74,10 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 		score += 6
 	}
 	softFails := 0
-	vol := checks.VolRatio
-	switch {
-	case vol >= 1.5:
-		score += 5
-	case !breakout && vol >= 1.0:
-		score += 5 // [1.0, 1.5) healthy right-side advance on trend continuation
-	case breakout && vol >= 1.0:
-		score += 3 // [1.0, 1.5) constructive participation on breakout (not a soft fail)
-	case vol >= 0.6:
-		softFails++ // [0.6, 1.0) weak/churn participation band
-	case breakout:
-		softFails++ // < 0.6 unconfirmed dry breakout (trend_continuation < 0.6 stays neutral)
+	volPts, volSoftFail := scorePlaybookVolumeBand(checks.VolRatio, breakout)
+	score += volPts
+	if volSoftFail {
+		softFails++
 	}
 	if checks.OIChange1h != nil && checks.OIChange4h != nil && *checks.OIChange1h > 0 && *checks.OIChange4h > 0 {
 		score += 4
@@ -117,6 +109,31 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 		score = 100
 	}
 	return score, true
+}
+
+// scorePlaybookVolumeBand encodes the playbook-specific volume-ratio scoring
+// shared with BuildSystemPrompt Decision Discipline #3 (engine_prompt.go:176):
+//   - vol >= 1.5: +5 pts on both playbooks (confirmed expansion)
+//   - 1.0 <= vol < 1.5: +5 pts on trend_continuation (right-side advance near EMA20),
+//     +3 pts on strong_breakout (constructive participation, no soft fail)
+//   - 0.6 <= vol < 1.0: 0 pts + 1 soft fail (-5 pts) on both playbooks (churn band)
+//   - vol < 0.6: 0 pts + 0 soft fails on trend_continuation (healthy quiet pullback);
+//     0 pts + 1 soft fail (-5 pts) on strong_breakout (unconfirmed dry breakout).
+func scorePlaybookVolumeBand(vol float64, breakout bool) (pts int, softFail bool) {
+	switch {
+	case vol >= 1.5:
+		return 5, false
+	case !breakout && vol >= 1.0:
+		return 5, false
+	case breakout && vol >= 1.0:
+		return 3, false
+	case vol >= 0.6:
+		return 0, true
+	case breakout:
+		return 0, true
+	default:
+		return 0, false
+	}
 }
 
 // scoreDecisionConfidence computes and records the P1-1 code score

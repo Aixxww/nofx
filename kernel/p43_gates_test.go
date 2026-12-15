@@ -3,7 +3,9 @@ package kernel
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"nofx/market"
 	"nofx/store"
 )
 
@@ -263,5 +265,163 @@ func TestP43PromptCoherence(t *testing.T) {
 		if strings.Contains(prompt, gone) {
 			t.Errorf("P43 prompt still contains superseded wording %q", gone)
 		}
+	}
+}
+
+func TestSymmetricShortGates_PrintsShortAlignedAndCloseRejectsEmptyOrAllSymbol(t *testing.T) {
+	// 1. Default-off (SymmetricShortGates=false): Computed checks & system prompt
+	//    must NOT print 4h_short_aligned / 1h_short_aligned or G-S2 / G-S3 docs,
+	//    and when P43HardGates=false, Discipline #4 must NOT claim kernel rejection.
+	c := p43Checks()
+	c.Aligned4h = false
+	c.Aligned1h = false
+	c.ShortAligned4h = true
+	c.ShortAligned1h = false // tangled EMAs on 1h: neither Aligned1h nor ShortAligned1h!
+
+	lineOff := formatComputedChecks(c)
+	if strings.Contains(lineOff, "4h_short_aligned") || strings.Contains(lineOff, "1h_short_aligned") {
+		t.Fatalf("default-off formatComputedChecks leaked short_aligned fields: %s", lineOff)
+	}
+	lineOn := formatComputedChecks(c, true)
+	for _, want := range []string{"4h_aligned = no", "1h_aligned = no", "4h_short_aligned = yes", "1h_short_aligned = no"} {
+		if !strings.Contains(lineOn, want) {
+			t.Fatalf("SymmetricShortGates=true formatComputedChecks missing %q: %s", want, lineOn)
+		}
+	}
+
+	defCfg := store.GetDefaultStrategyConfig("en")
+	defPrompt := NewStrategyEngine(&defCfg).BuildSystemPrompt(1000, "balanced")
+	if strings.Contains(defPrompt, "The kernel rejects such opens outright") {
+		t.Fatalf("P43HardGates=false prompt must not claim kernel H6 rejection")
+	}
+	if strings.Contains(defPrompt, "G-S2") || strings.Contains(defPrompt, "G-S3") || strings.Contains(defPrompt, "4h_short_aligned") {
+		t.Fatalf("SymmetricShortGates=false prompt must not include G-S2/G-S3 short gate text")
+	}
+	for _, wantRubric := range []string{
+		"up-to-20-bar mean",
+		"1.0 <= ratio < 1.5",
+		"0.6 <= ratio < 1.0",
+		"soft fail (-5 pts)",
+	} {
+		if !strings.Contains(defPrompt, wantRubric) {
+			t.Fatalf("prompt missing reconciled CodeConfidence volume rubric text %q", wantRubric)
+		}
+	}
+
+	// 2. SymmetricShortGates=true + P43HardGates=true: BuildSystemPrompt documents G-S2/G-S3
+	//    and BuildUserPrompt renders 4h_short_aligned / 1h_short_aligned on candidates.
+	symCfg := store.GetDefaultStrategyConfig("en")
+	symCfg.RiskControl.P43HardGates = true
+	symCfg.RiskControl.GuardPricingMode = true
+	symCfg.RiskControl.SymmetricShortGates = true
+	symCfg.Indicators.Klines.PrimaryTimeframe = "15m"
+	symCfg.Indicators.Klines.SelectedTimeframes = []string{"15m", "1h", "4h"}
+	symEng := NewStrategyEngine(&symCfg)
+	symSys := symEng.BuildSystemPrompt(1000, "balanced")
+	for _, want := range []string{
+		"The kernel rejects such opens outright",
+		"G-S2",
+		"G-S3",
+		"4h_short_aligned",
+		"1h_short_aligned",
+		"-0.05%",
+		"+0.05%",
+	} {
+		if !strings.Contains(symSys, want) {
+			t.Fatalf("SymmetricShortGates=true system prompt missing %q", want)
+		}
+	}
+
+	evalT := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	bars15m := makeCompleted1hBars(evalT, 25, 100.0, 1.5, false)
+	bars1h := makeCompleted1hBars(evalT, 60, 100.0, 2.0, false)
+	bars4h := makeCompleted1hBars(evalT, 60, 100.0, 4.0, false)
+	ema20Down := make([]float64, 60)
+	ema50Down := make([]float64, 60)
+	rsi1h := make([]float64, 60)
+	for i := range ema20Down {
+		ema20Down[i] = 105.0
+		ema50Down[i] = 110.0 // price 90..100 < EMA20(105) < EMA50(110) -> ShortAligned = true!
+		rsi1h[i] = 42.0
+	}
+	uCtx := &Context{
+		CurrentTime: "2026-12-15 12:00:00 UTC",
+		Account:     AccountInfo{TotalEquity: 1000, AvailableBalance: 1000},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "SOLUSDT", Sources: []string{"ai500"}, BoardSide: "short"},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"SOLUSDT": {
+				Symbol:       "SOLUSDT",
+				CurrentPrice: 95.0,
+				TimeframeData: map[string]*market.TimeframeSeriesData{
+					"15m": {Timeframe: "15m", Klines: bars15m, FullKlines: bars15m, EMA20Values: ema20Down[:len(bars15m)], ATR14: 1.5},
+					"1h":  {Timeframe: "1h", Klines: bars1h, FullKlines: bars1h, EMA20Values: ema20Down, EMA50Values: ema50Down, RSI14Values: rsi1h, ATR14: 2.0},
+					"4h":  {Timeframe: "4h", Klines: bars4h, FullKlines: bars4h, EMA20Values: ema20Down, EMA50Values: ema50Down, ATR14: 4.0},
+				},
+			},
+		},
+	}
+	userPromptOn := symEng.BuildUserPrompt(uCtx)
+	if !strings.Contains(userPromptOn, "4h_short_aligned = yes | 1h_short_aligned = yes") {
+		t.Fatalf("expected BuildUserPrompt with SymmetricShortGates=true to print short alignment, got:\n%s", userPromptOn)
+	}
+
+	// 3. Single-symbol altcoin (ETHFIUSDT, BTCDOMUSDT, SOLUSDT) prompt cap & validator cap align on altcoin tier.
+	singleAltCfg := store.GetDefaultStrategyConfig("en")
+	singleAltCfg.CoinSource.SourceType = "static"
+	singleAltCfg.CoinSource.StaticCoins = []string{"ETHFIUSDT"}
+	singleAltCfg.RiskControl.AltcoinMaxPositionValueRatio = 1.0
+	singleAltCfg.RiskControl.BTCETHMaxPositionValueRatio = 5.0
+	singleAltCfg.RiskControl.AltcoinMaxLeverage = 5
+	singleAltCfg.RiskControl.BTCETHMaxLeverage = 20
+	singleAltPrompt := NewStrategyEngine(&singleAltCfg).BuildSystemPrompt(1000, "balanced")
+	for _, want := range []string{
+		"- Position Value Limit (ETHFIUSDT): max 1000 USDT (= equity 1000 × 1.0x)",
+		"- Trading Leverage (ETHFIUSDT): max 5x",
+		`"symbol": "ETHFIUSDT", "action": "open_long", "leverage": 5, "position_size_usd": 1000`,
+	} {
+		if !strings.Contains(singleAltPrompt, want) {
+			t.Fatalf("single-symbol altcoin ETHFIUSDT prompt missing %q:\n%s", want, singleAltPrompt)
+		}
+	}
+	ethfiOver := Decision{Symbol: "ETHFIUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 1500, StopLoss: 90, TakeProfit: 120, Confidence: 85}
+	if err := validateDecision(&ethfiOver, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err == nil || !strings.Contains(err.Error(), "altcoin single coin position value") {
+		t.Fatalf("expected ETHFIUSDT to enforce 1.0x altcoin cap (not BTC/ETH 5.0x), got %v", err)
+	}
+	btcMajor := Decision{Symbol: "BTC-USDC", Action: "open_long", Leverage: 10, PositionSizeUSD: 4000, StopLoss: 90000, TakeProfit: 110000, Confidence: 85}
+	if err := validateDecision(&btcMajor, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err != nil {
+		t.Fatalf("expected BTC-USDC to use major 5.0x cap, got %v", err)
+	}
+
+	// 4. Reject empty / "ALL" symbols on open_long, open_short, close_long, and close_short,
+	//    while keeping {"symbol":"ALL","action":"wait"} valid.
+	for _, action := range []string{"open_long", "open_short", "close_long", "close_short"} {
+		for _, badSym := range []string{"", "   ", "ALL", "all", " ALL ", "ALLUSDT", "USDT", "ALL-USDC"} {
+			d := Decision{
+				Symbol:          badSym,
+				Action:          action,
+				Leverage:        5,
+				PositionSizeUSD: 100,
+				StopLoss:        90,
+				TakeProfit:      120,
+				Confidence:      85,
+			}
+			if action == "open_short" {
+				d.StopLoss = 110
+				d.TakeProfit = 80
+			}
+			if err := validateDecision(&d, 1000, 10, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err == nil {
+				t.Fatalf("expected %s with symbol %q to be rejected, but passed", action, badSym)
+			}
+		}
+	}
+	waitAll := Decision{Symbol: "ALL", Action: "wait"}
+	if err := validateDecision(&waitAll, 1000, 10, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err != nil {
+		t.Fatalf("wait with symbol ALL must remain valid: %v", err)
+	}
+	validClose := Decision{Symbol: "SOLUSDT", Action: "close_short"}
+	if err := validateDecision(&validClose, 1000, 10, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err != nil {
+		t.Fatalf("valid concrete close_short should pass: %v", err)
 	}
 }

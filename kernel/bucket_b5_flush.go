@@ -356,6 +356,7 @@ func (e *B5OIFlushEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			QuoteVolume24h:         curSnap.QuoteVolume24h,
 			OpenInterestValueUSD:   &oiValCopy,
 			FundingRate:            curSnap.FundingRate,
+			FundingKnown:           curSnap.FundingKnown,
 			ExitMode:               store.RouteExitModeP47TimeSL,
 			TimeExitHours:          store.DefaultRouteTimeExitHours,
 			MakerEntry:             store.DefaultBucketMakerEntry(e.BucketID()), // false per §5.5

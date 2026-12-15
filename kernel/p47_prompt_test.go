@@ -3,6 +3,7 @@ package kernel
 import (
 	"math"
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/store"
 	"strings"
 	"testing"
@@ -249,5 +250,298 @@ DOGEUSDT [LOCKED SHORT]: VETO - 1h flash crash wick distortion (2.1x ATR).
 	}
 	if len(flipDec.Decisions) != 0 || len(flipDec.DroppedDecisions) != 1 {
 		t.Fatalf("expected flipped direction rejected, got kept=%+v dropped=%+v", flipDec.Decisions, flipDec.DroppedDecisions)
+	}
+}
+
+type stubPureVetoAIClient struct {
+	resp       string
+	lastSys    string
+	lastUser   string
+	callCount  int
+}
+
+func (s *stubPureVetoAIClient) SetAPIKey(string, string, string) {}
+func (s *stubPureVetoAIClient) SetTimeout(time.Duration)         {}
+func (s *stubPureVetoAIClient) CallWithMessages(sys, usr string) (string, error) {
+	s.callCount++
+	s.lastSys = sys
+	s.lastUser = usr
+	return s.resp, nil
+}
+func (s *stubPureVetoAIClient) CallWithRequest(*mcp.Request) (string, error) { return s.resp, nil }
+func (s *stubPureVetoAIClient) CallWithRequestStream(*mcp.Request, func(string)) (string, error) {
+	return s.resp, nil
+}
+func (s *stubPureVetoAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMResponse, error) {
+	return &mcp.LLMResponse{Content: s.resp}, nil
+}
+
+func TestPureVeto_LocksDeterministicSizeOverridesOverridePromptAndSkipsOpenPosImplicitVeto(t *testing.T) {
+	evalH := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// 1. Multi-Route & P47 H1 unconditionally overwrite BOTH under-sized ($62) and
+	//    oversized ($500 > $309.24 maxPositionValue) LLM proposals with deterministic
+	//    constant-R size & leverage, recording a PricingNotes entry.
+	//    Equity = $309.24, effRiskPct = 1.50%, entry = 100.0, stopDist = 3.15
+	//    -> denom = 0.0315 + 0.0015 = 0.033 -> floor(309.24 * 0.015 / 0.033 * 100)/100 = $140.56.
+	routeSig := RouteSignal{
+		BucketID:             store.BucketIDP47H1,
+		RuleHash:             "b1_hash",
+		EvalHour:             evalH,
+		TriggerTime:          evalH,
+		Symbol:               "SOLUSDT",
+		Direction:            "long",
+		EntryRefPrice:        100.0,
+		ATR14_1h:             1.575,
+		StopDistance:         3.15,
+		StopLoss:             96.85,
+		OpenInterestValueUSD: rf64p(15_000_000),
+		FundingRate:          -0.0001,
+		FundingKnown:         true,
+		ExitMode:             store.RouteExitModeP47TimeSL,
+		TimeExitHours:        12.0,
+		MakerEntry:           true,
+		VetoMode:             store.RouteVetoModePureVeto,
+		RiskPctOverride:      1.50,
+	}
+	routeGates := decisionGateParams{
+		minPositionSize:    12.0,
+		minConfidence:      80,
+		maxRiskPerTradePct: 1.50,
+		routeMode:          true,
+		routeCandidates:    []RouteSignal{routeSig},
+		routeCandidateOf: func(sym string) (*RouteSignal, bool) {
+			if market.Normalize(sym) == "SOLUSDT" {
+				return &routeSig, true
+			}
+			return nil, false
+		},
+	}
+
+	// 1a. Under-sized ($62) + wrong leverage (2x) overwritten to ($140.56, 5x).
+	underResp := `<decision>[{"symbol":"SOLUSDT","action":"open_long","leverage":2,"position_size_usd":62,"stop_loss":96.85,"take_profit":0,"confidence":85,"reasoning":"PASS: clean"}]</decision>`
+	fdUnder, err := parseFullDecisionResponse(underResp, 309.24, 10, 5, 5.0, 1.0, routeGates)
+	if err != nil {
+		t.Fatalf("parse under-sized pure-veto PASS: %v", err)
+	}
+	if len(fdUnder.Decisions) != 1 || math.Abs(fdUnder.Decisions[0].PositionSizeUSD-140.56) > 1e-6 || fdUnder.Decisions[0].Leverage != 5 {
+		t.Fatalf("expected under-sized pure-veto PASS overwritten to (140.56, 5x), got %+v", fdUnder.Decisions)
+	}
+	if !strings.Contains(strings.Join(fdUnder.Decisions[0].PricingNotes, " | "), "pure-veto deterministic sizing locked") {
+		t.Fatalf("expected PricingNotes on deterministic overwrite, got %v", fdUnder.Decisions[0].PricingNotes)
+	}
+
+	// 1b. Oversized ($500 > $309.24 1.0x maxPositionValue) + 15x leverage is overwritten
+	//     BEFORE maxPositionValue check instead of dropping the valid PASS trade!
+	overResp := `<decision>[{"symbol":"SOLUSDT","action":"open_long","leverage":15,"position_size_usd":500,"stop_loss":96.85,"take_profit":0,"confidence":85,"reasoning":"PASS: clean"}]</decision>`
+	fdOver, err := parseFullDecisionResponse(overResp, 309.24, 10, 5, 5.0, 1.0, routeGates)
+	if err != nil {
+		t.Fatalf("parse oversized pure-veto PASS: %v", err)
+	}
+	if len(fdOver.DroppedDecisions) != 0 || len(fdOver.Decisions) != 1 || math.Abs(fdOver.Decisions[0].PositionSizeUSD-140.56) > 1e-6 || fdOver.Decisions[0].Leverage != 5 {
+		t.Fatalf("expected oversized pure-veto PASS admitted at (140.56, 5x), got kept=%+v dropped=%+v", fdOver.Decisions, fdOver.DroppedDecisions)
+	}
+
+	// 1c. P47 H1 pure-veto mode likewise overwrites under-sized & oversized LLM numbers.
+	h1Cand := P47H1Candidate{
+		Symbol:        "SOLUSDT",
+		Direction:     "long",
+		EntryRefPrice: 100.0,
+		ATR14_1h:      1.575,
+		StopDistance:  3.15,
+		StopLoss:      96.85,
+		TriggerTime:   evalH,
+	}
+	h1Gates := decisionGateParams{
+		minPositionSize:    12.0,
+		minConfidence:      80,
+		maxRiskPerTradePct: 1.50,
+		p47H1Mode:          true,
+		p47ExitMode:        true,
+		p47H1Candidates:    []P47H1Candidate{h1Cand},
+		p47H1CandidateOf: func(sym string) (*P47H1Candidate, bool) {
+			if market.Normalize(sym) == "SOLUSDT" {
+				return &h1Cand, true
+			}
+			return nil, false
+		},
+	}
+	fdH1, err := parseFullDecisionResponse(overResp, 309.24, 10, 5, 5.0, 1.0, h1Gates)
+	if err != nil || len(fdH1.Decisions) != 1 || math.Abs(fdH1.Decisions[0].PositionSizeUSD-140.56) > 1e-6 || fdH1.Decisions[0].Leverage != 5 {
+		t.Fatalf("expected P47 H1 pure-veto PASS admitted at (140.56, 5x), got err=%v kept=%+v dropped=%+v", err, fdH1.Decisions, fdH1.DroppedDecisions)
+	}
+
+	// 1d. Discretionary mode runs maxRiskPerTradePct trim BEFORE maxPositionValue rejection:
+	//     equity=1000, altcoinPosRatio=1.0 (maxPositionValue=1000), risk=2.0%, price=100, stop=95
+	//     -> maxNotional = 20 / 0.0515 = 388.35 <= 1000, so proposed 1500 trims to ~388.35 instead of dropping!
+	discDec := Decision{
+		Symbol:          "SOLUSDT",
+		Action:          "open_long",
+		Leverage:        5,
+		PositionSizeUSD: 1500,
+		StopLoss:        95,
+		TakeProfit:      115,
+		Confidence:      85,
+	}
+	discGates := decisionGateParams{
+		minPositionSize:    12.0,
+		maxRiskPerTradePct: 2.0,
+		priceOf:            func(string) (float64, bool) { return 100.0, true },
+	}
+	if err := validateDecision(&discDec, 1000.0, 10, 5, 5.0, 1.0, discGates); err != nil {
+		t.Fatalf("discretionary open that trims below maxPositionValue must be admitted, got err=%v", err)
+	}
+	if math.Abs(discDec.PositionSizeUSD-388.3495) > 0.02 {
+		t.Fatalf("expected discretionary size trimmed to ~388.35, got %.2f", discDec.PositionSizeUSD)
+	}
+
+	// 2. Pre-prompt sub-minimum drop in finalizeMultiRouteCandidates AND finalizeP47H1Candidates:
+	//    equity = $100, minPositionSize = $12, risk = 0.75%, ATR14(1h) = 6.0 -> StopDistance = 12.0 (12%)
+	//    -> sizeUSD = floor(100 * 0.0075 / 0.1215 * 100)/100 = $6.17 < $12.00 -> dropped pre-prompt!
+	wideBars := makeCustomCompleted1hBars(evalH, 70, 100.0, 6.0, 6.0)
+	mrSubCfg := store.GetDefaultStrategyConfig("en")
+	mrSubCfg.CoinSource.MultiRouteEnabled = true
+	mrSubCfg.CoinSource.Routes = map[string]store.RouteBucketConfig{
+		store.BucketIDP47H1: {Mode: store.RouteModeLiveProbation, VetoMode: store.RouteVetoModePureVeto},
+	}
+	mrSubCfg.RiskControl.MinPositionSize = 12.0
+	mrSubCfg.RiskControl.RouteProbationRiskPct = 0.75
+	mrSubCfg.RiskControl.MaxRiskPerTradePct = 0.75
+	mrSubCfg.RiskControl.AltcoinMaxLeverage = 5
+	mrSubCfg.RiskControl.AltcoinMaxPositionValueRatio = 1.0
+	mrSubEng := NewStrategyEngine(&mrSubCfg)
+
+	wideSig := RouteSignal{
+		BucketID:             store.BucketIDP47H1,
+		RuleHash:             "b1_hash",
+		EvalHour:             evalH,
+		TriggerTime:          evalH,
+		Symbol:               "WIDEUSDT",
+		Direction:            "long",
+		EntryRefPrice:        100.0,
+		OpenInterestValueUSD: rf64p(20_000_000),
+		FundingRate:          -0.0001,
+		FundingKnown:         true,
+		RiskPctOverride:      0.75,
+	}
+	mrSubCtx := &Context{
+		Account: AccountInfo{TotalEquity: 100.0, AvailableBalance: 100.0},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "WIDEUSDT", Sources: []string{store.BucketIDP47H1}, BoardSide: "long", Route: &wideSig},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"WIDEUSDT": {
+				Symbol:       "WIDEUSDT",
+				CurrentPrice: 100.0,
+				TimeframeData: map[string]*market.TimeframeSeriesData{
+					"1h": {Timeframe: "1h", Klines: wideBars, FullKlines: wideBars, ATR14: 6.0},
+				},
+			},
+		},
+	}
+	finalizeMultiRouteCandidates(mrSubCtx, mrSubEng)
+	if len(mrSubCtx.CandidateCoins) != 0 || mrSubCtx.CandidateDrops["WIDEUSDT"] != "risk_budget_below_min_size" {
+		t.Fatalf("expected MultiRoute sub-min candidate dropped with risk_budget_below_min_size, got coins=%+v drops=%v",
+			mrSubCtx.CandidateCoins, mrSubCtx.CandidateDrops)
+	}
+
+	p47SubCfg := store.GetDefaultStrategyConfig("en")
+	p47SubCfg.CoinSource.P47H1Enabled = true
+	p47SubCfg.RiskControl.MinPositionSize = 12.0
+	p47SubCfg.RiskControl.MaxRiskPerTradePct = 0.75
+	p47SubCfg.RiskControl.AltcoinMaxLeverage = 5
+	p47SubCfg.RiskControl.AltcoinMaxPositionValueRatio = 1.0
+	p47SubEng := NewStrategyEngine(&p47SubCfg)
+	wideH1 := P47H1Candidate{
+		Symbol:        "WIDEUSDT",
+		Direction:     "long",
+		EntryRefPrice: 100.0,
+		TriggerTime:   evalH,
+	}
+	p47SubCtx := &Context{
+		Account: AccountInfo{TotalEquity: 100.0, AvailableBalance: 100.0},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "WIDEUSDT", Sources: []string{"p47_h1"}, BoardSide: "long", P47H1: &wideH1},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"WIDEUSDT": {
+				Symbol:       "WIDEUSDT",
+				CurrentPrice: 100.0,
+				TimeframeData: map[string]*market.TimeframeSeriesData{
+					"1h": {Timeframe: "1h", Klines: wideBars, FullKlines: wideBars, ATR14: 6.0},
+				},
+			},
+		},
+	}
+	finalizeP47H1Candidates(p47SubCtx, p47SubEng)
+	if len(p47SubCtx.CandidateCoins) != 0 || p47SubCtx.CandidateDrops["WIDEUSDT"] != "risk_budget_below_min_size" {
+		t.Fatalf("expected P47 H1 sub-min candidate dropped with risk_budget_below_min_size, got coins=%+v drops=%v",
+			p47SubCtx.CandidateCoins, p47SubCtx.CandidateDrops)
+	}
+
+	// 3. Pure-veto modes take precedence over traderPromptOverride=true (ignoring full
+	//    base replacement while still allowing non-override traderPrompt as # Trader Directive).
+	mrSubEng.SetTraderPrompt("DISCRETIONARY_FULL_BASE_OVERRIDE", true)
+	mrSys := mrSubEng.BuildSystemPrompt(1000, "balanced")
+	if !strings.Contains(mrSys, "Multi-Route Microstructure Pure Anomaly-Veto Filter") || strings.Contains(mrSys, "DISCRETIONARY_FULL_BASE_OVERRIDE") {
+		t.Fatalf("Multi-Route pure-veto mode must ignore traderPromptOverride=true, got:\n%s", mrSys)
+	}
+	mrSubEng.SetTraderPrompt("Veto spike anomalies during CPI.", false)
+	mrSysDir := mrSubEng.BuildSystemPrompt(1000, "balanced")
+	if !strings.Contains(mrSysDir, "# Trader Directive") || !strings.Contains(mrSysDir, "Veto spike anomalies during CPI.") {
+		t.Fatalf("Multi-Route pure-veto mode must append non-override traderPrompt as # Trader Directive, got:\n%s", mrSysDir)
+	}
+
+	p47SubEng.SetTraderPrompt("DISCRETIONARY_FULL_BASE_OVERRIDE", true)
+	p47Sys := p47SubEng.BuildSystemPrompt(1000, "balanced")
+	if !strings.Contains(p47Sys, "P47 H1 Pure Anomaly-Veto Filter") || strings.Contains(p47Sys, "DISCRETIONARY_FULL_BASE_OVERRIDE") {
+		t.Fatalf("P47 H1 pure-veto mode must ignore traderPromptOverride=true, got:\n%s", p47Sys)
+	}
+
+	// 4. Open-position symbols omitted from pure-veto prompts must NOT log false
+	//    "omitted from LLM decision array (implicit anomaly veto)" in VetoedDecisions.
+	cleanBars := makeCustomCompleted1hBars(evalH, 70, 100.0, 2.0, 2.0)
+	e2eCfg := store.GetDefaultStrategyConfig("en")
+	e2eCfg.CoinSource.P47H1Enabled = true
+	e2eCfg.RiskControl.P47ExitMode = true
+	e2eCfg.RiskControl.MaxPositions = 3
+	e2eCfg.RiskControl.MaxRiskPerTradePct = 1.5
+	e2eCfg.RiskControl.AltcoinMaxLeverage = 5
+	e2eCfg.RiskControl.AltcoinMaxPositionValueRatio = 1.0
+	e2eEng := NewStrategyEngine(&e2eCfg)
+	e2eEng.SetTraderPrompt("DISCRETIONARY_FULL_BASE_OVERRIDE", true)
+
+	openCand := P47H1Candidate{Symbol: "OPENUSDT", Direction: "long", EntryRefPrice: 100.0, ATR14_1h: 2.0, StopDistance: 4.0, StopLoss: 96.0, TriggerTime: evalH}
+	freshCand := P47H1Candidate{Symbol: "FRESHUSDT", Direction: "long", EntryRefPrice: 100.0, ATR14_1h: 2.0, StopDistance: 4.0, StopLoss: 96.0, TriggerTime: evalH}
+	e2eCtx := &Context{
+		CurrentTime: evalH.Format(time.RFC3339),
+		Account:     AccountInfo{TotalEquity: 1000.0, AvailableBalance: 800.0, PositionCount: 1},
+		Positions: []PositionInfo{
+			{Symbol: "OPENUSDT", Side: "long", EntryPrice: 98.0, MarkPrice: 100.0, Quantity: 2.0, Leverage: 5},
+		},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "OPENUSDT", Sources: []string{"p47_h1"}, BoardSide: "long", P47H1: &openCand},
+			{Symbol: "FRESHUSDT", Sources: []string{"p47_h1"}, BoardSide: "long", P47H1: &freshCand},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"OPENUSDT":  {Symbol: "OPENUSDT", CurrentPrice: 100.0, TimeframeData: map[string]*market.TimeframeSeriesData{"1h": {Timeframe: "1h", Klines: cleanBars, FullKlines: cleanBars, ATR14: 2.0}}},
+			"FRESHUSDT": {Symbol: "FRESHUSDT", CurrentPrice: 100.0, TimeframeData: map[string]*market.TimeframeSeriesData{"1h": {Timeframe: "1h", Klines: cleanBars, FullKlines: cleanBars, ATR14: 2.0}}},
+		},
+	}
+	aiStub := &stubPureVetoAIClient{
+		resp: `<reasoning>FRESHUSDT: PASS</reasoning><decision>[{"symbol":"FRESHUSDT","action":"open_long","leverage":2,"position_size_usd":50,"stop_loss":96,"take_profit":0,"confidence":85,"reasoning":"PASS: clean"}]</decision>`,
+	}
+	e2eDec, err := GetFullDecisionWithStrategy(e2eCtx, aiStub, e2eEng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy error: %v", err)
+	}
+	if len(e2eDec.VetoedDecisions) != 0 {
+		t.Fatalf("expected 0 VetoedDecisions (open position OPENUSDT was omitted from prompt), got %+v", e2eDec.VetoedDecisions)
+	}
+	if len(e2eDec.Decisions) != 1 || e2eDec.Decisions[0].Symbol != "FRESHUSDT" || e2eDec.Decisions[0].Leverage != 5 {
+		t.Fatalf("expected FRESHUSDT open_long kept with locked 5x leverage, got %+v", e2eDec.Decisions)
+	}
+	if strings.Contains(aiStub.lastSys, "DISCRETIONARY_FULL_BASE_OVERRIDE") {
+		t.Fatalf("expected pure-veto system prompt sent to AI instead of trader override")
 	}
 }

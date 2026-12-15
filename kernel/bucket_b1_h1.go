@@ -258,6 +258,7 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			QuoteVolume24h:         c.QuoteVolume24h,
 			OpenInterestValueUSD:   oiValBySym[c.Symbol],
 			FundingRate:            c.FundingRate,
+			FundingKnown:           true,
 			ExitMode:               store.RouteExitModeP47TimeSL,
 			TimeExitHours:          store.DefaultRouteTimeExitHours,
 			MakerEntry:             store.DefaultBucketMakerEntry(e.BucketID()),

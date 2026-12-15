@@ -837,7 +837,7 @@ func (e *StrategyEngine) selectP47H1Candidates() ([]CandidateCoin, error) {
 			LastPrice:    s.LastPrice,
 			QuoteVolume:  s.QuoteVolume,
 			FundingRate:  s.FundingRate,
-			FundingKnown: true,
+			FundingKnown: s.MarkPrice > 0,
 			FlowBuckets:  buckets,
 		})
 	}
@@ -930,6 +930,19 @@ func finalizeP47H1Candidates(ctx *Context, engine *StrategyEngine) {
 				coin.Symbol, meta.Direction, ReasonP47H1InvalidStopGeometry, meta.EntryRefPrice, meta.StopDistance, meta.StopLoss)
 			recordCandidateDrop(ctx, coin.Symbol, ReasonP47H1InvalidStopGeometry)
 			continue
+		}
+		if ctx.Account.TotalEquity > 0 {
+			minPositionSize := engine.GetConfig().RiskControl.MinPositionSize
+			if minPositionSize <= 0 {
+				minPositionSize = store.MinPositionSize
+			}
+			_, sizeUSD := engine.computeP47RecommendedSizing(coin.Symbol, meta.EntryRefPrice, meta.StopDistance, ctx.Account.TotalEquity)
+			if sizeUSD < minPositionSize {
+				logger.Infof("🚫 [P47-H1] suppressed %s (dir=%s): reason=risk_budget_below_min_size (size=%.2f < min=%.2f USDT)",
+					coin.Symbol, meta.Direction, sizeUSD, minPositionSize)
+				recordCandidateDrop(ctx, coin.Symbol, "risk_budget_below_min_size")
+				continue
+			}
 		}
 
 		if len(kept) >= store.MaxCandidateCoins {

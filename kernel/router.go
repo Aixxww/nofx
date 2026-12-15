@@ -871,7 +871,7 @@ func BuildRouteSymbolInputs(uData *localdata.RouteUniverseData) []RouteSymbolInp
 				PriceChange24hPct:    hr.PriceChangePct,
 				QuoteVolume24h:       hr.QuoteVolume,
 				FundingRate:          hr.FundingRate,
-				FundingKnown:         true,
+				FundingKnown:         hr.MarkPrice > 0,
 				OpenInterestBase:     hr.OpenInterest,
 				OpenInterestValueUSD: hr.OpenInterestVal,
 			}
@@ -902,7 +902,7 @@ func BuildRouteSymbolInputs(uData *localdata.RouteUniverseData) []RouteSymbolInp
 			PriceChange24hPct:    s.PriceChangePct,
 			QuoteVolume24h:       s.QuoteVolume,
 			FundingRate:          s.FundingRate,
-			FundingKnown:         true,
+			FundingKnown:         s.MarkPrice > 0,
 			OpenInterestBase:     s.OpenInterest,
 			OpenInterestValueUSD: s.OpenInterestVal,
 			HistorySnapshots:     histPts,
@@ -1264,6 +1264,27 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 				}
 				if sig.OpenInterestValueUSD == nil || *sig.OpenInterestValueUSD < minOI {
 					recordCandidateDrop(ctx, coin.Symbol, ReasonRouteOIMissingOrLow)
+					continue
+				}
+			}
+			if ctx.Account.TotalEquity > 0 {
+				minPositionSize := rc.MinPositionSize
+				if minPositionSize <= 0 {
+					minPositionSize = store.MinPositionSize
+				}
+				riskOverride := sig.RiskPctOverride
+				if riskOverride <= 0 {
+					if bcfg, hasCfg := cfg.CoinSource.Routes[strings.ToLower(strings.TrimSpace(sig.BucketID))]; hasCfg && bcfg.IsLive() {
+						tmpSig := sig
+						ApplyBucketConfigToSignal(&tmpSig, bcfg, rc)
+						riskOverride = tmpSig.RiskPctOverride
+					}
+				}
+				_, sizeUSD := engine.computeRouteRecommendedSizing(coin.Symbol, sig.EntryRefPrice, sig.StopDistance, ctx.Account.TotalEquity, riskOverride)
+				if sizeUSD < minPositionSize {
+					logger.Infof("🚫 [MultiRoute] suppressed %s (%s/%s): reason=risk_budget_below_min_size (size=%.2f < min=%.2f USDT)",
+						coin.Symbol, sig.BucketID, sig.Direction, sizeUSD, minPositionSize)
+					recordCandidateDrop(ctx, coin.Symbol, "risk_budget_below_min_size")
 					continue
 				}
 			}

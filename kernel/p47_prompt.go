@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"nofx/market"
+	"nofx/store"
 	"strings"
 	"time"
 )
@@ -80,23 +81,34 @@ func (e *StrategyEngine) buildP47VetoSystemPrompt(accountEquity float64) string 
 	sb.WriteString("]\n```\n")
 	sb.WriteString("</decision>\n")
 
-	if traderDirective := englishOnlyPromptSection(e.traderPrompt, "trader_directive"); traderDirective != "" {
-		sb.WriteString("\n# Trader Directive\n\n")
-		sb.WriteString(traderDirective)
-		sb.WriteString("\n")
+	if !e.traderPromptOverride {
+		if traderDirective := englishOnlyPromptSection(e.traderPrompt, "trader_directive"); traderDirective != "" {
+			sb.WriteString("\n# Trader Directive\n\n")
+			sb.WriteString(traderDirective)
+			sb.WriteString("\n")
+		}
 	}
 
 	return sb.String()
 }
 
-func (e *StrategyEngine) computeP47RecommendedSizing(symbol string, entryRef, stopDist, equity float64) (leverage int, sizeUSD float64) {
-	rc := e.config.RiskControl
-	isMajor := symbol == "BTCUSDT" || symbol == "ETHUSDT" || market.IsXyzDexAsset(symbol)
-	leverage = rc.AltcoinMaxLeverage
-	posRatio := rc.AltcoinMaxPositionValueRatio
+// computeDeterministicRouteOrP47Sizing computes the 100% code-owned leverage
+// and position notional (in USD) for pure-veto P47 H1 and Multi-Route opens.
+// Shared across candidate pre-prompt screening, prompt rendering, veto_mode="none"
+// deterministic synthesis, and validateDecisionForMode.
+func computeDeterministicRouteOrP47Sizing(
+	symbol string,
+	entryRef, stopDist, equity float64,
+	btcEthLeverage, altcoinLeverage int,
+	btcEthPosRatio, altcoinPosRatio float64,
+	minPositionSize, maxRiskPerTradePct, riskPctOverride float64,
+) (leverage int, sizeUSD float64) {
+	isMajor := market.IsBTCOrETH(symbol) || market.IsXyzDexAsset(symbol)
+	leverage = altcoinLeverage
+	posRatio := altcoinPosRatio
 	if isMajor {
-		leverage = rc.BTCETHMaxLeverage
-		posRatio = rc.BTCETHMaxPositionValueRatio
+		leverage = btcEthLeverage
+		posRatio = btcEthPosRatio
 	}
 	if leverage <= 0 {
 		leverage = 5
@@ -108,22 +120,36 @@ func (e *StrategyEngine) computeP47RecommendedSizing(symbol string, entryRef, st
 			posRatio = 1.0
 		}
 	}
-	minSize := rc.MinPositionSize
+	minSize := minPositionSize
 	if minSize <= 0 {
-		minSize = 12.0
+		minSize = store.MinPositionSize
 	}
 	if equity <= 0 {
 		return leverage, minSize
 	}
 	maxPosVal := equity * posRatio
-	if rc.MaxRiskPerTradePct > 0 && entryRef > 0 && stopDist > 0 {
-		riskNotional := equity * rc.MaxRiskPerTradePct / 100 / (stopDist/entryRef + riskFeeSlipBuffer)
+	effRiskPct := riskPctOverride
+	if effRiskPct <= 0 {
+		effRiskPct = maxRiskPerTradePct
+	}
+	if effRiskPct > 0 && entryRef > 0 && stopDist > 0 {
+		riskNotional := equity * effRiskPct / 100 / (stopDist/entryRef + riskFeeSlipBuffer)
 		sizeUSD = math.Min(maxPosVal, riskNotional)
 	} else {
 		sizeUSD = math.Min(maxPosVal, math.Max(minSize, equity*0.20))
 	}
 	sizeUSD = math.Floor(sizeUSD*100) / 100
 	return leverage, sizeUSD
+}
+
+func (e *StrategyEngine) computeP47RecommendedSizing(symbol string, entryRef, stopDist, equity float64) (leverage int, sizeUSD float64) {
+	rc := e.config.RiskControl
+	return computeDeterministicRouteOrP47Sizing(
+		symbol, entryRef, stopDist, equity,
+		rc.BTCETHMaxLeverage, rc.AltcoinMaxLeverage,
+		rc.BTCETHMaxPositionValueRatio, rc.AltcoinMaxPositionValueRatio,
+		rc.MinPositionSize, rc.MaxRiskPerTradePct, 0,
+	)
 }
 
 func (e *StrategyEngine) buildP47VetoUserPrompt(ctx *Context) string {
@@ -256,43 +282,12 @@ func (e *StrategyEngine) buildP47VetoUserPrompt(ctx *Context) string {
 
 func (e *StrategyEngine) computeRouteRecommendedSizing(symbol string, entryRef, stopDist, equity, riskPctOverride float64) (leverage int, sizeUSD float64) {
 	rc := e.config.RiskControl
-	isMajor := symbol == "BTCUSDT" || symbol == "ETHUSDT" || market.IsXyzDexAsset(symbol)
-	leverage = rc.AltcoinMaxLeverage
-	posRatio := rc.AltcoinMaxPositionValueRatio
-	if isMajor {
-		leverage = rc.BTCETHMaxLeverage
-		posRatio = rc.BTCETHMaxPositionValueRatio
-	}
-	if leverage <= 0 {
-		leverage = 5
-	}
-	if posRatio <= 0 {
-		if isMajor {
-			posRatio = 5.0
-		} else {
-			posRatio = 1.0
-		}
-	}
-	minSize := rc.MinPositionSize
-	if minSize <= 0 {
-		minSize = 12.0
-	}
-	if equity <= 0 {
-		return leverage, minSize
-	}
-	maxPosVal := equity * posRatio
-	effRiskPct := riskPctOverride
-	if effRiskPct <= 0 {
-		effRiskPct = rc.MaxRiskPerTradePct
-	}
-	if effRiskPct > 0 && entryRef > 0 && stopDist > 0 {
-		riskNotional := equity * effRiskPct / 100 / (stopDist/entryRef + riskFeeSlipBuffer)
-		sizeUSD = math.Min(maxPosVal, riskNotional)
-	} else {
-		sizeUSD = math.Min(maxPosVal, math.Max(minSize, equity*0.20))
-	}
-	sizeUSD = math.Floor(sizeUSD*100) / 100
-	return leverage, sizeUSD
+	return computeDeterministicRouteOrP47Sizing(
+		symbol, entryRef, stopDist, equity,
+		rc.BTCETHMaxLeverage, rc.AltcoinMaxLeverage,
+		rc.BTCETHMaxPositionValueRatio, rc.AltcoinMaxPositionValueRatio,
+		rc.MinPositionSize, rc.MaxRiskPerTradePct, riskPctOverride,
+	)
 }
 
 func (e *StrategyEngine) buildMultiRouteVetoSystemPrompt(accountEquity float64) string {
@@ -334,10 +329,12 @@ func (e *StrategyEngine) buildMultiRouteVetoSystemPrompt(accountEquity float64) 
 		exampleLev, exampleSize))
 	sb.WriteString("]\n```\n</decision>\n")
 
-	if traderDirective := englishOnlyPromptSection(e.traderPrompt, "trader_directive"); traderDirective != "" {
-		sb.WriteString("\n# Trader Directive\n\n")
-		sb.WriteString(traderDirective)
-		sb.WriteString("\n")
+	if !e.traderPromptOverride {
+		if traderDirective := englishOnlyPromptSection(e.traderPrompt, "trader_directive"); traderDirective != "" {
+			sb.WriteString("\n# Trader Directive\n\n")
+			sb.WriteString(traderDirective)
+			sb.WriteString("\n")
+		}
 	}
 	return sb.String()
 }

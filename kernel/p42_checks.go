@@ -271,8 +271,10 @@ func volumeRatio(completed []market.KlineBar) (float64, int) {
 }
 
 // formatComputedChecks renders the one-line checks block printed
-// under each candidate in the user prompt.
-func formatComputedChecks(c *primaryChecks) string {
+// under each candidate in the user prompt. When symmetricShortGates
+// is true (default false), 4h_short_aligned and 1h_short_aligned are
+// also rendered alongside 4h_aligned and 1h_aligned.
+func formatComputedChecks(c *primaryChecks, symmetricShortGates ...bool) string {
 	if c == nil || !c.OK {
 		return ""
 	}
@@ -286,8 +288,11 @@ func formatComputedChecks(c *primaryChecks) string {
 			}
 			return "no"
 		}
-		sb.WriteString(fmt.Sprintf(" | 4h_aligned = %s | 1h_aligned = %s | 1h dist_to_ema20 = %+.2f ATR | 1h RSI14 = %.1f",
-			yn(c.Aligned4h), yn(c.Aligned1h), c.Dist1hATR, c.RSI1h))
+		sb.WriteString(fmt.Sprintf(" | 4h_aligned = %s | 1h_aligned = %s", yn(c.Aligned4h), yn(c.Aligned1h)))
+		if len(symmetricShortGates) > 0 && symmetricShortGates[0] {
+			sb.WriteString(fmt.Sprintf(" | 4h_short_aligned = %s | 1h_short_aligned = %s", yn(c.ShortAligned4h), yn(c.ShortAligned1h)))
+		}
+		sb.WriteString(fmt.Sprintf(" | 1h dist_to_ema20 = %+.2f ATR | 1h RSI14 = %.1f", c.Dist1hATR, c.RSI1h))
 	}
 	if c.RoomKnown {
 		if c.RoomUnbounded {

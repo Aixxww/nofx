@@ -103,6 +103,7 @@ type RouteSignal struct {
 	QuoteVolume24h       float64  `json:"quote_volume_24h"`
 	OpenInterestValueUSD *float64 `json:"open_interest_value_usd,omitempty"`
 	FundingRate          float64  `json:"funding_rate"`
+	FundingKnown         bool     `json:"funding_known,omitempty"`
 	IsBreadthStorm       bool     `json:"is_breadth_storm,omitempty"`
 	ShadowSignalID       int64    `json:"shadow_signal_id,omitempty"`
 

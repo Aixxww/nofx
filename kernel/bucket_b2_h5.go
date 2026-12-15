@@ -330,6 +330,7 @@ func (e *B2H5Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			QuoteVolume24h:         curSnap.QuoteVolume24h,
 			OpenInterestValueUSD:   oiValPtr,
 			FundingRate:            fund,
+			FundingKnown:           curSnap.FundingKnown,
 			ExitMode:               store.RouteExitModeP47TimeSL,
 			TimeExitHours:          store.DefaultRouteTimeExitHours,
 			MakerEntry:             store.DefaultBucketMakerEntry(e.BucketID()),

@@ -268,6 +268,12 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 		return candidateMeta{}, false
 	}
+	openPosSymbols := make(map[string]bool, len(ctx.Positions))
+	for _, pos := range ctx.Positions {
+		if trimmed := strings.TrimSpace(pos.Symbol); trimmed != "" {
+			openPosSymbols[market.Normalize(trimmed)] = true
+		}
+	}
 	var p47Cands []P47H1Candidate
 	var p47CandLookup func(string) (*P47H1Candidate, bool)
 	if engineConfig.CoinSource.P47H1Enabled && !engineConfig.CoinSource.MultiRouteEnabled {
@@ -275,8 +281,12 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		for i := range ctx.CandidateCoins {
 			if ctx.CandidateCoins[i].P47H1 != nil {
 				cp := *ctx.CandidateCoins[i].P47H1
+				normSym := market.Normalize(cp.Symbol)
+				if openPosSymbols[normSym] {
+					continue
+				}
 				p47Cands = append(p47Cands, cp)
-				p47BySym[market.Normalize(cp.Symbol)] = &cp
+				p47BySym[normSym] = &cp
 			}
 		}
 		p47CandLookup = func(symbol string) (*P47H1Candidate, bool) {
@@ -291,7 +301,11 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		for i := range ctx.CandidateCoins {
 			if ctx.CandidateCoins[i].Route != nil {
 				cp := *ctx.CandidateCoins[i].Route.Clone()
-				routeBySym[market.Normalize(cp.Symbol)] = &cp
+				normSym := market.Normalize(cp.Symbol)
+				if openPosSymbols[normSym] {
+					continue
+				}
+				routeBySym[normSym] = &cp
 				if !strings.EqualFold(cp.VetoMode, store.RouteVetoModeNone) {
 					routeCands = append(routeCands, cp)
 				}

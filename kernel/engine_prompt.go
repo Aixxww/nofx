@@ -29,18 +29,24 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	// entirely, so the two prompt paths applied different contracts).
 	// A non-English override is dropped — loudly, via the helper's log —
 	// and the standard build below runs instead of an empty prompt.
+	if e.config != nil && e.config.CoinSource.MultiRouteEnabled {
+		if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
+			logger.Warnf("Ignoring trader_prompt_override in Multi-Route pure-veto mode; pure-veto system prompt contract takes precedence")
+		}
+		return e.buildMultiRouteVetoSystemPrompt(accountEquity)
+	}
+	if e.config != nil && e.config.CoinSource.P47H1Enabled {
+		if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
+			logger.Warnf("Ignoring trader_prompt_override in P47 H1 pure-veto mode; pure-veto system prompt contract takes precedence")
+		}
+		return e.buildP47VetoSystemPrompt(accountEquity)
+	}
+
 	if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
 		if filtered := englishOnlyPromptSection(e.traderPrompt, "trader_prompt_override"); filtered != "" {
 			return filtered
 		}
 		logger.Warnf("Trader prompt override was dropped by the English-only filter; falling back to the generated system prompt")
-	}
-
-	if e.config != nil && e.config.CoinSource.MultiRouteEnabled {
-		return e.buildMultiRouteVetoSystemPrompt(accountEquity)
-	}
-	if e.config != nil && e.config.CoinSource.P47H1Enabled {
-		return e.buildP47VetoSystemPrompt(accountEquity)
 	}
 
 	var sb strings.Builder
@@ -173,8 +179,12 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	sb.WriteString("# 🧭 Decision Discipline\n\n")
 	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
 	sb.WriteString("2. \"Marginal\", \"close enough\", \"early recovery\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure, timeframe alignment, OI). Do not talk yourself past a failed hard condition, and never trade around one by cutting size.\n")
-	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its 14-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries: a quiet bar (ratio < 1.0) while price pulls back toward EMA20 is the healthy shape of a pullback — do NOT treat it as a failed condition and do NOT halve size for it. A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries: a tight post-breakout consolidation holding above the breakout level on quiet/normal volume (ratio < 1.0) is healthy — no penalty; a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5); a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail; a bar in the 1.0-1.5 band is NOT breakout confirmation (see rule 4). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
-	sb.WriteString("4. Chasing guard (HARD): if the volume ratio is between 1.0 and 1.5 AND price is extended above EMA20 (dist_to_ema20 > +0.5 ATR, or the last completed bar closed green pushing farther away from EMA20), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime (31% positive at both 1h and 4h). The kernel rejects such opens outright; do not submit them. Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n")
+	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its up-to-20-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries (trend_continuation): a truly quiet bar (ratio < 0.6) while price pulls back toward EMA20 is the healthy shape of a pullback (0 pts, no penalty) — do NOT treat it as a failed condition and do NOT halve size for it; constructive right-side advance near EMA20 (1.0 <= ratio < 1.5 with dist_to_ema20 <= +0.5 ATR) or rising expansion (ratio >= 1.5) earns +5 pts; weak stagnant churn (0.6 <= ratio < 1.0) is a soft fail (-5 pts). A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries (strong_breakout): a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5) (+5 pts); constructive participation (1.0 <= ratio < 1.5) earns +3 pts (no soft fail, though NOT breakout confirmation — see rule 4 when extended); weak churn (0.6 <= ratio < 1.0) or a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail (-5 pts). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
+	chasingEnforcement := "Do not submit such chasing opens."
+	if riskControl.P43HardGates {
+		chasingEnforcement = "The kernel rejects such opens outright; do not submit them."
+	}
+	sb.WriteString(fmt.Sprintf("4. Chasing guard (HARD): if the volume ratio is between 1.0 and 1.5 AND price is extended above EMA20 (dist_to_ema20 > +0.5 ATR, or the last completed bar closed green pushing farther away from EMA20), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime (31%% positive at both 1h and 4h). %s Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n", chasingEnforcement))
 	sb.WriteString("5. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
 	// P42.1: the conditional items use a running counter (enabling
 	// only one guard must not print a gapped list like 1,2,3,4,7)
@@ -221,6 +231,10 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 			sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED, not priced. H7 is NOT kernel-gated: PRICING MODE governs the structural stop (size priced by the structural risk distance, floored at the ATR distance when configured, trimmed to the risk budget). Rule 5 applies in spirit: place the stop at the structural point when you can.\n", disciplineNo))
 		}
 		disciplineNo++
+		if riskControl.SymmetricShortGates {
+			sb.WriteString(fmt.Sprintf("%d. SYMMETRIC FUNDING & SHORT HARD GATES (G-S2 / G-S3, kernel): funding must be known (fail-closed) with open_long rejected at funding_rate >= +0.05%% and open_short rejected at funding_rate <= -0.05%% (G-S2); every open_short is ALSO validated in code against symmetric short H-rules using the printed Computed checks (G-S3: board hygiene H1-S, 4h_short_aligned = yes and 1h_short_aligned = yes requiring price < EMA20 < EMA50 H2-S, primary dist_to_ema20 in [-1.8, +0.8] ATR H3-S, 1h dist_to_ema20 >= -2.5 ATR and 1h RSI14 >= 22 H4-S, OI participation H5-S, short volume-chasing block [1.0, 1.5) when dist_to_ema20 < -0.5 ATR H6-S, extreme negative funding H8-S) — any violation is REJECTED.\n", disciplineNo))
+			disciplineNo++
+		}
 	} else if riskControl.GuardPricingMode {
 		// P42.3: pricing mode replaces the structural/R:R vetoes with
 		// risk pricing. The model must know fitting a stop inward no
@@ -235,6 +249,13 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	}
 	if riskControl.P43HardGates && !riskControl.GuardPricingMode {
 		sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED. (H7 — structural stop and R:R — follows the structural-stop and R:R rules above, not the P43 gates.) Do not submit opens that fail any gated H-rule.\n", disciplineNo))
+		disciplineNo++
+		if riskControl.SymmetricShortGates {
+			sb.WriteString(fmt.Sprintf("%d. SYMMETRIC FUNDING & SHORT HARD GATES (G-S2 / G-S3, kernel): funding must be known (fail-closed) with open_long rejected at funding_rate >= +0.05%% and open_short rejected at funding_rate <= -0.05%% (G-S2); every open_short is ALSO validated in code against symmetric short H-rules using the printed Computed checks (G-S3: board hygiene H1-S, 4h_short_aligned = yes and 1h_short_aligned = yes requiring price < EMA20 < EMA50 H2-S, primary dist_to_ema20 in [-1.8, +0.8] ATR H3-S, 1h dist_to_ema20 >= -2.5 ATR and 1h RSI14 >= 22 H4-S, OI participation H5-S, short volume-chasing block [1.0, 1.5) when dist_to_ema20 < -0.5 ATR H6-S, extreme negative funding H8-S) — any violation is REJECTED.\n", disciplineNo))
+			disciplineNo++
+		}
+	} else if !riskControl.P43HardGates && riskControl.SymmetricShortGates {
+		sb.WriteString(fmt.Sprintf("%d. SYMMETRIC FUNDING GATE (G-S2, kernel): funding must be known (fail-closed); open_long is REJECTED when funding_rate >= +0.05%% and open_short is REJECTED when funding_rate <= -0.05%%.\n", disciplineNo))
 		disciplineNo++
 	}
 	sb.WriteString("\n")
@@ -414,10 +435,9 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	}
 
 	if singleSymbol {
-		// One symbol — pick the higher of the two configured ratios so the
-		// limit isn't accidentally clamped to the altcoin cap for a stock.
+		isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
 		ratio := altcoinPosValueRatio
-		if btcEthPosValueRatio > ratio {
+		if isMajor {
 			ratio = btcEthPosValueRatio
 		}
 		maxVal := accountEquity * ratio
@@ -448,8 +468,9 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	}
 
 	if singleSymbol {
+		isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
 		lev := riskControl.AltcoinMaxLeverage
-		if riskControl.BTCETHMaxLeverage > lev {
+		if isMajor {
 			lev = riskControl.BTCETHMaxLeverage
 		}
 		if zh {
@@ -479,6 +500,13 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	if riskControl.P43HardGates {
 		sb.WriteString("- P43 Entry Gates (long opens, kernel-validated against the printed Computed checks): board/pattern hygiene (H1), 4h+1h EMA alignment (H2), primary-timeframe extension bounds (H3), 1h extension/RSI ceilings (H4), OI participation (H5), volume-chasing block (H6), extreme-funding cap (H8). H7 (structural stop / R:R) is NOT kernel-gated — it is priced under PRICING MODE above.\n")
 	}
+	if riskControl.SymmetricShortGates {
+		if riskControl.P43HardGates {
+			sb.WriteString("- Symmetric Funding & Short Entry Gates (G-S2 / G-S3, kernel-validated against Computed checks): fail-closed funding gate (G-S2: funding must be known; open_long rejected at >= +0.05%, open_short rejected at <= -0.05%) and symmetric short hard gates (G-S3: board hygiene H1-S, 4h_short_aligned + 1h_short_aligned price < EMA20 < EMA50 H2-S, primary dist_to_ema20 [-1.8, +0.8] ATR H3-S, 1h dist_to_ema20 >= -2.5 ATR & 1h RSI14 >= 22 H4-S, OI participation H5-S, short volume-chasing block H6-S, extreme negative funding H8-S).\n")
+		} else {
+			sb.WriteString("- Symmetric Funding Safety Gate (G-S2, kernel-validated): fail-closed funding check; open_long rejected when funding_rate >= +0.05% and open_short rejected when funding_rate <= -0.05%.\n")
+		}
+	}
 	if zh {
 		sb.WriteString(fmt.Sprintf("- Min Confidence: ≥%d to open position\n\n", riskControl.MinConfidence))
 	} else {
@@ -495,9 +523,10 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 	// Position sizing guidance
 	exampleRatio := btcEthPosValueRatio
 	if singleSymbol {
-		exampleRatio = altcoinPosValueRatio
-		if btcEthPosValueRatio > exampleRatio {
+		if market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol) {
 			exampleRatio = btcEthPosValueRatio
+		} else {
+			exampleRatio = altcoinPosValueRatio
 		}
 	}
 	if zh {
@@ -545,11 +574,16 @@ func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio f
 	// is single-symbol. Falls back to the legacy BTC/ETH two-line example
 	// only for multi-symbol strategies that genuinely have BTC/ETH on tap.
 	if singleSymbol {
+		isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
 		lev := riskControl.AltcoinMaxLeverage
-		if riskControl.BTCETHMaxLeverage > lev {
-			lev = riskControl.BTCETHMaxLeverage
+		ratio := riskControl.AltcoinMaxPositionValueRatio
+		if ratio <= 0 {
+			ratio = 1.0
 		}
-		ratio := btcEthPosValueRatio // already chosen as the larger above when single-symbol
+		if isMajor {
+			lev = riskControl.BTCETHMaxLeverage
+			ratio = btcEthPosValueRatio
+		}
 		size := accountEquity * ratio
 		// P32/#9: the example must carry plausible NON-ZERO SL/TP/risk —
 		// the validator rejects any open with stop_loss/take_profit ≤ 0,
@@ -863,7 +897,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		if e.config != nil && e.config.CoinSource.AI500FunnelEnabled {
 			populateFunnelRoomCheck(marketData, checks, coin.BoardSide)
 		}
-		if line := formatComputedChecks(checks); line != "" {
+		if line := formatComputedChecks(checks, e.config != nil && e.config.RiskControl.SymmetricShortGates); line != "" {
 			sb.WriteString(line)
 		}
 

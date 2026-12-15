@@ -220,8 +220,11 @@ func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 	// structural stop and the R:R stay with the P42 guard block —
 	// priced under guard pricing mode, hard only when pricing is
 	// off and the structural-stop switch is on.
-	// H8: extreme positive funding against longs.
-	if checks.FundingKnown && checks.FundingRate >= p43FundingMax {
+	// H8: extreme positive funding against longs (fail-closed when funding unknown).
+	if !checks.FundingKnown || math.IsNaN(checks.FundingRate) || math.IsInf(checks.FundingRate, 0) {
+		return fmt.Errorf("cannot verify P43 H8 funding gate for %s: funding unknown, rejecting long open (fail-closed)", d.Symbol)
+	}
+	if checks.FundingRate >= p43FundingMax {
 		return fmt.Errorf("%s funding rate %.4f%% is extreme against longs, rejecting open (P43 H8)", d.Symbol, checks.FundingRate*100)
 	}
 	return nil
@@ -244,7 +247,7 @@ func validateSymmetricFundingGate(d *Decision, route *RouteSignal, gates decisio
 			fundingRate = checks.FundingRate
 		}
 	}
-	if !fundingKnown && route != nil && !math.IsNaN(route.FundingRate) && !math.IsInf(route.FundingRate, 0) {
+	if !fundingKnown && route != nil && route.FundingKnown && !math.IsNaN(route.FundingRate) && !math.IsInf(route.FundingRate, 0) {
 		fundingKnown = true
 		fundingRate = route.FundingRate
 	}
@@ -351,6 +354,18 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 
 	if !validActions[d.Action] {
 		return fmt.Errorf("invalid action: %s", d.Action)
+	}
+
+	if d.Action == "open_long" || d.Action == "open_short" || d.Action == "close_long" || d.Action == "close_short" {
+		trimmedSym := strings.TrimSpace(d.Symbol)
+		upperSym := strings.ToUpper(trimmedSym)
+		norm := ""
+		if trimmedSym != "" {
+			norm = market.Normalize(trimmedSym)
+		}
+		if trimmedSym == "" || upperSym == "ALL" || norm == "" || norm == "ALL" || norm == "ALLUSDT" || norm == "USDT" || strings.EqualFold(norm, "xyz:ALL") {
+			return fmt.Errorf("invalid symbol %q for action %s: concrete trading symbol required", d.Symbol, d.Action)
+		}
 	}
 
 	if ((gates.p47H1Mode && gates.p47ExitMode) || gates.routeMode) && (d.Action == "close_long" || d.Action == "close_short") {
@@ -467,56 +482,50 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		//     and the user's quick-trade flow shows them at the higher cap,
 		//     so the validator must match.
 		//   - Everything else is altcoin (1x equity by default).
+		isMajor := market.IsBTCOrETH(d.Symbol) || market.IsXyzDexAsset(d.Symbol)
 		maxLeverage := altcoinLeverage
 		posRatio := altcoinPosRatio
-		maxPositionValue := accountEquity * posRatio
-		isMajor := d.Symbol == "BTCUSDT" || d.Symbol == "ETHUSDT" || market.IsXyzDexAsset(d.Symbol)
 		if isMajor {
 			maxLeverage = btcEthLeverage
 			posRatio = btcEthPosRatio
-			maxPositionValue = accountEquity * posRatio
 		}
+		if posRatio <= 0 {
+			if isMajor {
+				posRatio = 5.0
+			} else {
+				posRatio = 1.0
+			}
+		}
+		maxPositionValue := accountEquity * posRatio
 
 		if gates.routeMode && routeCand != nil {
-			if d.Leverage <= 0 && maxLeverage > 0 {
-				d.Leverage = maxLeverage
-			}
-			effRiskPct := routeCand.RiskPctOverride
-			if effRiskPct <= 0 {
-				effRiskPct = gates.maxRiskPerTradePct
-			}
-			if d.PositionSizeUSD <= 0 && accountEquity > 0 {
-				if effRiskPct > 0 && routeCand.EntryRefPrice > 0 && routeCand.StopDistance > 0 {
-					d.PositionSizeUSD = math.Min(maxPositionValue, accountEquity*effRiskPct/100/(routeCand.StopDistance/routeCand.EntryRefPrice+riskFeeSlipBuffer))
-				} else {
-					fallbackMin := gates.minPositionSize
-					if fallbackMin <= 0 {
-						fallbackMin = store.MinPositionSize
-					}
-					d.PositionSizeUSD = math.Min(maxPositionValue, math.Max(fallbackMin, accountEquity*0.20))
-				}
+			origLev, origSize := d.Leverage, d.PositionSizeUSD
+			d.Leverage, d.PositionSizeUSD = computeDeterministicRouteOrP47Sizing(
+				d.Symbol, routeCand.EntryRefPrice, routeCand.StopDistance, accountEquity,
+				btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio,
+				gates.minPositionSize, gates.maxRiskPerTradePct, routeCand.RiskPctOverride,
+			)
+			if origLev != d.Leverage || math.Abs(origSize-d.PositionSizeUSD) > 1e-6 {
+				d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s pure-veto deterministic sizing locked (%s): size %.2f -> %.2f USDT, leverage %d -> %dx",
+					d.Action, d.Symbol, routeCand.BucketID, origSize, d.PositionSizeUSD, origLev, d.Leverage))
 			}
 		} else if gates.p47H1Mode && h1Cand != nil {
-			if d.Leverage <= 0 && maxLeverage > 0 {
-				d.Leverage = maxLeverage
-			}
-			if d.PositionSizeUSD <= 0 && accountEquity > 0 {
-				if gates.maxRiskPerTradePct > 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
-					d.PositionSizeUSD = math.Min(maxPositionValue, accountEquity*gates.maxRiskPerTradePct/100/(h1Cand.StopDistance/h1Cand.EntryRefPrice+riskFeeSlipBuffer))
-				} else {
-					fallbackMin := gates.minPositionSize
-					if fallbackMin <= 0 {
-						fallbackMin = store.MinPositionSize
-					}
-					d.PositionSizeUSD = math.Min(maxPositionValue, math.Max(fallbackMin, accountEquity*0.20))
-				}
+			origLev, origSize := d.Leverage, d.PositionSizeUSD
+			d.Leverage, d.PositionSizeUSD = computeDeterministicRouteOrP47Sizing(
+				d.Symbol, h1Cand.EntryRefPrice, h1Cand.StopDistance, accountEquity,
+				btcEthLeverage, altcoinLeverage, btcEthPosRatio, altcoinPosRatio,
+				gates.minPositionSize, gates.maxRiskPerTradePct, 0,
+			)
+			if origLev != d.Leverage || math.Abs(origSize-d.PositionSizeUSD) > 1e-6 {
+				d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s pure-veto deterministic sizing locked (p47_h1): size %.2f -> %.2f USDT, leverage %d -> %dx",
+					d.Action, d.Symbol, origSize, d.PositionSizeUSD, origLev, d.Leverage))
 			}
 		}
 
 		if d.Leverage <= 0 {
 			return fmt.Errorf("leverage must be greater than 0: %d", d.Leverage)
 		}
-		if d.Leverage > maxLeverage {
+		if maxLeverage > 0 && d.Leverage > maxLeverage {
 			logger.Infof("⚠️  [Leverage Fallback] %s leverage exceeded (%dx > %dx), auto-adjusting to limit %dx",
 				d.Symbol, d.Leverage, maxLeverage, maxLeverage)
 			d.Leverage = maxLeverage
@@ -539,18 +548,6 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		}
 		if d.PositionSizeUSD < minPositionSize {
 			return fmt.Errorf("%s opening amount too small (%.2f USDT), must be ≥%.2f USDT (strategy min_position_size)", d.Symbol, d.PositionSizeUSD, minPositionSize)
-		}
-
-		tolerance := maxPositionValue * 0.01
-		if d.PositionSizeUSD > maxPositionValue+tolerance {
-			switch {
-			case d.Symbol == "BTCUSDT" || d.Symbol == "ETHUSDT":
-				return fmt.Errorf("BTC/ETH single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
-			case market.IsXyzDexAsset(d.Symbol):
-				return fmt.Errorf("%s position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", d.Symbol, maxPositionValue, posRatio, d.PositionSizeUSD)
-			default:
-				return fmt.Errorf("altcoin single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
-			}
 		}
 		if d.StopLoss <= 0 {
 			return fmt.Errorf("stop loss must be greater than 0")
@@ -594,39 +591,10 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 		}
 
-		// Multi-route & P47 H1 risk-budget sizing on the locked 2.0*ATR14(1h) stop distance,
-		// gating around legacy 15m swing/ATR structural checks without editing them.
-		if gates.routeMode && routeCand != nil {
-			effRiskPct := routeCand.RiskPctOverride
-			if effRiskPct <= 0 {
-				effRiskPct = gates.maxRiskPerTradePct
-			}
-			if effRiskPct > 0 && routeCand.EntryRefPrice > 0 && routeCand.StopDistance > 0 {
-				maxNotional := accountEquity * effRiskPct / 100 / (routeCand.StopDistance/routeCand.EntryRefPrice + riskFeeSlipBuffer)
-				if d.PositionSizeUSD > maxNotional {
-					if maxNotional < minPositionSize {
-						return fmt.Errorf("%s route %s risk budget %.2f%% of equity allows at most %.2f USDT at stop distance, below minimum %.2f USDT",
-							d.Symbol, routeCand.BucketID, effRiskPct, maxNotional, minPositionSize)
-					}
-					logger.Infof("✂️  [MultiRoute Risk Budget Trim] %s (%s) size %.2f trimmed to %.2f USDT (%.2f%% equity risk at 1R=%.2f%%)",
-						d.Symbol, routeCand.BucketID, d.PositionSizeUSD, maxNotional, effRiskPct, (routeCand.StopDistance/routeCand.EntryRefPrice)*100)
-					d.PositionSizeUSD = maxNotional
-				}
-			}
-		} else if gates.p47H1Mode && h1Cand != nil {
-			if gates.maxRiskPerTradePct > 0 && h1Cand.EntryRefPrice > 0 && h1Cand.StopDistance > 0 {
-				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (h1Cand.StopDistance/h1Cand.EntryRefPrice + riskFeeSlipBuffer)
-				if d.PositionSizeUSD > maxNotional {
-					if maxNotional < minPositionSize {
-						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at H1 stop distance, below minimum %.2f USDT",
-							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
-					}
-					logger.Infof("✂️  [P47 Risk Budget Trim] %s size %.2f trimmed to %.2f USDT (%.1f%% equity risk at 1R=%.2f%%)",
-						d.Symbol, d.PositionSizeUSD, maxNotional, gates.maxRiskPerTradePct, (h1Cand.StopDistance/h1Cand.EntryRefPrice)*100)
-					d.PositionSizeUSD = maxNotional
-				}
-			}
-		} else if gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
+		// Discretionary P42 execution guards & risk-budget sizing run BEFORE the
+		// maxPositionValue hard-rejection check so an oversized proposal that trims
+		// cleanly into the stop-risk budget is trimmed rather than dropped.
+		if !gates.routeMode && !gates.p47H1Mode && (gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode) {
 			entryPrice, ok := 0.0, false
 			if gates.priceOf != nil {
 				entryPrice, ok = gates.priceOf(d.Symbol)
@@ -725,6 +693,19 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 				}
 			}
 		}
+
+		tolerance := maxPositionValue * 0.01
+		if accountEquity > 0 && d.PositionSizeUSD > maxPositionValue+tolerance {
+			switch {
+			case market.IsBTCOrETH(d.Symbol):
+				return fmt.Errorf("BTC/ETH single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
+			case market.IsXyzDexAsset(d.Symbol):
+				return fmt.Errorf("%s position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", d.Symbol, maxPositionValue, posRatio, d.PositionSizeUSD)
+			default:
+				return fmt.Errorf("altcoin single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
+			}
+		}
+
 		if gates.p47ExitMode || (gates.routeMode && routeCand != nil && routeCand.ExitMode == store.RouteExitModeP47TimeSL) {
 			// P47 / Multi-route right-tail exit mode: validated exit is 1R stop-loss + 12h
 			// time exit with NO take-profit cap.

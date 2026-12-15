@@ -161,6 +161,7 @@ func TestParseFullDecisionResponse_DuplicateSymbolFailsClosedToVeto(t *testing.T
 			StopLoss:      95.0,
 			StopDistance:  5.0,
 			ATR14_1h:      2.5,
+			FundingKnown:  true,
 		}
 		ethRoute := RouteSignal{
 			Symbol:        "ETHUSDT",
@@ -170,6 +171,7 @@ func TestParseFullDecisionResponse_DuplicateSymbolFailsClosedToVeto(t *testing.T
 			StopLoss:      1900.0,
 			StopDistance:  100.0,
 			ATR14_1h:      50.0,
+			FundingKnown:  true,
 		}
 		routes := []RouteSignal{solRoute, ethRoute}
 		bySym := map[string]*RouteSignal{

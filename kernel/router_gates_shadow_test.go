@@ -35,6 +35,7 @@ func makeTestSignal(bucketID, sym, dir string, evalHour time.Time) RouteSignal {
 		QuoteVolume24h:       30_000_000,
 		OpenInterestValueUSD: rf64p(12_000_000),
 		FundingRate:          0.0001,
+		FundingKnown:         true,
 		ExitMode:             store.RouteExitModeP47TimeSL,
 		TimeExitHours:        12.0,
 		MakerEntry:           true,
@@ -347,6 +348,7 @@ func TestSymmetricShortKernelGatesAndRouteLock(t *testing.T) {
 		StopLoss:             104.85,
 		OpenInterestValueUSD: rf64p(6_000_000),
 		FundingRate:          0.0001,
+		FundingKnown:         true,
 		ExitMode:             store.RouteExitModeP47TimeSL,
 		TimeExitHours:        12.0,
 		MakerEntry:           true,
@@ -746,4 +748,159 @@ func TestMergeDBCoverageTelemetryEqualEligibleTakesDBReady(t *testing.T) {
 	if got.CoverageCompromised {
 		t.Fatalf("full coverage must not be compromised: %+v", got)
 	}
+}
+
+func TestGS2AndH8FundingGates_FailClosedWhenSnapshotMarkPriceZero(t *testing.T) {
+	evalH := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// 1. BuildRouteSymbolInputs derives FundingKnown from MarkPrice > 0 on both
+	//    current and historical snapshots (MarkPrice == 0 means /fapi/v1/premiumIndex missed).
+	uData := &localdata.RouteUniverseData{
+		Snapshots: []store.MarketSnapshot{
+			{
+				CapturedAt:  evalH.Add(-time.Minute),
+				Symbol:      "BROKENFUNDUSDT",
+				LastPrice:   100.0,
+				MarkPrice:   0.0, // premiumIndex missed -> FundingRate defaulted to 0.0!
+				QuoteVolume: 30_000_000,
+				FundingRate: 0.0,
+			},
+			{
+				CapturedAt:  evalH.Add(-time.Minute),
+				Symbol:      "VALIDFUNDUSDT",
+				LastPrice:   100.0,
+				MarkPrice:   100.02, // premiumIndex succeeded
+				QuoteVolume: 30_000_000,
+				FundingRate: 0.0,
+			},
+		},
+		HistoryBySymbol: map[string][]store.MarketSnapshot{
+			"BROKENFUNDUSDT": {
+				{CapturedAt: evalH.Add(-4 * time.Hour), Symbol: "BROKENFUNDUSDT", LastPrice: 95.0, MarkPrice: 0.0, FundingRate: 0.0},
+			},
+			"VALIDFUNDUSDT": {
+				{CapturedAt: evalH.Add(-4 * time.Hour), Symbol: "VALIDFUNDUSDT", LastPrice: 95.0, MarkPrice: 95.01, FundingRate: 0.0},
+			},
+		},
+	}
+	symInputs := BuildRouteSymbolInputs(uData)
+	if len(symInputs) != 2 {
+		t.Fatalf("expected 2 RouteSymbolInputs, got %d", len(symInputs))
+	}
+	if symInputs[0].FundingKnown || symInputs[0].HistorySnapshots[0].FundingKnown {
+		t.Fatalf("MarkPrice==0 snapshot must set FundingKnown=false, got cur=%v hist=%v",
+			symInputs[0].FundingKnown, symInputs[0].HistorySnapshots[0].FundingKnown)
+	}
+	if !symInputs[1].FundingKnown || !symInputs[1].HistorySnapshots[0].FundingKnown {
+		t.Fatalf("MarkPrice>0 snapshot must set FundingKnown=true, got cur=%v hist=%v",
+			symInputs[1].FundingKnown, symInputs[1].HistorySnapshots[0].FundingKnown)
+	}
+
+	// 2. selectP47H1Candidates derives FundingKnown: s.MarkPrice > 0, suppressing
+	//    MarkPrice==0 snapshots (instead of treating 0-defaulted funding as <= 0 LONG funding).
+	tmpDir := t.TempDir()
+	st, err := store.New(filepath.Join(tmpDir, "p47_mark0.db"))
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+	md := st.MarketData()
+
+	if err := md.SaveSnapshots([]store.MarketSnapshot{
+		{
+			CapturedAt:  evalH.Add(-time.Minute),
+			Symbol:      "BROKENFUNDUSDT",
+			LastPrice:   100.0,
+			MarkPrice:   0.0, // broken premiumIndex
+			QuoteVolume: 35_000_000,
+			FundingRate: 0.0,
+		},
+		{
+			CapturedAt:  evalH.Add(-time.Minute),
+			Symbol:      "VALIDFUNDUSDT",
+			LastPrice:   100.0,
+			MarkPrice:   100.05, // valid premiumIndex
+			QuoteVolume: 35_000_000,
+			FundingRate: 0.0,
+		},
+	}); err != nil {
+		t.Fatalf("save snapshots: %v", err)
+	}
+	var flowRows []store.FlowStatsSnapshot
+	for i := 0; i < 48; i++ {
+		ts := evalH.Add(-time.Duration(i+1) * 5 * time.Minute).Unix()
+		nf := 10_000.0
+		flowRows = append(flowRows,
+			store.FlowStatsSnapshot{Exchange: "binance", Symbol: "BROKENFUNDUSDT", Ts: ts, NetFlowQuote: &nf},
+			store.FlowStatsSnapshot{Exchange: "binance", Symbol: "VALIDFUNDUSDT", Ts: ts, NetFlowQuote: &nf},
+		)
+	}
+	if err := md.SaveFlowStats(flowRows, store.FlowStatsComputedColumns); err != nil {
+		t.Fatalf("save flow: %v", err)
+	}
+	gls, tls := 0.90, 1.35 // +0.45 >= 0.30 LONG H1 divergence
+	if err := md.SaveFlowStats([]store.FlowStatsSnapshot{
+		{Exchange: "binance", Symbol: "BROKENFUNDUSDT", Ts: evalH.Add(-5 * time.Minute).Unix(), GlobalLSAccount: &gls, TopLSPosition: &tls},
+		{Exchange: "binance", Symbol: "VALIDFUNDUSDT", Ts: evalH.Add(-5 * time.Minute).Unix(), GlobalLSAccount: &gls, TopLSPosition: &tls},
+	}, store.FlowStatsCoreOfficialColumns); err != nil {
+		t.Fatalf("save LS: %v", err)
+	}
+
+	p47Cfg := store.GetDefaultStrategyConfig("en")
+	p47Cfg.CoinSource.P47H1Enabled = true
+	p47Eng := NewStrategyEngine(&p47Cfg)
+	p47Eng.board = localdata.NewProvider(md)
+	p47Eng.ensureP47State().nowFunc = func() time.Time { return evalH.Add(10 * time.Second) }
+
+	h1Cands, err := p47Eng.selectP47H1Candidates()
+	if err != nil {
+		t.Fatalf("selectP47H1Candidates: %v", err)
+	}
+	if len(h1Cands) != 1 || h1Cands[0].Symbol != "VALIDFUNDUSDT" {
+		t.Fatalf("expected only VALIDFUNDUSDT (MarkPrice>0) admitted and BROKENFUNDUSDT (MarkPrice==0) rejected, got %+v", h1Cands)
+	}
+
+	// 3. validateSymmetricFundingGate (G-S2) fails closed when live checks.FundingKnown == false
+	//    AND route.FundingKnown == false (even if route.FundingRate == 0.0!).
+	unmeasuredRoute := makeTestSignal(store.BucketIDP47H1, "BROKENFUNDUSDT", "long", evalH)
+	unmeasuredRoute.FundingRate = 0.0
+	unmeasuredRoute.FundingKnown = false
+
+	gs2Gates := decisionGateParams{
+		minPositionSize:     12.0,
+		maxRiskPerTradePct:  1.50,
+		symmetricShortGates: true,
+		routeMode:           true,
+		checksOf: func(string) *primaryChecks {
+			return &primaryChecks{OK: true, FundingKnown: false, FundingRate: 0.0}
+		},
+		routeCandidateOf: func(sym string) (*RouteSignal, bool) {
+			if sym == "BROKENFUNDUSDT" {
+				return &unmeasuredRoute, true
+			}
+			return nil, false
+		},
+	}
+	gs2Dec := Decision{Symbol: "BROKENFUNDUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 100}
+	err = validateDecision(&gs2Dec, 1000.0, 10, 5, 5.0, 1.0, gs2Gates)
+	if err == nil || !strings.Contains(err.Error(), "G-S2") || !strings.Contains(err.Error(), "fail-closed") {
+		t.Fatalf("expected G-S2 fail-closed rejection when both live checks and route lack FundingKnown, got %v", err)
+	}
+
+	// When route.FundingKnown == true, G-S2 honestly uses route.FundingRate as fallback.
+	measuredRoute := unmeasuredRoute
+	measuredRoute.FundingKnown = true
+	measuredRoute.FundingRate = -0.0001
+	gs2Gates.routeCandidateOf = func(string) (*RouteSignal, bool) { return &measuredRoute, true }
+	gs2Pass := Decision{Symbol: "BROKENFUNDUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 100}
+	if err := validateDecision(&gs2Pass, 1000.0, 10, 5, 5.0, 1.0, gs2Gates); err != nil {
+		t.Fatalf("expected G-S2 to accept measured route.FundingKnown=true fallback, got %v", err)
+	}
+
+	// 4. validateP43LongGates (P43 H8) fails closed when checks.FundingKnown == false
+	//    even when symmetricShortGates == false (matching validateP43ShortGates).
+	unknownLongChecks := p43Checks()
+	unknownLongChecks.FundingKnown = false
+	unknownLongChecks.FundingRate = 0.0
+	p43WantReject(t, "P43 H8 unknown funding", p43Gates(unknownLongChecks), "H8")
 }
