@@ -1,8 +1,14 @@
 package mcp
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -443,4 +449,212 @@ func findSubstring(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestMCPClient_VendorPrefixedReasoningModelTruncationAndClearsStaleUsage(t *testing.T) {
+	t.Run("default MaxTokens raised to 8192", func(t *testing.T) {
+		t.Setenv("AI_MAX_TOKENS", "")
+		cfg := DefaultConfig()
+		if cfg.MaxTokens != 8192 {
+			t.Fatalf("DefaultConfig().MaxTokens = %d, want 8192", cfg.MaxTokens)
+		}
+	})
+
+	t.Run("vendor-prefixed reasoning models omit temperature and keep max_tokens on non-OpenAI providers", func(t *testing.T) {
+		reasoningModels := []string{
+			"openai/o1-preview",
+			"openai/o3-mini",
+			"openai/o4-mini",
+			"openai/gpt-5.4",
+			"openai/gpt-6",
+			"deepseek/deepseek-reasoner",
+			"deepseek-reasoner",
+		}
+		for _, model := range reasoningModels {
+			if modelSupportsCustomTemperature(model) {
+				t.Fatalf("modelSupportsCustomTemperature(%q) = true, want false", model)
+			}
+			customClient := NewClient(
+				WithProvider(ProviderCustom),
+				WithModel(model),
+				WithMaxTokens(8192),
+			).(*Client)
+			body := customClient.BuildMCPRequestBody("sys", "usr")
+			if _, hasTemp := body["temperature"]; hasTemp {
+				t.Fatalf("ProviderCustom model %q must omit temperature, got %v", model, body["temperature"])
+			}
+			if body["max_tokens"] != 8192 {
+				t.Fatalf("ProviderCustom model %q must send max_tokens=8192, got %v", model, body["max_tokens"])
+			}
+			if _, hasMCT := body["max_completion_tokens"]; hasMCT {
+				t.Fatalf("ProviderCustom model %q must not send max_completion_tokens", model)
+			}
+		}
+
+		// Native ProviderOpenAI still uses max_completion_tokens and omits temperature for reasoning models.
+		openAIClient := NewClient(
+			WithProvider(ProviderOpenAI),
+			WithModel("o3-mini"),
+			WithMaxTokens(8192),
+		).(*Client)
+		oaiBody := openAIClient.BuildMCPRequestBody("sys", "usr")
+		if _, hasTemp := oaiBody["temperature"]; hasTemp {
+			t.Fatalf("ProviderOpenAI o3-mini must omit temperature")
+		}
+		if oaiBody["max_completion_tokens"] != 8192 {
+			t.Fatalf("ProviderOpenAI must send max_completion_tokens=8192, got %v", oaiBody["max_completion_tokens"])
+		}
+
+		// Non-reasoning vendor-prefixed models still include temperature.
+		if !modelSupportsCustomTemperature("openai/gpt-4o") || !modelSupportsCustomTemperature("deepseek/deepseek-chat") {
+			t.Fatalf("non-reasoning vendor-prefixed models should support custom temperature")
+		}
+	})
+
+	t.Run("finish_reason=length returns explicit truncation error when <decision> is incomplete", func(t *testing.T) {
+		c := NewClient(WithAPIKey("test-key"), WithMaxTokens(8192)).(*Client)
+
+		truncatedInsideDecision := []byte(`{
+			"choices": [{
+				"finish_reason": "length",
+				"message": {"content": "<reasoning>long analysis</reasoning>\n<decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\""}
+			}],
+			"usage": {"prompt_tokens": 1000, "completion_tokens": 8192, "total_tokens": 9192}
+		}`)
+		_, err := c.ParseMCPResponseFull(truncatedInsideDecision)
+		if err == nil || !strings.Contains(err.Error(), "LLM output truncated at max_tokens=8192 (finish_reason=length)") {
+			t.Fatalf("expected explicit truncation error, got: %v", err)
+		}
+
+		truncatedBeforeDecision := []byte(`{
+			"choices": [{
+				"finish_reason": "length",
+				"message": {"content": "<reasoning>exhausted budget before decision tag"}
+			}]
+		}`)
+		_, err = c.ParseMCPResponseFull(truncatedBeforeDecision)
+		if err == nil || !strings.Contains(err.Error(), "LLM output truncated at max_tokens=8192 (finish_reason=length)") {
+			t.Fatalf("expected truncation error when <decision> never reached, got: %v", err)
+		}
+
+		completeDecisionWithTrailingCut := []byte(`{
+			"choices": [{
+				"finish_reason": "length",
+				"message": {"content": "<reasoning>ok</reasoning><decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\"}]</decision>extra trailing prose"}
+			}]
+		}`)
+		resp, err := c.ParseMCPResponseFull(completeDecisionWithTrailingCut)
+		if err != nil {
+			t.Fatalf("complete <decision> block must not fail on trailing length finish_reason: %v", err)
+		}
+		if !strings.Contains(resp.Content, "<decision>") {
+			t.Fatalf("unexpected content: %q", resp.Content)
+		}
+	})
+
+	t.Run("clears stale LastUsage at entry to Call methods and retries stream_options 400 fallback", func(t *testing.T) {
+		var step atomic.Int32
+		var sawStreamOptions atomic.Bool
+		var sawRetryWithoutStreamOptions atomic.Bool
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var parsed map[string]any
+			_ = json.Unmarshal(body, &parsed)
+
+			switch step.Load() {
+			case 0:
+				// Call 1: normal JSON response with usage.
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"<decision>[]</decision>"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}}`)
+			case 1:
+				// Call 2: fails with HTTP 400 (non-retryable) -> stale usage from Call 1 must be cleared!
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"bad request"}}`)
+			case 2:
+				// Call 3: stream-only gateway that ALSO rejects stream_options with HTTP 400.
+				if parsed["stream"] != true {
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"msg":"Non-stream chat request is currently not supported"}`)
+					return
+				}
+				if _, hasOpts := parsed["stream_options"]; hasOpts {
+					sawStreamOptions.Store(true)
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"error":{"message":"unknown field stream_options"}}`)
+					return
+				}
+				sawRetryWithoutStreamOptions.Store(true)
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"<decision>[]</decision>\"},\"finish_reason\":\"stop\"}]}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(
+			WithProvider(ProviderCustom),
+			WithBaseURL(srv.URL),
+			WithAPIKey("test-key"),
+			WithModel("openai/o3-mini"),
+			WithHTTPClient(&http.Client{Timeout: 5 * time.Second}),
+			WithLogger(NewMockLogger()),
+		).(*Client)
+
+		// Step 0: CallWithMessages records usage.
+		if _, err := c.CallWithMessages("sys", "usr"); err != nil {
+			t.Fatalf("step 0 error: %v", err)
+		}
+		if u := c.LastUsage(); u == nil || u.TotalTokens != 120 {
+			t.Fatalf("expected TotalTokens=120 after step 0, got %+v", u)
+		}
+
+		// Step 1: CallWithMessages fails -> stale usage from step 0 must be nil.
+		step.Store(1)
+		if _, err := c.CallWithMessages("sys", "usr"); err == nil {
+			t.Fatal("expected step 1 error")
+		}
+		if u := c.LastUsage(); u != nil {
+			t.Fatalf("stale LastUsage leaked after failed CallWithMessages: %+v", u)
+		}
+
+		// Seed stale usage again and verify CallWithRequestFull clears it.
+		c.RecordUsage(TokenUsage{PromptTokens: 50, CompletionTokens: 50, TotalTokens: 100})
+		req := NewRequestBuilder().WithUserPrompt("usr").MustBuild()
+		if _, err := c.CallWithRequestFull(req); err == nil {
+			t.Fatal("expected CallWithRequestFull error")
+		}
+		if u := c.LastUsage(); u != nil {
+			t.Fatalf("stale LastUsage leaked after failed CallWithRequestFull: %+v", u)
+		}
+
+		// Seed stale usage again and verify CallWithRequestStream clears it.
+		c.RecordUsage(TokenUsage{PromptTokens: 50, CompletionTokens: 50, TotalTokens: 100})
+		if _, err := c.CallWithRequestStream(req, nil); err == nil {
+			t.Fatal("expected CallWithRequestStream error")
+		}
+		if u := c.LastUsage(); u != nil {
+			t.Fatalf("stale LastUsage leaked after failed CallWithRequestStream: %+v", u)
+		}
+
+		// Step 2: streaming fallback passes stream_options.include_usage=true,
+		// retries once without stream_options on HTTP 400, and leaves no stale usage
+		// when the SSE stream omits usage.
+		c.RecordUsage(TokenUsage{PromptTokens: 99, CompletionTokens: 1, TotalTokens: 100})
+		step.Store(2)
+		out, err := c.CallWithMessages("sys", "usr")
+		if err != nil {
+			t.Fatalf("step 2 streaming fallback error: %v", err)
+		}
+		if out != "<decision>[]</decision>" {
+			t.Fatalf("unexpected fallback output: %q", out)
+		}
+		if !sawStreamOptions.Load() || !sawRetryWithoutStreamOptions.Load() {
+			t.Fatalf("expected stream_options attempt followed by retry without stream_options: sawOpts=%v sawRetry=%v",
+				sawStreamOptions.Load(), sawRetryWithoutStreamOptions.Load())
+		}
+		if u := c.LastUsage(); u != nil {
+			t.Fatalf("expected nil usage when stream omitted usage (no stale 100 bleed), got %+v", u)
+		}
+	})
 }

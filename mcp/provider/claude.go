@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"nofx/mcp"
 )
@@ -91,12 +92,22 @@ func (c *ClaudeClient) BuildUrl() string {
 	return fmt.Sprintf("%s/messages", c.BaseURL)
 }
 
+func (c *ClaudeClient) effectiveMaxTokens(override *int) int {
+	if override != nil && *override > 0 {
+		return *override
+	}
+	if c.MaxTokens > 0 {
+		return c.MaxTokens
+	}
+	return 8192
+}
+
 // BuildMCPRequestBody builds the Anthropic wire format for the simple
 // CallWithMessages path (no tool support).
 func (c *ClaudeClient) BuildMCPRequestBody(systemPrompt, userPrompt string) map[string]any {
 	return map[string]any{
 		"model":      c.Model,
-		"max_tokens": c.MaxTokens,
+		"max_tokens": c.effectiveMaxTokens(nil),
 		"system":     systemPrompt,
 		"messages": []map[string]string{
 			{"role": "user", "content": userPrompt},
@@ -134,7 +145,7 @@ func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]
 	// ── 4. Assemble request body ──────────────────────────────────────────────
 	body := map[string]any{
 		"model":      req.Model,
-		"max_tokens": c.MaxTokens,
+		"max_tokens": c.effectiveMaxTokens(req.MaxTokens),
 		"system":     systemPrompt,
 		"messages":   anthropicMsgs,
 	}
@@ -237,13 +248,15 @@ func (c *ClaudeClient) ParseMCPResponse(body []byte) (string, error) {
 func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, error) {
 	var raw struct {
 		Content []struct {
-			Type  string          `json:"type"`
-			Text  string          `json:"text,omitempty"`
-			ID    string          `json:"id,omitempty"`
-			Name  string          `json:"name,omitempty"`
-			Input json.RawMessage `json:"input,omitempty"`
+			Type     string          `json:"type"`
+			Text     string          `json:"text,omitempty"`
+			Thinking string          `json:"thinking,omitempty"`
+			ID       string          `json:"id,omitempty"`
+			Name     string          `json:"name,omitempty"`
+			Input    json.RawMessage `json:"input,omitempty"`
 		} `json:"content"`
-		Usage struct {
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
 			InputTokens  int `json:"input_tokens"`
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
@@ -274,10 +287,17 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 	}
 
 	result := &mcp.LLMResponse{}
+	var textBuilder strings.Builder
+	var thinkingBuilder strings.Builder
 	for _, block := range raw.Content {
 		switch block.Type {
 		case "text":
-			result.Content = block.Text
+			textBuilder.WriteString(block.Text)
+
+		case "thinking":
+			if block.Thinking != "" {
+				thinkingBuilder.WriteString(block.Thinking)
+			}
 
 		case "tool_use":
 			// Input is a JSON object; serialise back to a JSON string so it
@@ -296,5 +316,14 @@ func (c *ClaudeClient) ParseMCPResponseFull(body []byte) (*mcp.LLMResponse, erro
 			})
 		}
 	}
+	result.Content = textBuilder.String()
+	if thinkingBuilder.Len() > 0 {
+		result.ReasoningContent = thinkingBuilder.String()
+	}
+
+	if stopReason := strings.TrimSpace(raw.StopReason); stopReason == "max_tokens" && mcp.IsDecisionIncomplete(result.Content) {
+		return nil, fmt.Errorf("LLM output truncated at max_tokens=%d (finish_reason=%s)", c.effectiveMaxTokens(nil), stopReason)
+	}
+
 	return result, nil
 }

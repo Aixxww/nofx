@@ -67,6 +67,15 @@ func (client *Client) RecordUsage(usage TokenUsage) {
 	client.LastCallUsage = &u
 }
 
+// ClearLastUsage resets the recorded token usage on this client instance so a
+// subsequent call that fails or omits usage never leaks stale usage from an
+// earlier call.
+func (client *Client) ClearLastUsage() {
+	client.usageMu.Lock()
+	defer client.usageMu.Unlock()
+	client.LastCallUsage = nil
+}
+
 // LastUsage returns a copy of the token usage reported for the most recent
 // completed call made through this client, or nil when no call has reported
 // usage yet (or the provider returned no usage block).
@@ -189,6 +198,7 @@ func (client *Client) SetTimeout(timeout time.Duration) {
 
 // CallWithMessages template method - fixed retry flow (cannot be overridden)
 func (client *Client) CallWithMessages(systemPrompt, userPrompt string) (string, error) {
+	client.ClearLastUsage()
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
@@ -235,16 +245,21 @@ func (client *Client) SetAuthHeader(reqHeader http.Header) {
 }
 
 // modelSupportsCustomTemperature reports whether the target model accepts a
-// non-default temperature. OpenAI reasoning models (gpt-5/6 families, o-series)
-// reject any value other than the default and fail the whole request with
-// "unsupported_value", so temperature must be omitted for them.
+// non-default temperature. Reasoning models (gpt-5/6 families, o-series,
+// deepseek-reasoner — including vendor-prefixed IDs on OpenRouter/custom
+// gateways like "openai/o3-mini" or "deepseek/deepseek-reasoner") reject or
+// ignore custom temperature, so temperature must be omitted for them.
 func modelSupportsCustomTemperature(model string) bool {
-	m := strings.ToLower(model)
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
 	return !strings.HasPrefix(m, "gpt-5") &&
 		!strings.HasPrefix(m, "gpt-6") &&
 		!strings.HasPrefix(m, "o1") &&
 		!strings.HasPrefix(m, "o3") &&
-		!strings.HasPrefix(m, "o4")
+		!strings.HasPrefix(m, "o4") &&
+		!strings.HasPrefix(m, "deepseek-reasoner")
 }
 
 func (client *Client) BuildMCPRequestBody(systemPrompt, userPrompt string) map[string]any {
@@ -308,12 +323,52 @@ func (client *Client) ParseMCPResponse(body []byte) (string, error) {
 	return r.Content, nil
 }
 
+// IsDecisionIncomplete reports whether an LLM response that stopped at the
+// output token ceiling failed to emit a complete <decision>...</decision> JSON
+// array block.
+func IsDecisionIncomplete(content string) bool {
+	openIdx := strings.Index(content, "<decision>")
+	if openIdx < 0 {
+		return true
+	}
+	afterOpen := content[openIdx+len("<decision>"):]
+	closeIdx := strings.Index(afterOpen, "</decision>")
+	if closeIdx < 0 {
+		return true
+	}
+	inner := strings.TrimSpace(afterOpen[:closeIdx])
+	if inner == "" {
+		return true
+	}
+	lowerInner := strings.ToLower(inner)
+	if strings.HasPrefix(lowerInner, "```json") {
+		inner = strings.TrimSpace(inner[len("```json"):])
+		if endFence := strings.LastIndex(inner, "```"); endFence >= 0 {
+			inner = strings.TrimSpace(inner[:endFence])
+		} else {
+			return true
+		}
+	} else if strings.HasPrefix(inner, "```") {
+		inner = strings.TrimSpace(inner[len("```"):])
+		if endFence := strings.LastIndex(inner, "```"); endFence >= 0 {
+			inner = strings.TrimSpace(inner[:endFence])
+		} else {
+			return true
+		}
+	}
+	if !strings.HasPrefix(inner, "[") || !strings.HasSuffix(inner, "]") {
+		return true
+	}
+	return !json.Valid([]byte(inner))
+}
+
 // ParseMCPResponseFull parses the OpenAI-format response body and returns both
 // the text content and any tool calls.
 func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 	var result struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content          string     `json:"content"`
 				ReasoningContent string     `json:"reasoning_content"`
 				ToolCalls        []ToolCall `json:"tool_calls"`
@@ -348,7 +403,11 @@ func (client *Client) ParseMCPResponseFull(body []byte) (*LLMResponse, error) {
 		TokenUsageCallback(usage)
 	}
 
-	msg := result.Choices[0].Message
+	choice := result.Choices[0]
+	msg := choice.Message
+	if finishReason := strings.TrimSpace(choice.FinishReason); finishReason == "length" && IsDecisionIncomplete(msg.Content) {
+		return nil, fmt.Errorf("LLM output truncated at max_tokens=%d (finish_reason=%s)", client.MaxTokens, finishReason)
+	}
 	return &LLMResponse{
 		Content:          msg.Content,
 		ReasoningContent: msg.ReasoningContent,
@@ -500,29 +559,23 @@ func (client *Client) supportsStreamFallback() bool {
 }
 
 // callStreamingFallback re-sends an already-built request body with
-// stream=true and accumulates the SSE response into the final text.
-// Token usage from the stream is recorded exactly like a normal call.
+// stream=true (requesting stream_options.include_usage=true, with a single
+// fallback retry without stream_options on HTTP 400) and accumulates the SSE
+// response into the final text. Token usage from the stream is recorded
+// exactly like a normal call.
 func (client *Client) callStreamingFallback(requestBody map[string]any) (string, error) {
-	streamBody := make(map[string]any, len(requestBody)+1)
-	for k, v := range requestBody {
-		streamBody[k] = v
-	}
-	streamBody["stream"] = true
-
-	jsonData, err := client.Hooks.MarshalRequestBody(streamBody)
+	resp, err := client.doStreamingFallbackRequest(requestBody, true)
 	if err != nil {
 		return "", err
 	}
-
-	url := client.Hooks.BuildUrl()
-	httpReq, err := client.Hooks.BuildRequest(url, jsonData)
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	resp, err := client.HTTPClient.Do(httpReq)
-	if err != nil {
-		return "", fmt.Errorf("failed to send streaming request: %w", err)
+	if resp.StatusCode == http.StatusBadRequest {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		client.Log.Warnf("⚠️  [%s] Streaming request with stream_options rejected (HTTP 400); retrying once without stream_options", client.String())
+		resp, err = client.doStreamingFallbackRequest(requestBody, false)
+		if err != nil {
+			return "", err
+		}
 	}
 	defer resp.Body.Close()
 
@@ -544,6 +597,37 @@ func (client *Client) callStreamingFallback(requestBody map[string]any) (string,
 	}
 	ReportStreamUsage(usage, client.Provider, client.Model)
 	return text, err
+}
+
+func (client *Client) doStreamingFallbackRequest(requestBody map[string]any, includeStreamOptions bool) (*http.Response, error) {
+	streamBody := make(map[string]any, len(requestBody)+2)
+	for k, v := range requestBody {
+		if !includeStreamOptions && k == "stream_options" {
+			continue
+		}
+		streamBody[k] = v
+	}
+	streamBody["stream"] = true
+	if includeStreamOptions {
+		streamBody["stream_options"] = map[string]any{"include_usage": true}
+	}
+
+	jsonData, err := client.Hooks.MarshalRequestBody(streamBody)
+	if err != nil {
+		return nil, err
+	}
+
+	url := client.Hooks.BuildUrl()
+	httpReq, err := client.Hooks.BuildRequest(url, jsonData)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	resp, err := client.HTTPClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send streaming request: %w", err)
+	}
+	return resp, nil
 }
 
 func (client *Client) String() string {
@@ -579,6 +663,7 @@ func (client *Client) IsRetryableError(err error) bool {
 
 // CallWithRequest calls AI API using Request object (supports advanced features)
 func (client *Client) CallWithRequest(req *Request) (string, error) {
+	client.ClearLastUsage()
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
@@ -634,6 +719,7 @@ func (client *Client) CallWithRequest(req *Request) (string, error) {
 
 // CallWithRequestFull calls the AI API and returns both text content and tool calls.
 func (client *Client) CallWithRequestFull(req *Request) (*LLMResponse, error) {
+	client.ClearLastUsage()
 	if client.APIKey == "" {
 		return nil, fmt.Errorf("AI API key not set, please call SetAPIKey first")
 	}
@@ -848,6 +934,7 @@ func (client *Client) BuildRequestBodyFromRequest(req *Request) map[string]any {
 // Idle timeout: if no chunk arrives for 30 seconds the stream is cancelled automatically.
 // This prevents the scanner from blocking indefinitely on a hung or stalled connection.
 func (client *Client) CallWithRequestStream(req *Request, onChunk func(string)) (string, error) {
+	client.ClearLastUsage()
 	if client.APIKey == "" {
 		return "", fmt.Errorf("AI API key not set")
 	}

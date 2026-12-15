@@ -615,7 +615,175 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 	var notes []string
 	seenH1Symbols := make(map[string]bool)
 	seenRouteSymbols := make(map[string]bool)
+
+	// P1-T4: Strict per-symbol batch deduplication before validation.
+	symGroups := make(map[string][]int)
+	var symOrder []string
 	for i := range decisions {
+		rawSym := strings.TrimSpace(decisions[i].Symbol)
+		if rawSym == "" {
+			continue
+		}
+		normSym := market.Normalize(rawSym)
+		if normSym == "" {
+			continue
+		}
+		if _, exists := symGroups[normSym]; !exists {
+			symOrder = append(symOrder, normSym)
+		}
+		symGroups[normSym] = append(symGroups[normSym], i)
+	}
+
+	skipIdx := make(map[int]bool)
+	if gates.routeMode || gates.p47H1Mode {
+		const dupVetoReason = "duplicate symbol in LLM batch; fail-closed to veto"
+		for _, normSym := range symOrder {
+			idxs := symGroups[normSym]
+			if len(idxs) <= 1 {
+				continue
+			}
+			for _, idx := range idxs {
+				skipIdx[idx] = true
+			}
+			if gates.routeMode {
+				var rcand *RouteSignal
+				if gates.routeCandidateOf != nil {
+					if c, ok := gates.routeCandidateOf(normSym); ok && c != nil {
+						rcand = c
+					} else if c, ok := gates.routeCandidateOf(decisions[idxs[0]].Symbol); ok && c != nil {
+						rcand = c
+					}
+				}
+				if rcand != nil {
+					seenRouteSymbols[rcand.Symbol] = true
+					seenRouteSymbols[normSym] = true
+					logger.Infof("🚫 [MultiRoute VETO] %s (%s/%s) vetoed by LLM: %s", rcand.Symbol, rcand.BucketID, strings.ToUpper(rcand.Direction), dupVetoReason)
+					vetoed = append(vetoed, DroppedDecision{
+						Action: "veto_" + rcand.Direction,
+						Symbol: rcand.Symbol,
+						Reason: dupVetoReason,
+					})
+					for _, idx := range idxs {
+						dropped = append(dropped, DroppedDecision{
+							Action: decisions[idx].Action,
+							Symbol: rcand.Symbol,
+							Reason: dupVetoReason,
+						})
+					}
+					kept = append(kept, Decision{
+						Symbol:    rcand.Symbol,
+						Action:    "wait",
+						Reasoning: dupVetoReason,
+					})
+				} else {
+					for _, idx := range idxs {
+						dropped = append(dropped, DroppedDecision{
+							Action: decisions[idx].Action,
+							Symbol: decisions[idx].Symbol,
+							Reason: dupVetoReason,
+						})
+					}
+				}
+			} else {
+				var cand *P47H1Candidate
+				if gates.p47H1CandidateOf != nil {
+					if c, ok := gates.p47H1CandidateOf(normSym); ok && c != nil {
+						cand = c
+					} else if c, ok := gates.p47H1CandidateOf(decisions[idxs[0]].Symbol); ok && c != nil {
+						cand = c
+					}
+				}
+				if cand != nil {
+					seenH1Symbols[cand.Symbol] = true
+					seenH1Symbols[normSym] = true
+					logger.Infof("🚫 [P47 VETO] %s (%s) vetoed by LLM: %s", cand.Symbol, strings.ToUpper(cand.Direction), dupVetoReason)
+					vetoed = append(vetoed, DroppedDecision{
+						Action: "veto_" + cand.Direction,
+						Symbol: cand.Symbol,
+						Reason: dupVetoReason,
+					})
+					for _, idx := range idxs {
+						dropped = append(dropped, DroppedDecision{
+							Action: decisions[idx].Action,
+							Symbol: cand.Symbol,
+							Reason: dupVetoReason,
+						})
+					}
+					kept = append(kept, Decision{
+						Symbol:    cand.Symbol,
+						Action:    "wait",
+						Reasoning: dupVetoReason,
+					})
+				} else {
+					for _, idx := range idxs {
+						dropped = append(dropped, DroppedDecision{
+							Action: decisions[idx].Action,
+							Symbol: decisions[idx].Symbol,
+							Reason: dupVetoReason,
+						})
+					}
+				}
+			}
+		}
+	} else {
+		for _, normSym := range symOrder {
+			idxs := symGroups[normSym]
+			if len(idxs) <= 1 {
+				continue
+			}
+			closeWin := -1
+			holdWin := -1
+			waitWin := -1
+			for _, idx := range idxs {
+				act := strings.ToLower(strings.TrimSpace(decisions[idx].Action))
+				switch act {
+				case "close_long", "close_short":
+					if closeWin < 0 {
+						closeWin = idx
+					}
+				case "hold":
+					if holdWin < 0 {
+						holdWin = idx
+					}
+				case "wait":
+					if waitWin < 0 {
+						waitWin = idx
+					}
+				}
+			}
+			winner := -1
+			if closeWin >= 0 {
+				winner = closeWin
+			} else if holdWin >= 0 {
+				winner = holdWin
+			} else if waitWin >= 0 {
+				winner = waitWin
+			}
+			for _, idx := range idxs {
+				if idx == winner {
+					continue
+				}
+				skipIdx[idx] = true
+				act := strings.ToLower(strings.TrimSpace(decisions[idx].Action))
+				reason := "duplicate decision for symbol in LLM batch"
+				if act == "open_long" || act == "open_short" || strings.HasPrefix(act, "open_") {
+					reason = "duplicate or contradictory open decision for symbol in LLM batch"
+				} else if closeWin >= 0 {
+					reason = "superseded by risk-reducing close decision for same symbol in LLM batch"
+				}
+				dropped = append(dropped, DroppedDecision{
+					Action: decisions[idx].Action,
+					Symbol: decisions[idx].Symbol,
+					Reason: reason,
+				})
+			}
+		}
+	}
+
+	for i := range decisions {
+		if skipIdx[i] {
+			continue
+		}
 		d := decisions[i]
 		if gates.routeMode && gates.routeCandidateOf != nil {
 			if rcand, ok := gates.routeCandidateOf(d.Symbol); ok && rcand != nil {
@@ -834,7 +1002,6 @@ func extractCoTTrace(response string) string {
 func extractDecisions(response string) ([]Decision, error) {
 	s := removeInvisibleRunes(response)
 	s = strings.TrimSpace(s)
-	s = fixMissingQuotes(s)
 
 	var jsonPart string
 	if match := reDecisionTag.FindStringSubmatch(s); match != nil && len(match) > 1 {
@@ -845,29 +1012,17 @@ func extractDecisions(response string) ([]Decision, error) {
 		logger.Infof("⚠️  <decision> tag not found, searching JSON in full text")
 	}
 
-	jsonPart = fixMissingQuotes(jsonPart)
-
 	// P40: the non-empty fence is checked FIRST. The P38 order let a
 	// fenced [] appearing anywhere in the reasoning prose (e.g. an
 	// example) shadow a real decision block later in the response
 	// when no <decision> tag was present.
-	if m := reJSONFence.FindStringSubmatch(jsonPart); m != nil && len(m) > 1 {
-		jsonContent := strings.TrimSpace(m[1])
-		jsonContent = compactArrayOpen(jsonContent)
-		jsonContent = fixMissingQuotes(jsonContent)
-		if err := validateJSONFormat(jsonContent); err != nil {
-			return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
-		}
-		var decisions []Decision
-		if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-			return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
-		}
-		return decisions, nil
+	if fenced := extractFencedBalancedJSONArray(jsonPart); fenced != "" {
+		return parseExtractedJSONDecisions(fenced, response)
 	}
 
 	// P38/P40: a fenced well-formed empty array is an explicit "no
 	// action" — checked only after the non-empty fence above, because
-	// reJSONFence requires at least one object and a fenced [] would
+	// fenced extraction requires at least one object and a fenced [] would
 	// otherwise fall through to the "no JSON array found" failure.
 	if reJSONFenceEmpty.MatchString(jsonPart) {
 		return []Decision{}, nil
@@ -880,7 +1035,23 @@ func extractDecisions(response string) ([]Decision, error) {
 		return []Decision{}, nil
 	}
 
-	jsonContent := strings.TrimSpace(reJSONArray.FindString(jsonPart))
+	jsonContent := strings.TrimSpace(extractBalancedJSONArray(jsonPart))
+	if jsonContent == "" {
+		// Fallback only when raw extraction found no ASCII-bracketed object
+		// array (e.g. full-width outer brackets ［｛...｝］ outside strings).
+		fixedPart := fixMissingQuotes(jsonPart)
+		if fenced := extractFencedBalancedJSONArray(fixedPart); fenced != "" {
+			return parseExtractedJSONDecisions(fenced, response)
+		}
+		if reJSONFenceEmpty.MatchString(fixedPart) {
+			return []Decision{}, nil
+		}
+		if compact := strings.Join(strings.Fields(fixedPart), ""); compact == "[]" {
+			return []Decision{}, nil
+		}
+		jsonContent = strings.TrimSpace(extractBalancedJSONArray(fixedPart))
+	}
+
 	if jsonContent == "" {
 		// P32/#51: a missing/malformed decisions array is a FAILED
 		// cycle, never a silent successful `wait`. The old SafeFallback
@@ -896,43 +1067,183 @@ func extractDecisions(response string) ([]Decision, error) {
 		return nil, fmt.Errorf("model did not return a structured decisions array (no JSON array found); response summary: %s", cotSummary)
 	}
 
-	jsonContent = compactArrayOpen(jsonContent)
-	jsonContent = fixMissingQuotes(jsonContent)
+	return parseExtractedJSONDecisions(jsonContent, response)
+}
 
-	if err := validateJSONFormat(jsonContent); err != nil {
-		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, jsonContent, response)
+func parseExtractedJSONDecisions(rawSlice, fullResponse string) ([]Decision, error) {
+	rawTrimmed := compactArrayOpen(strings.TrimSpace(rawSlice))
+	if err := validateJSONFormat(rawTrimmed); err == nil {
+		var decisions []Decision
+		if err := json.Unmarshal([]byte(rawTrimmed), &decisions); err == nil {
+			return decisions, nil
+		}
+	}
+
+	fixed := compactArrayOpen(fixMissingQuotes(strings.TrimSpace(rawSlice)))
+	if err := validateJSONFormat(fixed); err != nil {
+		return nil, fmt.Errorf("JSON format validation failed: %w\nJSON content: %s\nFull response:\n%s", err, fixed, fullResponse)
 	}
 
 	var decisions []Decision
-	if err := json.Unmarshal([]byte(jsonContent), &decisions); err != nil {
-		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, jsonContent)
+	if err := json.Unmarshal([]byte(fixed), &decisions); err != nil {
+		return nil, fmt.Errorf("JSON parsing failed: %w\nJSON content: %s", err, fixed)
 	}
 
 	return decisions, nil
 }
 
+func extractFencedBalancedJSONArray(s string) string {
+	lower := strings.ToLower(s)
+	const marker = "```json"
+	searchFrom := 0
+	for searchFrom < len(s) {
+		idx := strings.Index(lower[searchFrom:], marker)
+		if idx < 0 {
+			break
+		}
+		bodyStart := searchFrom + idx + len(marker)
+		pos := bodyStart
+		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r') {
+			pos++
+		}
+		if arr := extractBalancedJSONArrayAt(s, pos); arr != "" {
+			after := pos + len(arr)
+			for after < len(s) && (s[after] == ' ' || s[after] == '\t' || s[after] == '\n' || s[after] == '\r') {
+				after++
+			}
+			if strings.HasPrefix(s[after:], "```") {
+				return arr
+			}
+		}
+		searchFrom = bodyStart
+	}
+	return ""
+}
+
+// extractBalancedJSONArray scans s for a JSON array of objects ([ { ... } ])
+// with balanced '[' / ']' and '{' / '}' delimiters while ignoring any
+// brackets or braces inside ASCII "..." string literals.
+func extractBalancedJSONArray(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '[' {
+			continue
+		}
+		if arr := extractBalancedJSONArrayAt(s, i); arr != "" {
+			return arr
+		}
+	}
+	return ""
+}
+
+func extractBalancedJSONArrayAt(s string, start int) string {
+	if start < 0 || start >= len(s) || s[start] != '[' {
+		return ""
+	}
+	q := start + 1
+	for q < len(s) && (s[q] == ' ' || s[q] == '\t' || s[q] == '\n' || s[q] == '\r') {
+		q++
+	}
+	if q >= len(s) || s[q] != '{' {
+		return ""
+	}
+	inStr := false
+	esc := false
+	arrDepth := 0
+	objDepth := 0
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if c == '\\' {
+				esc = true
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '[':
+			arrDepth++
+		case ']':
+			arrDepth--
+			if arrDepth == 0 {
+				if objDepth == 0 {
+					return s[start : i+1]
+				}
+				return ""
+			}
+		case '{':
+			objDepth++
+		case '}':
+			objDepth--
+			if objDepth < 0 {
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+// fixMissingQuotes normalizes smart quotes and full-width structural tokens
+// ONLY outside ASCII "..." string literals so curly quotes or full-width
+// punctuation inside free-text fields (e.g. "reasoning") never break valid JSON.
 func fixMissingQuotes(jsonStr string) string {
-	jsonStr = strings.ReplaceAll(jsonStr, "\u201c", "\"")
-	jsonStr = strings.ReplaceAll(jsonStr, "\u201d", "\"")
-	jsonStr = strings.ReplaceAll(jsonStr, "\u2018", "'")
-	jsonStr = strings.ReplaceAll(jsonStr, "\u2019", "'")
-
-	jsonStr = strings.ReplaceAll(jsonStr, "［", "[")
-	jsonStr = strings.ReplaceAll(jsonStr, "］", "]")
-	jsonStr = strings.ReplaceAll(jsonStr, "｛", "{")
-	jsonStr = strings.ReplaceAll(jsonStr, "｝", "}")
-	jsonStr = strings.ReplaceAll(jsonStr, "：", ":")
-	jsonStr = strings.ReplaceAll(jsonStr, "，", ",")
-
-	jsonStr = strings.ReplaceAll(jsonStr, "【", "[")
-	jsonStr = strings.ReplaceAll(jsonStr, "】", "]")
-	jsonStr = strings.ReplaceAll(jsonStr, "〔", "[")
-	jsonStr = strings.ReplaceAll(jsonStr, "〕", "]")
-	jsonStr = strings.ReplaceAll(jsonStr, "、", ",")
-
-	jsonStr = strings.ReplaceAll(jsonStr, "　", " ")
-
-	return jsonStr
+	var b strings.Builder
+	b.Grow(len(jsonStr))
+	inStr := false
+	esc := false
+	for _, r := range jsonStr {
+		if inStr {
+			b.WriteRune(r)
+			if esc {
+				esc = false
+				continue
+			}
+			if r == '\\' {
+				esc = true
+				continue
+			}
+			if r == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if r == '"' {
+			inStr = true
+			b.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '\u201c', '\u201d':
+			b.WriteByte('"')
+		case '\u2018', '\u2019':
+			b.WriteByte('\'')
+		case '［', '【', '〔':
+			b.WriteByte('[')
+		case '］', '】', '〕':
+			b.WriteByte(']')
+		case '｛':
+			b.WriteByte('{')
+		case '｝':
+			b.WriteByte('}')
+		case '：':
+			b.WriteByte(':')
+		case '，', '、':
+			b.WriteByte(',')
+		case '　':
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // stripJSONStringContents blanks the contents of JSON string literals

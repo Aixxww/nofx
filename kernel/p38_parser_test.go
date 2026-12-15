@@ -84,3 +84,197 @@ func TestP38StripJSONStringContents(t *testing.T) {
 		t.Fatalf("stripping must preserve length: %d != %d", len(out), len(in))
 	}
 }
+
+func TestExtractDecisions_SmartQuotesAndClosingBracketInsideReasoningString(t *testing.T) {
+	t.Run("raw valid JSON with smart quotes and }] inside reasoning", func(t *testing.T) {
+		// Unfenced JSON inside <decision> with smart quotes “...” and fake closing `}]`
+		// inside the first object's reasoning string, followed by a second object.
+		// Old unconditional fixMissingQuotes turned “...” into unescaped "..." (breaking JSON)
+		// and old non-greedy reJSONArray truncated prematurely at the inner `}]`.
+		raw := "<reasoning>Checking [1h/4h] structure</reasoning>\n<decision>\n" +
+			`[` +
+			`{"symbol":"BTCUSDT","action":"wait","reasoning":"Model saw \u201cbull_trap\u201d and “fakeout” near [95000, 96000] with payload {a:1}] before pullback"},` +
+			`{"symbol":"ETHUSDT","action":"hold","reasoning":"Trend intact despite “chop” and [{nested}] noise"}` +
+			`]` +
+			"\n</decision>"
+		// Also embed literal UTF-8 smart quotes \u201c and \u201d directly in raw string:
+		rawWithLiteralSmart := strings.ReplaceAll(raw, `\u201cbull_trap\u201d`, "“bull_trap”")
+
+		got, err := extractDecisions(rawWithLiteralSmart)
+		if err != nil {
+			t.Fatalf("valid JSON with smart quotes and }] inside reasoning failed: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("expected 2 decisions (no premature }] truncation), got %d: %+v", len(got), got)
+		}
+		if got[0].Symbol != "BTCUSDT" || !strings.Contains(got[0].Reasoning, "“bull_trap”") || !strings.Contains(got[0].Reasoning, "{a:1}]") {
+			t.Fatalf("first decision reasoning corrupted: %+v", got[0])
+		}
+		if got[1].Symbol != "ETHUSDT" || !strings.Contains(got[1].Reasoning, "“chop”") {
+			t.Fatalf("second decision reasoning corrupted: %+v", got[1])
+		}
+	})
+
+	t.Run("fenced valid JSON with smart quotes and }] inside reasoning", func(t *testing.T) {
+		raw := "<decision>\n```json\n" +
+			"[{\"symbol\":\"SOLUSDT\",\"action\":\"wait\",\"reasoning\":\"Rejected “chase” setup; prior array [{x:1}] ``` ended early\"},{\"symbol\":\"DOGEUSDT\",\"action\":\"wait\",\"reasoning\":\"ok\"}]" +
+			"\n```\n</decision>"
+		got, err := extractDecisions(raw)
+		if err != nil {
+			t.Fatalf("fenced valid JSON failed: %v", err)
+		}
+		if len(got) != 2 || got[0].Symbol != "SOLUSDT" || got[1].Symbol != "DOGEUSDT" {
+			t.Fatalf("expected 2 fenced decisions, got %+v", got)
+		}
+	})
+
+	t.Run("malformed unquoted and full-width punctuation outside strings repaired without corrupting inner smart quotes", func(t *testing.T) {
+		// Full-width brackets/braces/colons/commas and smart quotes used as structural delimiters
+		// outside ASCII strings, while ASCII "reasoning" string simultaneously holds “inner” and }].
+		malformed := "<decision>［｛“symbol”：“BTCUSDT”，“action”：“wait”，\"reasoning\"：\"kept “inner” and }] intact\"｝，｛\"symbol\"：\"ETHUSDT\"，\"action\"：\"hold\"｝］</decision>"
+		got, err := extractDecisions(malformed)
+		if err != nil {
+			t.Fatalf("expected malformed structural punctuation outside strings to be repaired, got error: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("expected 2 repaired decisions, got %d: %+v", len(got), got)
+		}
+		if got[0].Symbol != "BTCUSDT" || got[0].Action != "wait" {
+			t.Fatalf("unexpected first decision: %+v", got[0])
+		}
+		if !strings.Contains(got[0].Reasoning, "“inner”") || !strings.Contains(got[0].Reasoning, "}]") {
+			t.Fatalf("inner smart quotes / brackets inside ASCII string must be preserved: %q", got[0].Reasoning)
+		}
+		if got[1].Symbol != "ETHUSDT" || got[1].Action != "hold" {
+			t.Fatalf("unexpected second decision: %+v", got[1])
+		}
+	})
+}
+
+func TestParseFullDecisionResponse_DuplicateSymbolFailsClosedToVeto(t *testing.T) {
+	t.Run("routeMode duplicate symbol fails closed to veto", func(t *testing.T) {
+		solRoute := RouteSignal{
+			Symbol:        "SOLUSDT",
+			BucketID:      "B1",
+			Direction:     "long",
+			EntryRefPrice: 100.0,
+			StopLoss:      95.0,
+			StopDistance:  5.0,
+			ATR14_1h:      2.5,
+		}
+		ethRoute := RouteSignal{
+			Symbol:        "ETHUSDT",
+			BucketID:      "B1",
+			Direction:     "long",
+			EntryRefPrice: 2000.0,
+			StopLoss:      1900.0,
+			StopDistance:  100.0,
+			ATR14_1h:      50.0,
+		}
+		routes := []RouteSignal{solRoute, ethRoute}
+		bySym := map[string]*RouteSignal{
+			"SOLUSDT": &solRoute,
+			"ETHUSDT": &ethRoute,
+		}
+		// LLM emits wait + open_long (with unnormalized sol_usdt) for SOLUSDT, and a single valid PASS for ETHUSDT.
+		resp := `<decision>[
+			{"symbol":"sol_usdt","action":"wait","reasoning":"uncertain"},
+			{"symbol":"SOLUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":95,"confidence":85,"reasoning":"PASS"},
+			{"symbol":"ETHUSDT","action":"PASS","leverage":5,"position_size_usd":200,"stop_loss":1900,"take_profit":2200,"confidence":85,"reasoning":"clean"}
+		]</decision>`
+
+		fd, err := parseFullDecisionResponse(resp, 1000.0, 5, 5, 5.0, 1.0, decisionGateParams{
+			minPositionSize:    12,
+			minConfidence:      80,
+			maxRiskPerTradePct: 2.0,
+			routeMode:          true,
+			routeCandidates:    routes,
+			routeCandidateOf: func(sym string) (*RouteSignal, bool) {
+				c, ok := bySym[sym]
+				return c, ok
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		sawEthOpen := false
+		for _, d := range fd.Decisions {
+			if d.Symbol == "SOLUSDT" && d.Action != "wait" {
+				t.Fatalf("duplicate SOLUSDT must fail-closed to wait, got %+v", d)
+			}
+			if d.Symbol == "ETHUSDT" && d.Action == "open_long" {
+				sawEthOpen = true
+			}
+		}
+		if !sawEthOpen {
+			t.Fatalf("expected non-duplicate ETHUSDT PASS decision to survive, got %+v", fd.Decisions)
+		}
+		if len(fd.VetoedDecisions) != 1 || fd.VetoedDecisions[0].Symbol != "SOLUSDT" ||
+			!strings.Contains(fd.VetoedDecisions[0].Reason, "duplicate symbol in LLM batch; fail-closed to veto") {
+			t.Fatalf("expected single SOLUSDT duplicate-veto entry (no implicit-omission double count), got %+v", fd.VetoedDecisions)
+		}
+		if len(fd.DroppedDecisions) < 1 || !strings.Contains(fd.DroppedDecisions[0].Reason, "duplicate symbol in LLM batch; fail-closed to veto") {
+			t.Fatalf("expected duplicate rows recorded in DroppedDecisions, got %+v", fd.DroppedDecisions)
+		}
+	})
+
+	t.Run("p47H1Mode duplicate open_long rows fail closed to veto", func(t *testing.T) {
+		solCand := P47H1Candidate{
+			Symbol:        "SOLUSDT",
+			Direction:     "long",
+			EntryRefPrice: 100.0,
+			StopLoss:      95.0,
+			StopDistance:  5.0,
+			ATR14_1h:      2.5,
+		}
+		resp := `<decision>[
+			{"symbol":"SOLUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":95,"confidence":85,"reasoning":"PASS 1"},
+			{"symbol":"SOLUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":95,"confidence":85,"reasoning":"PASS 2"}
+		]</decision>`
+		fd, err := parseFullDecisionResponse(resp, 1000.0, 5, 5, 5.0, 1.0, decisionGateParams{
+			minPositionSize:    12,
+			minConfidence:      80,
+			maxRiskPerTradePct: 2.0,
+			p47H1Mode:          true,
+			p47ExitMode:        true,
+			p47H1Candidates:    []P47H1Candidate{solCand},
+			p47H1CandidateOf: func(sym string) (*P47H1Candidate, bool) {
+				if sym == "SOLUSDT" {
+					return &solCand, true
+				}
+				return nil, false
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, d := range fd.Decisions {
+			if strings.HasPrefix(d.Action, "open_") {
+				t.Fatalf("duplicate symbol must never admit an open_* in p47H1Mode, got %+v", d)
+			}
+		}
+		if len(fd.VetoedDecisions) != 1 || fd.VetoedDecisions[0].Reason != "duplicate symbol in LLM batch; fail-closed to veto" {
+			t.Fatalf("expected 1 fail-closed veto entry, got %+v", fd.VetoedDecisions)
+		}
+	})
+
+	t.Run("discretionary mode keeps single close_* and rejects duplicate or contradictory open_*", func(t *testing.T) {
+		resp := `<decision>[
+			{"symbol":"BTCUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":90000,"take_profit":105000,"confidence":90,"reasoning":"re-enter"},
+			{"symbol":"BTCUSDT","action":"close_long","reasoning":"reduce risk"},
+			{"symbol":"BTCUSDT","action":"hold","reasoning":"maybe hold"},
+			{"symbol":"ETHUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":1900,"take_profit":2200,"confidence":90,"reasoning":"long"},
+			{"symbol":"ETHUSDT","action":"open_short","leverage":5,"position_size_usd":200,"stop_loss":2100,"take_profit":1800,"confidence":90,"reasoning":"short"}
+		]</decision>`
+		fd, err := parseFullDecisionResponse(resp, 1000.0, 10, 10, 10.0, 10.0, decisionGateParams{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(fd.Decisions) != 1 || fd.Decisions[0].Symbol != "BTCUSDT" || fd.Decisions[0].Action != "close_long" {
+			t.Fatalf("expected only single BTCUSDT close_long kept and contradictory ETHUSDT opens rejected, got %+v", fd.Decisions)
+		}
+		if len(fd.DroppedDecisions) != 4 {
+			t.Fatalf("expected 4 dropped duplicate/contradictory decisions, got %d: %+v", len(fd.DroppedDecisions), fd.DroppedDecisions)
+		}
+	})
+}
