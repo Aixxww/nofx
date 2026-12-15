@@ -184,10 +184,20 @@ func (f *Fetcher) FetchKlineFlow(ctx context.Context, symbol string, limit int, 
 	if limit <= 0 {
 		limit = 13
 	}
+	preFetch := time.Now().UTC()
 	var raw []json.RawMessage
 	path := fmt.Sprintf("/fapi/v1/klines?symbol=%s&interval=5m&limit=%d", symbol, limit)
 	if err := f.getJSON(ctx, path, &raw); err != nil {
 		return nil, err
+	}
+	postFetch := time.Now().UTC()
+	cutoffNow := now.UTC()
+	if now.IsZero() {
+		cutoffNow = postFetch
+	} else if d := preFetch.Sub(cutoffNow); d >= -50*time.Millisecond && d <= 50*time.Millisecond && postFetch.After(cutoffNow) {
+		// Caller passed wall-clock time.Now().UTC() at call entry; account for
+		// rate-limiter wait and HTTP RTT so a candle closing mid-request is kept.
+		cutoffNow = postFetch
 	}
 	out := make([]KlineFlowPoint, 0, len(raw))
 	for _, candle := range raw {
@@ -200,7 +210,7 @@ func (f *Fetcher) FetchKlineFlow(ctx context.Context, symbol string, limit int, 
 			continue
 		}
 		open := time.UnixMilli(openMs).UTC()
-		if now.Before(open.Add(5 * time.Minute)) {
+		if cutoffNow.Before(open.Add(5 * time.Minute)) {
 			// Candle still open — skip; only closed buckets are reduced.
 			continue
 		}

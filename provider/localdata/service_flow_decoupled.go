@@ -119,7 +119,7 @@ func (s *Service) saveFlowStatsLocked(rows []store.FlowStatsSnapshot, cols []str
 //   - Flushes 25-symbol SQLite micro-batches with disjoint writer column sets
 //   - Emits true-zero (0.0, bucket_complete=true) and partial WS bucket rows per §6.1
 func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMode) error {
-	cycleStart := time.Now().UTC()
+	cycleStart := s.nowUTC()
 	cycleID := s.cycleCounter.Add(1)
 
 	if err := s.fetcher.effectiveGate().CheckLocaldata(cycleStart); err != nil {
@@ -132,7 +132,7 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 			Cycle:             cycleID,
 			AbortedByCooldown: true,
 			WSFlush:           wsStats,
-			CycleDurationMs:   time.Since(cycleStart).Milliseconds(),
+			CycleDurationMs:   s.nowUTC().Sub(cycleStart).Milliseconds(),
 		})
 		return err
 	}
@@ -429,7 +429,9 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 			}
 
 			// 2. Unsharded 5m kline order-flow leg for ALL active symbols.
-			klines, err := s.fetcher.FetchKlineFlow(ctx, plan.symbol, plan.klineLimit, cycleStart)
+			// Pass wall-clock UTC fetch time (not frozen cycleStart) so newly closed
+			// [XX:55, HH:00) 5m candles are never discarded across 5m boundaries.
+			klines, err := s.fetcher.FetchKlineFlow(ctx, plan.symbol, plan.klineLimit, s.nowUTC())
 			if err != nil {
 				if binancegate.IsCooldown(err) {
 					abortedByCooldown = true
@@ -476,13 +478,13 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 		}
 	}
 
-	wsStats := s.flushDecoupledBuckets(time.Now().UTC())
+	wsStats := s.flushDecoupledBuckets(s.nowUTC())
 
 	evalSyms := upd.Active
 	if len(evalSyms) == 0 {
 		evalSyms = activeSymbols
 	}
-	s.emitFlowTelemetry(time.Now().UTC(), evalSyms, FlowCycleTelemetry{
+	s.emitFlowTelemetry(s.nowUTC(), evalSyms, FlowCycleTelemetry{
 		Mode:              mode,
 		Cycle:             upd.Cycle + 1,
 		ShardIndex:        upd.ShardIndex,

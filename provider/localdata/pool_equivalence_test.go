@@ -103,7 +103,7 @@ func TestPoolModeEquivalenceAgainstBaselinePlan(t *testing.T) {
 			if cfg.UniverseMode != FlowUniverseModePool {
 				t.Fatalf("ServiceConfigFromEnv mode = %q, want pool", cfg.UniverseMode)
 			}
-			if cfg.Retention != 7*24*time.Hour || cfg.HourlyArchiveEnabled || cfg.AlignSnapshotOI {
+			if cfg.Retention != 14*24*time.Hour || cfg.HourlyArchiveEnabled || cfg.AlignSnapshotOI {
 				t.Fatalf("unexpected default flags: %+v", cfg)
 			}
 

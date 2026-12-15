@@ -503,3 +503,134 @@ func TestAllBucketsPoisonRowZeroLookaheadAndConservation(t *testing.T) {
 		}
 	}
 }
+
+func TestB3AndB5_MissingOISymbolsDropGlobalAndTargetCoveragePct(t *testing.T) {
+	evalHour := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	evalTime := evalHour.Add(15 * time.Second)
+	snapAt := evalHour.Add(-30 * time.Second)
+
+	// --- Part 1: B3 (b3_overhang_short) ---
+	// 5 $25M QV symbols with PriceChange24hPct < 0 (all in B3's negative-24h target cohort):
+	//   - 2 symbols with complete OI + flow + LS (data-ready)
+	//   - 2 symbols with missing OI (!hasOIVal -> must enter EligibleN & TargetCohortEligibleN, stay unready, and reject fail-closed)
+	//   - 1 symbol with known low OI ($2M < $5M B3MinOIValueUSD -> true size ineligibility, excluded BEFORE EligibleN)
+	bars170B3 := makeCustomCompleted1hBars(evalHour, 170, 50.0, 1.0, 1.0)
+	makeB3Sym := func(sym string, oiBase, oiVal *float64, histOI *float64) RouteSymbolInput {
+		return RouteSymbolInput{
+			Symbol:               sym,
+			SnapshotAt:           snapAt,
+			LastPrice:            50.0,
+			MarkPrice:            50.01,
+			PriceChange24hPct:    -4.5, // negative 24h return -> target cohort!
+			QuoteVolume24h:       25_000_000,
+			FundingRate:          0.0001,
+			FundingKnown:         true,
+			OpenInterestBase:     oiBase,
+			OpenInterestValueUSD: oiVal,
+			HistorySnapshots: []RouteSnapshotPoint{
+				{CapturedAt: evalHour.Add(-4 * time.Hour), LastPrice: 51.0, OpenInterestBase: histOI},
+			},
+			FlowBuckets: makeClosedRouteFlowBuckets(evalHour, 40, -3_500, 2.40, 1.90, nil),
+			Bars1h:      bars170B3,
+		}
+	}
+
+	b3Syms := []RouteSymbolInput{
+		makeB3Sym("B3READY1USDT", rf64p(210_000), rf64p(10_500_000), rf64p(200_000)),
+		makeB3Sym("B3READY2USDT", rf64p(220_000), rf64p(11_000_000), rf64p(200_000)),
+		makeB3Sym("B3MISSOI1USDT", nil, nil, nil),
+		makeB3Sym("B3MISSOI2USDT", nil, nil, nil),
+		makeB3Sym("B3LOWOIUSDT", rf64p(40_000), rf64p(2_000_000), rf64p(38_000)), // known $2M < $5M
+	}
+
+	b3Out := NewB3OverhangShortEvaluator().Evaluate(RouteEvalInput{
+		EvalTime: evalTime,
+		Symbols:  b3Syms,
+	})
+	if !b3Out.Telemetry.ConservationOK {
+		t.Fatalf("B3 conservation failed: %+v", b3Out.Telemetry)
+	}
+	if len(b3Out.Signals) != 2 {
+		t.Fatalf("expected 2 B3 signals (only OI-ready symbols fire; missing OI rejected fail-closed), got %d: %+v", len(b3Out.Signals), b3Out.Signals)
+	}
+	if b3Out.ReasonCounts[ReasonRouteOIMissingOrLow] != 3 {
+		t.Fatalf("expected 3 B3 ReasonRouteOIMissingOrLow (1 low OI + 2 missing OI), got %v", b3Out.ReasonCounts)
+	}
+	if b3Out.Telemetry.EligibleN != 4 || b3Out.Telemetry.DataReadyN != 2 ||
+		math.Abs(b3Out.Telemetry.GlobalDataReadyPct-50.0) > 1e-6 {
+		t.Fatalf("B3 global coverage failed to reflect missing OI (want 2/4 = 50.0%%): %+v", b3Out.Telemetry)
+	}
+	if b3Out.Telemetry.TargetCohortEligibleN != 4 || b3Out.Telemetry.TargetCohortReadyN != 2 ||
+		math.Abs(b3Out.Telemetry.TargetCohortDataReadyPct-50.0) > 1e-6 || !b3Out.Telemetry.CoverageCompromised {
+		t.Fatalf("B3 target-cohort coverage failed to reflect missing OI (want 2/4 = 50.0%%, compromised=true): %+v", b3Out.Telemetry)
+	}
+
+	// --- Part 2: B5 (b5_oi_flush) ---
+	// 5 $30M QV symbols with |Price(t) - Price(t-4h)| / ATR14 = 6.0 / 2.0 = 3.0 >= 2.5 (all in B5's mover target cohort):
+	//   - 2 symbols with complete OI (-7% 4h base OI drop)
+	//   - 2 symbols with missing OI (!hasOIVal -> must enter EligibleN & TargetCohortEligibleN, stay unready, and reject fail-closed)
+	//   - 1 symbol with known low OI ($4M < $8M B5MinOIValueUSD -> true size ineligibility, excluded BEFORE EligibleN)
+	bars170B5 := makeCustomCompleted1hBars(evalHour, 170, 100.0, 2.0, 2.0)
+	makeB5Sym := func(sym string, oiBase, oiVal *float64, histOI *float64) RouteSymbolInput {
+		return RouteSymbolInput{
+			Symbol:               sym,
+			SnapshotAt:           snapAt,
+			LastPrice:            100.0,
+			MarkPrice:            100.0,
+			QuoteVolume24h:       30_000_000,
+			FundingRate:          -0.0001,
+			FundingKnown:         true,
+			OpenInterestBase:     oiBase,
+			OpenInterestValueUSD: oiVal,
+			HistorySnapshots: []RouteSnapshotPoint{
+				{CapturedAt: evalHour.Add(-4 * time.Hour), LastPrice: 106.0, OpenInterestBase: histOI},
+			},
+			FlowBuckets: makeClosedRouteFlowBuckets(evalHour, 11, 8_000, 0, 0, nil),
+			Bars1h:      bars170B5,
+		}
+	}
+
+	b5Syms := []RouteSymbolInput{
+		makeB5Sym("B5READY1USDT", rf64p(93_000), rf64p(9_300_000), rf64p(100_000)),
+		makeB5Sym("B5READY2USDT", rf64p(92_000), rf64p(9_200_000), rf64p(100_000)),
+		makeB5Sym("B5MISSOI1USDT", nil, nil, nil),
+		makeB5Sym("B5MISSOI2USDT", nil, nil, nil),
+		makeB5Sym("B5LOWOIUSDT", rf64p(40_000), rf64p(4_000_000), rf64p(45_000)), // known $4M < $8M
+	}
+
+	b5Out := NewB5OIFlushEvaluator().Evaluate(RouteEvalInput{
+		EvalTime: evalTime,
+		Symbols:  b5Syms,
+	})
+	if !b5Out.Telemetry.ConservationOK {
+		t.Fatalf("B5 conservation failed: %+v", b5Out.Telemetry)
+	}
+	if len(b5Out.Signals) != 2 {
+		t.Fatalf("expected 2 B5 signals (only OI-ready symbols fire; missing OI rejected fail-closed), got %d: %+v", len(b5Out.Signals), b5Out.Signals)
+	}
+	if b5Out.ReasonCounts[ReasonRouteOIMissingOrLow] != 3 {
+		t.Fatalf("expected 3 B5 ReasonRouteOIMissingOrLow (1 low OI + 2 missing OI), got %v", b5Out.ReasonCounts)
+	}
+	if b5Out.Telemetry.EligibleN != 4 || b5Out.Telemetry.DataReadyN != 2 ||
+		math.Abs(b5Out.Telemetry.GlobalDataReadyPct-50.0) > 1e-6 {
+		t.Fatalf("B5 global coverage failed to reflect missing OI (want 2/4 = 50.0%%): %+v", b5Out.Telemetry)
+	}
+	if b5Out.Telemetry.TargetCohortEligibleN != 4 || b5Out.Telemetry.TargetCohortReadyN != 2 ||
+		math.Abs(b5Out.Telemetry.TargetCohortDataReadyPct-50.0) > 1e-6 || !b5Out.Telemetry.CoverageCompromised {
+		t.Fatalf("B5 target-cohort coverage failed to reflect missing OI (want 2/4 = 50.0%%, compromised=true): %+v", b5Out.Telemetry)
+	}
+
+	// --- Part 3: FinalizeBucketCoverageTelemetry 0/0 with universeTotal > 0 must NOT report 100.0% ---
+	zeroEligOut := NewB3OverhangShortEvaluator().Evaluate(RouteEvalInput{
+		EvalTime: evalTime,
+		Symbols: []RouteSymbolInput{
+			makeB3Sym("TINY1USDT", rf64p(20_000), rf64p(1_000_000), rf64p(20_000)),
+			makeB3Sym("TINY2USDT", rf64p(30_000), rf64p(1_500_000), rf64p(30_000)),
+		},
+	})
+	if zeroEligOut.Telemetry.UniverseTotal != 2 || zeroEligOut.Telemetry.EligibleN != 0 ||
+		zeroEligOut.Telemetry.GlobalDataReadyPct != 0.0 || !zeroEligOut.Telemetry.CoverageCompromised ||
+		!zeroEligOut.Telemetry.ConservationOK {
+		t.Fatalf("expected universeTotal=2, eligibleN=0 -> GlobalDataReadyPct=0.0 & CoverageCompromised=true, got %+v", zeroEligOut.Telemetry)
+	}
+}

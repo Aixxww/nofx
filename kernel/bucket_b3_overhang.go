@@ -156,9 +156,11 @@ func (e *B3OverhangShortEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			continue
 		}
 
-		// §4.3 #1: Fail-closed on nil/low OI for shorts (never apply nil-OI exemption).
+		// §4.3 #1: Separate true size ineligibility (known OI < $5M) from missing OI
+		// telemetry (!hasOIVal) so OI starvation on $10M+ coins degrades coverage
+		// percentages rather than shrinking EligibleN, while rejecting trades fail-closed.
 		oiValUSD, hasOIVal := ExtractDualTableOIValueUSD(symIn, curSnap, evalHour, RouteMaxSnapshotStaleness)
-		if !hasOIVal || oiValUSD < B3MinOIValueUSD {
+		if hasOIVal && oiValUSD < B3MinOIValueUSD {
 			addSuppression(sym, ReasonRouteOIMissingOrLow,
 				fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", oiValUSD, hasOIVal, B3MinOIValueUSD))
 			continue
@@ -194,11 +196,18 @@ func (e *B3OverhangShortEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		nf4h, nfBuckets := ExtractClosedNetFlowWindow(symIn.FlowBuckets, evalHourUnix, B3FlowWindowSec)
 		okFlow := nfBuckets >= B3MinFlowBuckets
 
-		if okOINow && okOI4h && oi4h > 0 && okLS && okFlow && (in.DeferATR || (ok14 && atr14 > 0)) {
+		if hasOIVal && okOINow && okOI4h && oi4h > 0 && okLS && okFlow && (in.DeferATR || (ok14 && atr14 > 0)) {
 			dataReadyN++
 			if isNeg24h {
 				targetReadyN++
 			}
+		}
+
+		// §4.3 #1: Fail-closed on missing OI after recording coverage denominators.
+		if !hasOIVal {
+			addSuppression(sym, ReasonRouteOIMissingOrLow,
+				fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", oiValUSD, hasOIVal, B3MinOIValueUSD))
+			continue
 		}
 
 		// Parameter #3: 0.0000 <= funding_rate < +0.0002

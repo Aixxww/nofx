@@ -54,11 +54,11 @@ type ServiceConfig struct {
 }
 
 // DefaultServiceConfig is the shipped configuration: a 5-minute cadence
-// (matching the board TTL the planning UI advertises), 7-day retention, and
+// (matching the board TTL the planning UI advertises), 14-day retention, and
 // baseline AI500Pool mode.
 var DefaultServiceConfig = ServiceConfig{
 	RefreshInterval:      5 * time.Minute,
-	Retention:            7 * 24 * time.Hour,
+	Retention:            14 * 24 * time.Hour,
 	Score:                DefaultScoreConfig,
 	FlowStatsLimit:       12,
 	KlineFlowLimit:       13,
@@ -167,7 +167,17 @@ type Service struct {
 
 	telemetryMu  sync.Mutex
 	telemetry    FlowTelemetrySummary
+	lastGate418  int64
+	lastGate429  int64
 	cycleCounter atomic.Uint64
+	nowFunc      func() time.Time // optional clock injection for boundary tests
+}
+
+func (s *Service) nowUTC() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // NewService builds a Service over the given store.
@@ -188,9 +198,17 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 		cfg.ArchiveRetention = DefaultServiceConfig.ArchiveRetention
 	}
 	cfg.UniverseMode = ParseFlowUniverseMode(string(cfg.UniverseMode))
+	f := NewFetcher()
+	if cfg.AlignSnapshotOI {
+		maxSize := cfg.Universe.MaxSize
+		if maxSize <= 0 {
+			maxSize = DefaultFlowUniverseConfig.MaxSize
+		}
+		f.SetOICandidateLimit(min(220, max(80, maxSize)))
+	}
 	return &Service{
 		store:     st,
-		fetcher:   NewFetcher(),
+		fetcher:   f,
 		cfg:       cfg,
 		okx:       NewOKXClient(),
 		collector: NewAggTradeCollector(),

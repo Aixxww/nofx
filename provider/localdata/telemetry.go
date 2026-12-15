@@ -2,6 +2,7 @@ package localdata
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"sync"
@@ -22,6 +23,20 @@ func GlobalLastTelemetry() FlowTelemetrySummary {
 	globalTelemetryMu.RLock()
 	defer globalTelemetryMu.RUnlock()
 	return globalTelemetry
+}
+
+// SetGlobalLastTelemetryForTest overrides the process-wide telemetry snapshot
+// for unit tests and returns a callback restoring the previous state.
+func SetGlobalLastTelemetryForTest(sum FlowTelemetrySummary) func() {
+	globalTelemetryMu.Lock()
+	prev := globalTelemetry
+	globalTelemetry = sum
+	globalTelemetryMu.Unlock()
+	return func() {
+		globalTelemetryMu.Lock()
+		globalTelemetry = prev
+		globalTelemetryMu.Unlock()
+	}
 }
 
 // FlowTelemetrySystemConfigKey stores the latest cycle and cumulative telemetry
@@ -185,8 +200,12 @@ func (s *Service) emitFlowTelemetry(evalTime time.Time, evalSymbols []string, t 
 	s.telemetry.TotalBinanceOfficReqs += t.BinanceOfficialReqs
 	s.telemetry.TotalOKXReqs += t.OKXReqs
 	s.telemetry.TotalOKXNegCacheHits += t.OKXNegCacheHits
-	s.telemetry.HTTP418Count = t.HTTP418Total
-	s.telemetry.HTTP429Count = t.HTTP429Total
+	delta418 := max(int64(0), t.HTTP418Total-s.lastGate418)
+	s.lastGate418 = t.HTTP418Total
+	delta429 := max(int64(0), t.HTTP429Total-s.lastGate429)
+	s.lastGate429 = t.HTTP429Total
+	s.telemetry.HTTP418Count += delta418
+	s.telemetry.HTTP429Count += delta429
 	if t.CycleDurationMs > s.telemetry.MaxCycleDurationMs {
 		s.telemetry.MaxCycleDurationMs = t.CycleDurationMs
 	}
@@ -198,18 +217,23 @@ func (s *Service) emitFlowTelemetry(evalTime time.Time, evalSymbols []string, t 
 	globalTelemetry = snapshot
 	globalTelemetryMu.Unlock()
 
+	wsCompStr := "n/a(rows=0)"
+	if t.WSFlush.TotalRows > 0 {
+		wsCompStr = fmt.Sprintf("%.1f%%(rows=%d,zero=%d,part=%d)",
+			t.WSCompletePctCycle, t.WSFlush.TotalRows, t.WSFlush.ZeroTradeComplete, t.WSFlush.PartialRows)
+	}
 	log.Printf("[FLOW-TELEMETRY] mode=%s cycle=%d shard=%d pool_syms=%d flow_univ=%d active=%d off_polled=%d warm=%d/%d "+
-		"flow_ok=%.1f%%(%d/%d) nf4h_ok=%.1f%% ls_2h=%.1f%% ls_30m=%.1f%% ws_comp=%.1f%%(rows=%d,zero=%d,part=%d) "+
+		"flow_ok=%.1f%%(%d/%d) nf4h_ok=%.1f%% ls_2h=%.1f%% ls_30m=%.1f%% ws_comp=%s ws_1h=%.1f%% "+
 		"req_bin=(fapi:%d,kl:%d,off:%d) req_okx=%d(neg:%d) rows=(bin:%d,okx:%d) 418=%d 429=%d wt1m=%d/%d cycle_ms=%d",
 		t.Mode, t.Cycle, t.ShardIndex, t.PoolSymbols, t.UniverseSymbols, t.ActiveSymbols,
 		t.OfficialPolled, t.WarmBackfillsDone, t.WarmPending,
 		t.FlowOKPct, t.FlowOKCount, t.EvaluatedSymbols,
 		t.NetFlow4hOKPct, t.LSFresh2hPct, t.LSFresh30mPct,
-		t.WSCompletePctCycle, t.WSFlush.TotalRows, t.WSFlush.ZeroTradeComplete, t.WSFlush.PartialRows,
+		wsCompStr, t.WSCompletePct1h,
 		t.BinanceFapiReqs, t.BinanceKlinesReqs, t.BinanceOfficialReqs,
 		t.OKXReqs, t.OKXNegCacheHits,
 		t.BinanceRows, t.OKXRows,
-		t.HTTP418Total, t.HTTP429Total,
+		snapshot.HTTP418Count, snapshot.HTTP429Count,
 		t.LastUsedWeight1M, t.MaxUsedWeight1M,
 		t.CycleDurationMs)
 

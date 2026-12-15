@@ -158,7 +158,7 @@ func (e *B5OIFlushEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			continue
 		}
 		oiValUSD, hasOIVal := ExtractDualTableOIValueUSD(symIn, curSnap, evalHour, RouteMaxSnapshotStaleness)
-		if !hasOIVal || oiValUSD < B5MinOIValueUSD {
+		if hasOIVal && oiValUSD < B5MinOIValueUSD {
 			addSuppression(sym, "", ReasonRouteOIMissingOrLow,
 				fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", oiValUSD, hasOIVal, B5MinOIValueUSD))
 			continue
@@ -177,7 +177,7 @@ func (e *B5OIFlushEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		nf1h, nf1hBuckets := ExtractClosedNetFlowWindow(symIn.FlowBuckets, evalHourUnix, B5FlowWindow1hSec)
 		okFlow1h := nf1hBuckets >= B5MinFlowBuckets1h
 
-		hasAllDB := hasPrevSnap && okOINow && okOI4h && oi4h > 0 && okFlow1h
+		hasAllDB := hasOIVal && hasPrevSnap && okOINow && okOI4h && oi4h > 0 && okFlow1h
 		if hasAllDB && (in.DeferATR || (ok14 && atr14 > 0)) {
 			dataReadyN++
 		}
@@ -193,6 +193,13 @@ func (e *B5OIFlushEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 					targetReadyN++
 				}
 			}
+		}
+
+		// §4.1 / §4.3 #1: Fail-closed on missing OI after recording coverage denominators.
+		if !hasOIVal {
+			addSuppression(sym, "", ReasonRouteOIMissingOrLow,
+				fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", oiValUSD, hasOIVal, B5MinOIValueUSD))
+			continue
 		}
 
 		if !hasPrevSnap {

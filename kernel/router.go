@@ -915,7 +915,8 @@ func BuildRouteSymbolInputs(uData *localdata.RouteUniverseData) []RouteSymbolInp
 // CheckPostRestartCycleSyncBarrier implements §7.3 #2: within [HH:00, HH:04:30)
 // UTC, if localdata has not completed a refresh cycle or warm backfills are
 // pending or newest market_snapshots.captured_at < evalHour - 6m, defer hourly
-// bucket evaluation before committing lastEvaluatedHour.
+// bucket evaluation before committing lastEvaluatedHour. Within [HH:00, HH:02:15)
+// UTC, also wait for localdata's top-of-hour [XX:55, HH:00) 5m flow flush.
 func CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapshotAt time.Time, checkLocaldataTelemetry bool) (ready bool, reason string) {
 	u := evalTime.UTC()
 	h := evalHour.UTC().Truncate(time.Hour)
@@ -934,6 +935,19 @@ func CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapshotAt time.
 		}
 		if tel.Latest.WarmPending > 0 {
 			return false, fmt.Sprintf("localdata.WarmPending == %d (gap backfill still running)", tel.Latest.WarmPending)
+		}
+		flowFlushDeadline := h.Add(2*time.Minute + 15*time.Second)
+		if !u.Before(h) && u.Before(flowFlushDeadline) {
+			var latestClosedBucketEnd time.Time
+			if !tel.Latest.Timestamp.IsZero() && !(tel.Latest.AbortedByCooldown && tel.Latest.BinanceRows == 0) {
+				latestClosedBucketEnd = tel.Latest.Timestamp.UTC().Truncate(5 * time.Minute)
+			}
+			if latestClosedBucketEnd.IsZero() || latestClosedBucketEnd.Before(h) {
+				return false, fmt.Sprintf("waiting for [XX:55, HH:00) 5m flow flush (latest_flow_ts=%s, closed_bucket_end=%s < %s)",
+					tel.Latest.Timestamp.UTC().Format(time.RFC3339),
+					latestClosedBucketEnd.UTC().Format(time.RFC3339),
+					h.Format(time.RFC3339))
+			}
 		}
 	}
 	return true, ""

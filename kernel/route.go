@@ -23,10 +23,11 @@ import (
 // ============================================================================
 
 const (
-	RouteFlowBucketSeconds        int64   = 300 // 5m flow_stats_snapshots bucket width [ts, ts+300s)
-	RouteMaxSnapshotStaleness             = 10 * time.Minute
-	RouteMaxHistSnapshotStaleness         = 15 * time.Minute
-	RouteMaxLSStaleness                   = 2 * time.Hour
+	RouteFlowBucketSeconds          int64   = 300 // 5m flow_stats_snapshots bucket width [ts, ts+300s)
+	RouteMaxSnapshotStaleness               = 10 * time.Minute
+	RouteMaxHistSnapshotStaleness           = 15 * time.Minute
+	RouteMaxFlowOIFallbackStaleness         = 25 * time.Minute // 15m K=3 shard cadence + 5m bucket-open width + 5m openInterestHist publication lag
+	RouteMaxLSStaleness                     = 2 * time.Hour
 	RouteCooldownDuration                 = 12 * time.Hour
 	RoutePostStopCooldownDuration         = 6 * time.Hour
 	RouteOnHourWindow                     = 10 * time.Minute
@@ -526,11 +527,19 @@ func ExtractDualTableContractOIAsOf(symIn RouteSymbolInput, targetTime, evalTime
 
 	targetUnix := targetTime.UTC().Unix()
 	evalHourUnix := evalHour.UTC().Unix()
-	maxStaleSec := int64(maxStale.Seconds())
+	anchorUnix := targetUnix
+	if anchorUnix > evalHourUnix {
+		anchorUnix = evalHourUnix
+	}
+	flowMaxStale := maxStale
+	if RouteMaxFlowOIFallbackStaleness > flowMaxStale {
+		flowMaxStale = RouteMaxFlowOIFallbackStaleness
+	}
+	flowMaxStaleSec := int64(flowMaxStale.Seconds())
 	var best *RouteFlowBucket
 	for i := range symIn.FlowBuckets {
 		b := &symIn.FlowBuckets[i]
-		if b.Ts > targetUnix || b.Ts+RouteFlowBucketSeconds > evalHourUnix || targetUnix-b.Ts > maxStaleSec {
+		if b.Ts > anchorUnix || b.Ts+RouteFlowBucketSeconds > evalHourUnix || anchorUnix-b.Ts > flowMaxStaleSec {
 			continue
 		}
 		if b.OpenInterest == nil || *b.OpenInterest <= 0 || math.IsNaN(*b.OpenInterest) || math.IsInf(*b.OpenInterest, 0) {
@@ -562,12 +571,16 @@ func ExtractDualTableOIValueUSD(symIn RouteSymbolInput, curSnap RouteSnapshotPoi
 	}
 
 	evalHourUnix := evalHour.UTC().Unix()
-	maxStaleSec := int64(maxStale.Seconds())
+	flowMaxStale := maxStale
+	if RouteMaxFlowOIFallbackStaleness > flowMaxStale {
+		flowMaxStale = RouteMaxFlowOIFallbackStaleness
+	}
+	flowMaxStaleSec := int64(flowMaxStale.Seconds())
 	var bestVal float64
 	var bestTs int64 = -1
 	for i := range symIn.FlowBuckets {
 		b := &symIn.FlowBuckets[i]
-		if b.Ts+RouteFlowBucketSeconds > evalHourUnix || evalHourUnix-b.Ts > maxStaleSec {
+		if b.Ts+RouteFlowBucketSeconds > evalHourUnix || evalHourUnix-b.Ts > flowMaxStaleSec {
 			continue
 		}
 		var v float64
@@ -625,6 +638,8 @@ func FinalizeBucketCoverageTelemetry(
 	globalPct := 100.0
 	if eligibleN > 0 {
 		globalPct = roundPct(dataReadyN, eligibleN)
+	} else if universeTotal > 0 {
+		globalPct = 0.0
 	}
 	targetPct := 100.0
 	if targetEligibleN > 0 {
@@ -643,7 +658,8 @@ func FinalizeBucketCoverageTelemetry(
 		}
 	}
 
-	compromised := (eligibleN > 0 && globalPct < RouteGlobalCoverageMinPct) ||
+	compromised := (universeTotal > 0 && eligibleN == 0) ||
+		(eligibleN > 0 && globalPct < RouteGlobalCoverageMinPct) ||
 		(targetEligibleN > 0 && targetPct < RouteTargetCoverageMinPct)
 
 	sumReasons := 0
