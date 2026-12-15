@@ -1,15 +1,34 @@
 package trader
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"nofx/kernel"
 	"nofx/market"
+	"nofx/mcp"
 	"nofx/store"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+type stubVetoAIClient struct {
+	resp string
+	err  error
+}
+
+func (s *stubVetoAIClient) SetAPIKey(string, string, string)                        {}
+func (s *stubVetoAIClient) SetTimeout(time.Duration)                                {}
+func (s *stubVetoAIClient) CallWithMessages(_, _ string) (string, error)            { return s.resp, s.err }
+func (s *stubVetoAIClient) CallWithRequest(*mcp.Request) (string, error)            { return s.resp, s.err }
+func (s *stubVetoAIClient) CallWithRequestStream(*mcp.Request, func(string)) (string, error) {
+	return s.resp, s.err
+}
+func (s *stubVetoAIClient) CallWithRequestFull(*mcp.Request) (*mcp.LLMResponse, error) {
+	return &mcp.LLMResponse{Content: s.resp}, s.err
+}
 
 func TestPriceDriftSymmetricAdverseGuardGS5DefaultOff(t *testing.T) {
 	// 1. Default-off (MaxAdverseDriftATR == 0): 0.30 ATR adverse move (below 50% stop-collapse) is NOT blocked.
@@ -182,4 +201,298 @@ func TestTraderRouteDispatchAndBookContextHydration(t *testing.T) {
 		t.Fatalf("unexpected drop reasons from hydrated book context: %v", ctx.CandidateDrops)
 	}
 	_ = math.Abs(0)
+}
+
+func TestMultiRoute_VetoedOrBreakerBlockedOr5022DoesNotBurn12hCooldownOrHourlyQuota(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "post_veto_cooldown.db")
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
+	evalH := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	now := evalH.Add(15 * time.Second)
+	makerTrue := true
+
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.MultiRouteEnabled = true
+	cfg.CoinSource.Routes = map[string]store.RouteBucketConfig{
+		store.BucketIDP47H1: {Mode: store.RouteModeLiveFull, VetoMode: store.RouteVetoModePureVeto, MakerEntry: &makerTrue, TimeExitHours: 12},
+		store.BucketIDP47H5: {Mode: store.RouteModeLiveProbation, VetoMode: store.RouteVetoModePureVeto, MakerEntry: &makerTrue, TimeExitHours: 12},
+	}
+
+	eng := kernel.NewStrategyEngine(&cfg)
+	eng.ConfigureMultiRouteRuntime(func() time.Time { return now }, false, st, "trader-bx")
+
+	mkBars := func(base float64) []market.KlineBar {
+		out := make([]market.KlineBar, 0, 70)
+		for i := 70; i >= 1; i-- {
+			ot := evalH.Add(-time.Duration(i) * time.Hour).UnixMilli()
+			out = append(out, market.KlineBar{Time: ot, Open: base, High: base + 1.5, Low: base - 1.5, Close: base, Volume: 100})
+		}
+		return out
+	}
+	makeCtx := func() *kernel.Context {
+		sig := &kernel.RouteSignal{
+			BucketID:       store.BucketIDP47H1,
+			CoBuckets:      []string{store.BucketIDP47H1, store.BucketIDP47H5},
+			RuleHash:       "b1_hash",
+			EvalHour:       evalH,
+			TriggerTime:    now,
+			Symbol:         "SOLUSDT",
+			Direction:      "long",
+			EntryRefPrice:  100.0,
+			MarkPrice:      100.0,
+			FundingRate:    -0.0001,
+			FundingKnown:   true,
+			GovernanceMode: store.RouteModeLiveFull,
+			ExitMode:       store.RouteExitModeP47TimeSL,
+			VetoMode:       store.RouteVetoModePureVeto,
+			MakerEntry:     true,
+			TimeExitHours:  12,
+		}
+		bars := mkBars(100.0)
+		return &kernel.Context{
+			CurrentTime: now.Format(time.RFC3339),
+			Account:     kernel.AccountInfo{TotalEquity: 1000.0, AvailableBalance: 950.0},
+			CandidateCoins: []kernel.CandidateCoin{
+				{Symbol: "SOLUSDT", Sources: []string{store.BucketIDP47H1, store.BucketIDP47H5}, BoardSide: "long", Route: sig},
+			},
+			MarketDataMap: map[string]*market.Data{
+				"SOLUSDT": {
+					Symbol:       "SOLUSDT",
+					CurrentPrice: 100.0,
+					TimeframeData: map[string]*market.TimeframeSeriesData{
+						"15m": {Timeframe: "15m", Klines: bars, FullKlines: bars, ATR14: 1.5},
+						"1h":  {Timeframe: "1h", Klines: bars, FullKlines: bars, ATR14: 3.0},
+					},
+				},
+			},
+		}
+	}
+
+	// 1. LLM HTTP error must NOT burn 12h cooldown or opensThisHour.
+	if _, err := kernel.GetFullDecisionWithStrategy(makeCtx(), &stubVetoAIClient{err: errors.New("upstream 503")}, eng, "balanced"); err == nil {
+		t.Fatal("expected error on LLM 503")
+	}
+	if len(eng.MultiRouteCooldownSnapshot()) != 0 || len(eng.MultiRouteHourlyOpensSnapshot()) != 0 {
+		t.Fatalf("LLM error burned cooldown/quota: cd=%v opens=%v", eng.MultiRouteCooldownSnapshot(), eng.MultiRouteHourlyOpensSnapshot())
+	}
+
+	// 2. Pure-Veto explicit "wait" rejection must NOT burn 12h cooldown or opensThisHour.
+	vetoResp := `<decision>[{"symbol":"SOLUSDT","action":"wait","confidence":0,"reasoning":"VETO: spike anomaly"}]</decision>`
+	vetoDec, err := kernel.GetFullDecisionWithStrategy(makeCtx(), &stubVetoAIClient{resp: vetoResp}, eng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy veto failed: %v", err)
+	}
+	if len(vetoDec.VetoedDecisions) != 1 {
+		t.Fatalf("expected 1 vetoed decision, got %+v", vetoDec.VetoedDecisions)
+	}
+	if len(eng.MultiRouteCooldownSnapshot()) != 0 || len(eng.MultiRouteHourlyOpensSnapshot()) != 0 {
+		t.Fatalf("Pure-Veto rejection burned cooldown/quota: cd=%v opens=%v", eng.MultiRouteCooldownSnapshot(), eng.MultiRouteHourlyOpensSnapshot())
+	}
+
+	// 3. Pure-Veto PASS decision returned by kernel STILL leaves cooldowns uncommitted
+	//    until AutoTrader executes (so Safe Mode / DailyLossBreaker blocks before execution
+	//    never burn 12h cooldowns or opensThisHour!).
+	passResp := `<decision>[{"symbol":"SOLUSDT","action":"open_long","leverage":5,"position_size_usd":200,"stop_loss":94.0,"take_profit":0,"confidence":85,"reasoning":"PASS"}]</decision>`
+	passOut, err := kernel.GetFullDecisionWithStrategy(makeCtx(), &stubVetoAIClient{resp: passResp}, eng, "balanced")
+	if err != nil || len(passOut.Decisions) != 1 {
+		t.Fatalf("expected 1 PASS decision, got %+v err=%v", passOut, err)
+	}
+	if len(eng.MultiRouteCooldownSnapshot()) != 0 || len(eng.MultiRouteHourlyOpensSnapshot()) != 0 {
+		t.Fatalf("PASS decision burned cooldown/quota before execution (breaks DailyLossBreaker/SafeMode non-burn): cd=%v opens=%v",
+			eng.MultiRouteCooldownSnapshot(), eng.MultiRouteHourlyOpensSnapshot())
+	}
+
+	// 4. Immediate GTX Post-Only -5022 wouldCross rejection at exchange MUST NOT burn 12h cooldown or opensThisHour!
+	ex := newP47MockExchange()
+	ex.postOnlyRejectErr = fmt.Errorf("%w: -5022 Post Only order will be rejected", ErrPostOnlyRejected)
+	at := newP47TestAutoTrader(t, st, ex, cfg, &now)
+	at.id = "trader-bx"
+	at.config.ID = "trader-bx"
+	at.strategyEngine = eng
+	at.lastClosedAt = make(map[string]time.Time)
+
+	openDec := passOut.Decisions[0]
+	openDec.DecisionRefPrice = 100.0
+	openDec.DecisionATR14 = 3.0
+	openDec.DecisionStopDist = 6.0
+
+	var act5022 store.DecisionAction
+	if err := at.executeDecisionWithRecord(&openDec, &act5022); err == nil {
+		t.Fatal("expected -5022 PostOnlyRejectError")
+	}
+	if len(eng.MultiRouteCooldownSnapshot()) != 0 || len(eng.MultiRouteHourlyOpensSnapshot()) != 0 {
+		t.Fatalf("-5022 wouldCross rejection burned cooldown/quota: cd=%v opens=%v",
+			eng.MultiRouteCooldownSnapshot(), eng.MultiRouteHourlyOpensSnapshot())
+	}
+
+	// 5. Once Post-Only Maker order rests on the book (status=NEW) and fills on poll 2:
+	//    - 12h cooldown is committed on BOTH primary (p47_h1) and CoBuckets (p47_h5);
+	//    - opensThisHour records EXACTLY 1 open (deduplicated across co-buckets and across
+	//      resting-maker acceptance + fill confirmation!).
+	ex.postOnlyRejectErr = nil
+	ex.pollResponses = []map[string]interface{}{
+		{"orderId": "7001", "symbol": "SOLUSDT", "status": "NEW", "executedQty": 0.0, "avgPrice": 0.0},
+		{"orderId": "7001", "symbol": "SOLUSDT", "status": "FILLED", "executedQty": 2.5, "avgPrice": 100.0},
+	}
+	var actOK store.DecisionAction
+	if err := at.executeDecisionWithRecord(&openDec, &actOK); err != nil {
+		t.Fatalf("expected resting maker -> fill to succeed, got %v", err)
+	}
+
+	cdSnap := eng.MultiRouteCooldownSnapshot()
+	if _, ok1 := cdSnap[store.BucketIDP47H1][kernel.P47CooldownKey("SOLUSDT", "long")]; !ok1 {
+		t.Fatalf("expected 12h cooldown committed on primary bucket p47_h1, got %v", cdSnap)
+	}
+	if _, ok2 := cdSnap[store.BucketIDP47H5][kernel.P47CooldownKey("SOLUSDT", "long")]; !ok2 {
+		t.Fatalf("expected 12h cooldown committed on co-fired bucket p47_h5, got %v", cdSnap)
+	}
+	hourlyOpens := eng.MultiRouteHourlyOpensSnapshot()
+	if len(hourlyOpens) != 1 || hourlyOpens[0].Symbol != "SOLUSDT" || hourlyOpens[0].Direction != "long" {
+		t.Fatalf("expected opensThisHour deduplicated to exact count 1, got %+v", hourlyOpens)
+	}
+}
+
+func TestMultiRoute_8hFundingTickUpdateTimeDoesNotBlockHourlyOpensAndBleedGuardStaysActive(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "funding_tick_opened_at.db")
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
+	// 08:00:10 UTC right after 08:00:00 UTC 8h funding settlement tick!
+	evalH := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	now := evalH.Add(10 * time.Second)
+	makerFalse := false
+
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.MultiRouteEnabled = true
+	cfg.CoinSource.Routes = map[string]store.RouteBucketConfig{
+		store.BucketIDB5OIFlush: {Mode: store.RouteModeLiveFull, VetoMode: store.RouteVetoModeNone, MakerEntry: &makerFalse, TimeExitHours: 8},
+	}
+	cfg.RiskControl.MaxPositions = 4
+	cfg.RiskControl.MaxSameSideOpensPerHour = 0 // defaults to 1 under MultiRouteEnabled
+
+	eng := kernel.NewStrategyEngine(&cfg)
+	eng.ConfigureMultiRouteRuntime(func() time.Time { return now }, false, st, "trader-bx")
+
+	at := &AutoTrader{
+		id:             "trader-bx",
+		store:          st,
+		strategyEngine: eng,
+		config:         AutoTraderConfig{ID: "trader-bx", StrategyConfig: &cfg},
+		p47NowFunc:     func() time.Time { return now },
+		lastClosedAt:   make(map[string]time.Time),
+	}
+
+	// 1. Adopted/lifecycle-less BTCUSDT LONG opened 6h ago whose Binance positionRisk.UpdateTime
+	//    just ticked at 08:00:01 UTC due to 8h funding settlement!
+	//    syncMultiRouteBookContext MUST NOT copy p.UpdateTime into rp.OpenedAt, so a new
+	//    SOLUSDT LONG at 08:00:10 UTC is ADMITTED under default MaxSameSideOpensPerHour=1!
+	at.syncMultiRouteBookContext([]kernel.PositionInfo{
+		{
+			Symbol:     "BTCUSDT",
+			Side:       "long",
+			EntryPrice: 100000.0,
+			MarkPrice:  100500.0,
+			Quantity:   0.01,
+			UpdateTime: evalH.Add(1 * time.Second).UnixMilli(), // 08:00:01 UTC funding settlement tick!
+		},
+	})
+
+	mkBars := func(base float64) []market.KlineBar {
+		out := make([]market.KlineBar, 0, 70)
+		for i := 70; i >= 1; i-- {
+			ot := evalH.Add(-time.Duration(i) * time.Hour).UnixMilli()
+			out = append(out, market.KlineBar{Time: ot, Open: base, High: base * 1.01, Low: base * 0.99, Close: base, Volume: 100})
+		}
+		return out
+	}
+	makeCtx := func(sym string) *kernel.Context {
+		bars := mkBars(100.0)
+		return &kernel.Context{
+			CurrentTime: now.Format(time.RFC3339),
+			Account:     kernel.AccountInfo{TotalEquity: 1000.0, AvailableBalance: 850.0},
+			CandidateCoins: []kernel.CandidateCoin{
+				{
+					Symbol:    sym,
+					Sources:   []string{store.BucketIDB5OIFlush},
+					BoardSide: "long",
+					Route: &kernel.RouteSignal{
+						BucketID:       store.BucketIDB5OIFlush,
+						RuleHash:       "b5",
+						EvalHour:       evalH,
+						TriggerTime:    now,
+						Symbol:         sym,
+						Direction:      "long",
+						EntryRefPrice:  100.0,
+						MarkPrice:      100.0,
+						FundingKnown:   true,
+						GovernanceMode: store.RouteModeLiveFull,
+						ExitMode:       store.RouteExitModeP47TimeSL,
+						VetoMode:       store.RouteVetoModeNone,
+						TimeExitHours:  8,
+						Features:       []kernel.RouteFeatureKV{{Key: "price_4h_ago", Value: 112.0}},
+					},
+				},
+			},
+			MarketDataMap: map[string]*market.Data{
+				sym: {
+					Symbol:       sym,
+					CurrentPrice: 100.0,
+					TimeframeData: map[string]*market.TimeframeSeriesData{
+						"1h": {Timeframe: "1h", Klines: bars, FullKlines: bars, ATR14: 2.0},
+					},
+				},
+			},
+		}
+	}
+
+	decOut, err := kernel.GetFullDecisionWithStrategy(makeCtx("SOLUSDT"), nil, eng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy failed: %v", err)
+	}
+	if decOut.Skipped || len(decOut.Decisions) != 1 || decOut.Decisions[0].Symbol != "SOLUSDT" {
+		t.Fatalf("expected SOLUSDT LONG admitted despite 08:00 UTC funding tick UpdateTime on BTCUSDT, got %+v", decOut)
+	}
+
+	// 2. Now seed a real lifecycle opened in THIS hour (08:00:02 UTC) that is ALREADY bleeding
+	//    at -0.60R, and disable MaxSameSideOpensPerHour (-1) to prove the bleed guard is NOT
+	//    masked by same-hour OpenedAt!
+	cfg.RiskControl.MaxSameSideOpensPerHour = -1
+	bleedLC := &store.PositionLifecycle{
+		TraderID:          "trader-bx",
+		Symbol:            "ETHUSDT",
+		Side:              "LONG",
+		PlannedEntryPrice: 2000.0,
+		PlannedQuantity:   0.1,
+		StopLoss:          1900.0, // 1R = 100.0
+	}
+	_ = st.Lifecycle().CreateIntent(bleedLC)
+	_ = st.Lifecycle().MarkFilled(bleedLC.ID, 1, 2000.0, 0.1, evalH.Add(2*time.Second).UnixMilli(), "ord-eth")
+
+	at.syncMultiRouteBookContext([]kernel.PositionInfo{
+		{
+			Symbol:     "ETHUSDT",
+			Side:       "long",
+			EntryPrice: 2000.0,
+			MarkPrice:  1940.0, // -60 / 100 = -0.60R <= -0.50R!
+			Quantity:   0.1,
+			UpdateTime: evalH.Add(2 * time.Second).UnixMilli(),
+		},
+	})
+
+	ctxBleed := makeCtx("AVAXUSDT")
+	decBleed, err := kernel.GetFullDecisionWithStrategy(ctxBleed, nil, eng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy bleed check failed: %v", err)
+	}
+	if !decBleed.Skipped || len(decBleed.Decisions) != 0 || ctxBleed.CandidateDrops["AVAXUSDT"] != kernel.RouteDispositionBlockedSameSideBleeding {
+		t.Fatalf("expected same-hour -0.60R position to block AVAXUSDT via bleed guard, got %+v (drops=%v)",
+			decBleed, ctxBleed.CandidateDrops)
+	}
 }

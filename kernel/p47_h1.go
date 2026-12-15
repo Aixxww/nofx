@@ -590,6 +590,7 @@ type P47H1RuntimeState struct {
 	cooldowns            map[string]time.Time
 	kv                   P47CooldownKV
 	kvKey                string
+	cycleSyncCheck       func(evalTime, evalHour, latestSnapAt time.Time) (ready bool, reason string)
 }
 
 // NewP47H1RuntimeState constructs runtime state for P47 H1 evaluation.
@@ -638,6 +639,11 @@ func (e *StrategyEngine) ConfigureP47H1Runtime(nowFunc func() time.Time, enforce
 		st.nowFunc = nowFunc
 	}
 	st.enforceHourlyCadence = enforceHourly
+	if st.cycleSyncCheck == nil && enforceHourly {
+		st.cycleSyncCheck = func(evalTime, evalHour, latestSnapAt time.Time) (bool, string) {
+			return CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapAt, localdata.IsGlobalTelemetryArmed())
+		}
+	}
 	if kv != nil && strings.TrimSpace(traderID) != "" {
 		st.kv = kv
 		st.kvKey = "p47_h1_cooldowns:" + strings.TrimSpace(traderID)
@@ -773,6 +779,7 @@ func (e *StrategyEngine) selectP47H1Candidates() ([]CandidateCoin, error) {
 	enforceHourly := st.enforceHourlyCadence
 	onHourWin := st.onHourWindow
 	lastHour := st.lastEvaluatedHour
+	syncCheck := st.cycleSyncCheck
 	cooldownCopy := make(map[string]time.Time, len(st.cooldowns))
 	for k, v := range st.cooldowns {
 		cooldownCopy[k] = v
@@ -808,10 +815,28 @@ func (e *StrategyEngine) selectP47H1Candidates() ([]CandidateCoin, error) {
 		return []CandidateCoin{}, nil
 	}
 
+	var latestCapturedAt time.Time
+	for i := range uData.Snapshots {
+		if uData.Snapshots[i].CapturedAt.After(latestCapturedAt) {
+			latestCapturedAt = uData.Snapshots[i].CapturedAt
+		}
+	}
+	evalHourForSnap := evalTime.Truncate(time.Hour)
+	if syncCheck == nil && enforceHourly {
+		syncCheck = func(evalTime, evalHour, latestSnapAt time.Time) (bool, string) {
+			return CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapAt, localdata.IsGlobalTelemetryArmed())
+		}
+	}
+	if syncCheck != nil {
+		if ready, reason := syncCheck(evalTime, evalHourForSnap, latestCapturedAt); !ready {
+			logger.Infof("⏳ [P47-H1] deferring hourly evaluation at %s (cycle-sync barrier): %s", evalTime.Format(time.RFC3339), reason)
+			return []CandidateCoin{}, nil
+		}
+	}
+
 	// Mark this UTC hour evaluated only once valid fresh universe snapshots exist,
 	// so a 1-minute cold-start race never burns the entire hour.
 	hasFreshUniverse := false
-	evalHourForSnap := evalTime.Truncate(time.Hour)
 	symInputs := make([]P47H1SymbolInput, 0, len(uData.Snapshots))
 	for i := range uData.Snapshots {
 		s := &uData.Snapshots[i]
@@ -880,8 +905,8 @@ func (e *StrategyEngine) selectP47H1Candidates() ([]CandidateCoin, error) {
 //     for any candidate whose ATR was deferred at selection time.
 //  2. Enforces FCFS prompt cap (store.MaxCandidateCoins) without any score
 //     ranking so token limits are respected.
-//  3. Commits the 12h per-(symbol, direction) cooldown for every queued H1
-//     candidate and logs full trigger feature values.
+//  3. Logs full trigger feature values; 12h per-(symbol, direction) cooldowns
+//     are committed by AutoTrader only after exchange order acceptance.
 func finalizeP47H1Candidates(ctx *Context, engine *StrategyEngine) {
 	if ctx == nil || engine == nil || engine.GetConfig() == nil || !engine.GetConfig().CoinSource.P47H1Enabled {
 		return
@@ -951,9 +976,6 @@ func finalizeP47H1Candidates(ctx *Context, engine *StrategyEngine) {
 			recordCandidateDrop(ctx, coin.Symbol, ReasonP47H1PromptCap)
 			continue
 		}
-
-		// Commit 12h cooldown once candidate is finalized and queued for decision.
-		engine.RecordP47H1Cooldown(coin.Symbol, meta.Direction, trigTime)
 
 		logger.Infof("✅ [P47-H1 TRIGGER] %s dir=%s ts=%s entry_ref=%.6g atr14_1h=%.6g stop_dist=%.6g (%.2f%%) sl=%.6g top_ls=%.4f global_ls=%.4f ls_diff=%+.4f funding=%.6f net_flow_4h=%+.2f (%d/48 buckets) qv24h=%.2fM",
 			coin.Symbol, strings.ToUpper(meta.Direction), trigTime.UTC().Format(time.RFC3339),

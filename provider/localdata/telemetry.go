@@ -6,14 +6,18 @@ import (
 	"log"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nofx/store"
 )
 
 var (
-	globalTelemetryMu sync.RWMutex
-	globalTelemetry   FlowTelemetrySummary
+	globalTelemetryMu            sync.RWMutex
+	globalTelemetry              FlowTelemetrySummary
+	globalTelemetryTestOverrides int
+	activeBackgroundServices     atomic.Int32
+	serviceInitializedForDefault atomic.Bool
 )
 
 // GlobalLastTelemetry returns a process-wide copy of the most recently emitted
@@ -25,17 +29,41 @@ func GlobalLastTelemetry() FlowTelemetrySummary {
 	return globalTelemetry
 }
 
+// IsGlobalTelemetryArmed reports whether a live localdata.Service background
+// refresh loop is active in this process (production startup via Init +
+// NewService / Service.Run) or an explicit unit-test telemetry snapshot is
+// installed via SetGlobalLastTelemetryForTest. Offline tests using standalone
+// SQLite providers without a running localdata.Service return false so the
+// cycle-sync barrier still enforces causal snapshot freshness without
+// deadlocking on localdata.TotalCycles == 0.
+func IsGlobalTelemetryArmed() bool {
+	if activeBackgroundServices.Load() > 0 || serviceInitializedForDefault.Load() {
+		return true
+	}
+	globalTelemetryMu.RLock()
+	armed := globalTelemetryTestOverrides > 0
+	globalTelemetryMu.RUnlock()
+	return armed
+}
+
 // SetGlobalLastTelemetryForTest overrides the process-wide telemetry snapshot
 // for unit tests and returns a callback restoring the previous state.
 func SetGlobalLastTelemetryForTest(sum FlowTelemetrySummary) func() {
 	globalTelemetryMu.Lock()
 	prev := globalTelemetry
 	globalTelemetry = sum
+	globalTelemetryTestOverrides++
 	globalTelemetryMu.Unlock()
+	var once sync.Once
 	return func() {
-		globalTelemetryMu.Lock()
-		globalTelemetry = prev
-		globalTelemetryMu.Unlock()
+		once.Do(func() {
+			globalTelemetryMu.Lock()
+			globalTelemetry = prev
+			if globalTelemetryTestOverrides > 0 {
+				globalTelemetryTestOverrides--
+			}
+			globalTelemetryMu.Unlock()
+		})
 	}
 }
 

@@ -231,7 +231,49 @@ func (e *B1H1Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		})
 	}
 
+	revertCooldown := func(sym, dir string) {
+		cdKey := P47CooldownKey(sym, dir)
+		if prev, hadPrev := h1Cooldowns[cdKey]; hadPrev {
+			out.NextCooldowns[cdKey] = prev
+		} else {
+			delete(out.NextCooldowns, cdKey)
+		}
+	}
+	suppressCandidate := func(sym, dir, reason, detail string) {
+		revertCooldown(sym, dir)
+		out.Suppressions = append(out.Suppressions, RouteSuppression{
+			BucketID:  e.BucketID(),
+			Symbol:    sym,
+			Direction: dir,
+			Reason:    reason,
+			Detail:    detail,
+		})
+		out.ReasonCounts[reason]++
+	}
+
 	for _, c := range h1Res.Candidates {
+		// Enforce 100% gate parity with finalizeMultiRouteCandidates / G-S4
+		// (15% stop-width ceiling and $5M short OI floor).
+		if !in.DeferATR || c.StopDistance > 0 {
+			if c.EntryRefPrice <= 0 || c.StopDistance <= 0 || (c.StopDistance/c.EntryRefPrice) > RouteMaxStopWidthRatio {
+				suppressCandidate(c.Symbol, c.Direction, ReasonRouteStopWidthExceeded,
+					fmt.Sprintf("stop_pct=%.2f%% > %.1f%% ceiling", (c.StopDistance/math.Max(c.EntryRefPrice, 1e-12))*100, RouteMaxStopWidthRatio*100))
+				continue
+			}
+		}
+		if c.Direction == "short" {
+			oiPtr := oiValBySym[c.Symbol]
+			if (oiPtr != nil && *oiPtr < RouteMinShortOIValueUSD) || (!in.DeferATR && oiPtr == nil) {
+				gotOI := 0.0
+				if oiPtr != nil {
+					gotOI = *oiPtr
+				}
+				suppressCandidate(c.Symbol, c.Direction, ReasonRouteOIMissingOrLow,
+					fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", gotOI, oiPtr != nil, RouteMinShortOIValueUSD))
+				continue
+			}
+		}
+
 		features := []RouteFeatureKV{
 			{Key: "top_ls_position", Value: c.TopLSPosition, Display: fmt.Sprintf("%.4f", c.TopLSPosition)},
 			{Key: "global_ls_account", Value: c.GlobalLSAccount, Display: fmt.Sprintf("%.4f", c.GlobalLSAccount)},

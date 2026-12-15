@@ -213,6 +213,11 @@ type AutoTrader struct {
 	p47NowFunc              func() time.Time
 	p47SleepFunc            func(time.Duration) bool
 	p47PollInterval         time.Duration
+
+	// Synchronous in-memory side-aware full-close timestamps ("SYMBOL|side" -> UTC close time)
+	// eliminating the 30s OrderSync blind window for discretionary 4h re-entry cooldowns.
+	lastClosedAtMu sync.RWMutex
+	lastClosedAt   map[string]time.Time
 }
 
 // NewAutoTrader creates an automatic trader
@@ -424,6 +429,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		peakPnLCacheMutex:     sync.RWMutex{},
 		lastBalanceSyncTime:   time.Now(),
 		userID:                userID,
+		lastClosedAt:          make(map[string]time.Time),
 	}, nil
 }
 

@@ -105,6 +105,7 @@ type RouteSignal struct {
 	FundingRate          float64  `json:"funding_rate"`
 	FundingKnown         bool     `json:"funding_known,omitempty"`
 	IsBreadthStorm       bool     `json:"is_breadth_storm,omitempty"`
+	Pass1DataReadyN      int      `json:"pass1_data_ready_n,omitempty"`
 	ShadowSignalID       int64    `json:"shadow_signal_id,omitempty"`
 
 	// Per-route execution profile

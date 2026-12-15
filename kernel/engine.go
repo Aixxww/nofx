@@ -36,6 +36,10 @@ type PositionInfo struct {
 	LiquidationPrice float64 `json:"liquidation_price"`
 	MarginUsed       float64 `json:"margin_used"`
 	UpdateTime       int64   `json:"update_time"` // Position update timestamp (milliseconds)
+	StopLoss         float64 `json:"-"`
+	BucketID         string  `json:"-"`
+	UnrealizedR      float64 `json:"-"`
+	HasUnrealizedR   bool    `json:"-"`
 }
 
 // AccountInfo account information
@@ -171,6 +175,9 @@ type Decision struct {
 	// Multi-route: locked RouteSignal attached at validation time when routed
 	// via CoinSource.MultiRouteEnabled (nil under all default-off paths).
 	Route *RouteSignal `json:"-"`
+	// Standalone P47 H1: locked P47H1Candidate attached at validation time when
+	// CoinSource.P47H1Enabled is true (nil under all default-off paths).
+	P47H1 *P47H1Candidate `json:"-"`
 }
 
 // FullDecision AI's complete decision (including chain of thought)

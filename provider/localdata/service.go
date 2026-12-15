@@ -206,6 +206,9 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 		}
 		f.SetOICandidateLimit(min(220, max(80, maxSize)))
 	}
+	if st != nil && defaultProvider != nil && defaultProvider.repo != nil {
+		serviceInitializedForDefault.Store(true)
+	}
 	return &Service{
 		store:     st,
 		fetcher:   f,
@@ -219,6 +222,12 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 // The aggTrade collector runs alongside for the service's whole lifetime;
 // each cycle is the P6 snapshot refresh followed by the P11 flow leg.
 func (s *Service) Run(ctx context.Context) {
+	activeBackgroundServices.Add(1)
+	defer func() {
+		if activeBackgroundServices.Add(-1) <= 0 {
+			serviceInitializedForDefault.Store(false)
+		}
+	}()
 	go s.collector.Run(ctx)
 	s.runCycle(ctx)
 	ticker := time.NewTicker(s.cfg.RefreshInterval)

@@ -474,7 +474,14 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.MaxSameSidePerBucket > MaxPositions {
 		c.RiskControl.MaxSameSidePerBucket = MaxPositions
 	}
-	if c.RiskControl.MaxSameSideOpensPerHour < 0 {
+	// Under MultiRouteEnabled, MaxSameSideOpensPerHour == 0 defaults to 1 at
+	// arbitration time while < 0 (canonicalized to -1) explicitly disables the
+	// hourly same-side cap. When MultiRouteEnabled is false, < 0 clamps to 0.
+	if c.CoinSource.MultiRouteEnabled {
+		if c.RiskControl.MaxSameSideOpensPerHour < -1 {
+			c.RiskControl.MaxSameSideOpensPerHour = -1
+		}
+	} else if c.RiskControl.MaxSameSideOpensPerHour < 0 {
 		c.RiskControl.MaxSameSideOpensPerHour = 0
 	}
 	if c.RiskControl.MaxSameSideOpensPerHour > MaxPositions {
@@ -1650,9 +1657,33 @@ type RiskControlConfig struct {
 	RouteProbationRiskPct   float64 `json:"route_probation_risk_pct,omitempty"`
 	MaxSameSidePerBucket    int     `json:"max_same_side_per_bucket,omitempty"`
 	MaxSameSideOpensPerHour int     `json:"max_same_side_opens_per_hour,omitempty"`
+	BreadthStormCapSlots    *bool   `json:"breadth_storm_cap_slots,omitempty"`
 	DailyLossLimitPct       float64 `json:"daily_loss_limit_pct,omitempty"`
 	SymmetricShortGates     bool    `json:"symmetric_short_gates,omitempty"`
 	PriceDriftMaxAdverseATR float64 `json:"price_drift_max_adverse_atr,omitempty"`
+}
+
+// EffectiveBreadthStormCapSlots resolves whether breadth-storm slot capping
+// (§7.1 #2) is active. When multiRouteEnabled is true, nil defaults to true;
+// an explicit false (*BreadthStormCapSlots == false) disables it.
+func (rc RiskControlConfig) EffectiveBreadthStormCapSlots(multiRouteEnabled bool) bool {
+	if rc.BreadthStormCapSlots != nil {
+		return *rc.BreadthStormCapSlots
+	}
+	return multiRouteEnabled
+}
+
+// EffectiveMaxSameSideOpensPerHour resolves the hourly same-side open cap
+// (§3.3). Under multiRouteEnabled, 0 defaults to 1 while < 0 explicitly
+// disables the cap.
+func (rc RiskControlConfig) EffectiveMaxSameSideOpensPerHour(multiRouteEnabled bool) int {
+	if rc.MaxSameSideOpensPerHour < 0 {
+		return -1
+	}
+	if rc.MaxSameSideOpensPerHour == 0 && multiRouteEnabled {
+		return 1
+	}
+	return rc.MaxSameSideOpensPerHour
 }
 
 // NewStrategyStore creates a new StrategyStore

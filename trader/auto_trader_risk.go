@@ -239,6 +239,7 @@ func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
 	}
 
 	at.invalidatePositionCache()
+	at.recordFullClose(symbol, side, at.p47Now())
 	return nil
 }
 

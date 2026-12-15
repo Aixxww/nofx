@@ -460,6 +460,8 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 				return fmt.Errorf("%s direction is locked to %s by P47 H1 selector, rejecting %s", d.Symbol, strings.ToUpper(cand.Direction), d.Action)
 			}
 			h1Cand = cand
+			candCopy := *cand
+			d.P47H1 = &candCopy
 			d.Symbol = cand.Symbol
 			d.Confidence = P47VetoFixedConfidence
 			if cand.EntryRefPrice > 0 {

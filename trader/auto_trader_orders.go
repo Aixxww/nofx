@@ -288,6 +288,7 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 
 	// Record order to database and poll for confirmation
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
 	if p47Exit {
 		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "long", quantity, marketData.CurrentPrice)
@@ -447,6 +448,7 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 
 	// Record order to database and poll for confirmation
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
 	if p47Exit {
 		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "short", quantity, marketData.CurrentPrice)
@@ -523,6 +525,7 @@ func (at *AutoTrader) executeCloseLongWithRecord(decision *kernel.Decision, acti
 	}
 	at.invalidatePositionCache()
 	at.ClearPeakPnLCache(decision.Symbol, "long")
+	at.recordFullClose(decision.Symbol, "long", at.p47Now())
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {
@@ -589,6 +592,7 @@ func (at *AutoTrader) executeCloseShortWithRecord(decision *kernel.Decision, act
 	}
 	at.invalidatePositionCache()
 	at.ClearPeakPnLCache(decision.Symbol, "short")
+	at.recordFullClose(decision.Symbol, "short", at.p47Now())
 
 	// Record order ID
 	if orderID, ok := order["orderId"].(int64); ok {

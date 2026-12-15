@@ -437,7 +437,15 @@ func (at *AutoTrader) runCycle() error {
 }
 
 func normalizeUniverseSymbol(symbol string) string {
-	return market.Normalize(strings.TrimSpace(symbol))
+	trimmed := strings.TrimSpace(symbol)
+	if trimmed == "" {
+		return ""
+	}
+	upper := strings.ToUpper(trimmed)
+	if upper == "ALL" || upper == "ALLUSDT" || upper == "XYZ:ALL" || upper == "USDT" {
+		return upper
+	}
+	return market.Normalize(trimmed)
 }
 
 // universeBaseKey returns the bare base ticker used for fuzzy candidate
@@ -494,9 +502,17 @@ func (at *AutoTrader) filterDecisionsToStrategyUniverse(decisions []kernel.Decis
 
 	filtered := make([]kernel.Decision, 0, len(decisions))
 	for _, d := range decisions {
+		rawSym := strings.ToUpper(strings.TrimSpace(d.Symbol))
 		sym := normalizeUniverseSymbol(d.Symbol)
-		if sym == "" || sym == "ALL" {
-			filtered = append(filtered, d)
+		action := strings.ToLower(strings.TrimSpace(d.Action))
+		isWildcardOrEmpty := rawSym == "" || rawSym == "ALL" || rawSym == "ALLUSDT" || rawSym == "XYZ:ALL" || rawSym == "USDT" ||
+			sym == "" || sym == "ALL" || sym == "ALLUSDT" || sym == "XYZ:ALL" || sym == "USDT"
+		if isWildcardOrEmpty {
+			if action == "wait" || action == "hold" {
+				filtered = append(filtered, d)
+				continue
+			}
+			at.logWarnf("🚫 Blocked AI %s with wildcard/empty symbol %q: concrete symbol required", d.Action, d.Symbol)
 			continue
 		}
 
@@ -682,12 +698,28 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		currentPositionKeys[posKey] = true
 
 		var updateTime int64
+		var posStopLoss float64
+		var posBucketID string
 		// Priority 1: Get from database (trader_positions table) - most accurate
 		if at.store != nil {
 			if dbPos, err := at.store.Position().GetOpenPositionBySymbol(at.id, symbol, side); err == nil && dbPos != nil {
 				if dbPos.EntryTime > 0 {
 					updateTime = dbPos.EntryTime
 				}
+			}
+			// Priority 1b: Reconciled/unlinked open position_lifecycles row preserves
+			// true Holding Duration across restarts even before trader_positions links.
+			normSym := market.Normalize(symbol)
+			lc, lcErr := at.store.Lifecycle().OpenBySymbolSide(at.id, normSym, strings.ToUpper(side))
+			if (lcErr != nil || lc == nil) && normSym != symbol {
+				lc, lcErr = at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side))
+			}
+			if lcErr == nil && lc != nil {
+				if updateTime == 0 && lc.EntryTime > 0 {
+					updateTime = lc.EntryTime
+				}
+				posStopLoss = lc.StopLoss
+				posBucketID = lc.BucketID
 			}
 		}
 		// Priority 2: Get from exchange API (Bybit: createdTime, OKX: createdTime)
@@ -723,6 +755,8 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 			LiquidationPrice: liquidationPrice,
 			MarginUsed:       marginUsed,
 			UpdateTime:       updateTime,
+			StopLoss:         posStopLoss,
+			BucketID:         posBucketID,
 		})
 	}
 
@@ -755,6 +789,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	// (e.g. xyz:SP500 for a Binance trader), so the LLM never spends a
 	// decision on a symbol the exchange would reject at order time.
 	candidateCoins = at.applyTradabilityFilter(candidateCoins)
+	candidateCoins, cooldownDrops := at.applyReentryCooldownFilter(candidateCoins)
 
 	// 4. Calculate total P&L
 	totalPnL := totalEquity - at.initialBalance
@@ -793,6 +828,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		},
 		Positions:      positionInfos,
 		CandidateCoins: candidateCoins,
+		CandidateDrops: cooldownDrops,
 		Exchange:       at.exchange,
 	}
 

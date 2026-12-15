@@ -445,6 +445,54 @@ func (at *AutoTrader) placeP47SizedStopLoss(symbol, posSide string, filledQty, s
 // finalizeP47OpenAfterFill runs under at.orderMu IMMEDIATELY AFTER fill
 // confirmation (never before fill). It places the exchange-side algo SL sized
 // to filledQty at fillPrice ∓ 2.0*ATR14(1h) and persists P47 time-exit & SL IDs.
+// commitOpenCooldownAndQuota commits the 12h per-(bucket, symbol, direction)
+// cooldown + hourly open quota (MultiRoute) or 12h per-(symbol, direction)
+// cooldown (P47 H1) strictly AFTER an open order is accepted by the exchange
+// (market fill confirmed or Post-Only GTX Maker order resting on the book).
+func (at *AutoTrader) commitOpenCooldownAndQuota(decision *kernel.Decision, fallbackTime time.Time) {
+	if at == nil || at.strategyEngine == nil || decision == nil {
+		return
+	}
+	dir := openActionSide(decision.Action)
+	if dir == "" && decision.Route != nil {
+		dir = strings.ToLower(strings.TrimSpace(decision.Route.Direction))
+	}
+	if dir == "" && decision.P47H1 != nil {
+		dir = strings.ToLower(strings.TrimSpace(decision.P47H1.Direction))
+	}
+	if dir == "" {
+		return
+	}
+	if fallbackTime.IsZero() {
+		fallbackTime = at.p47Now()
+	}
+
+	if rt := decision.Route; rt != nil {
+		trigTime := rt.TriggerTime
+		if trigTime.IsZero() {
+			trigTime = rt.EvalHour
+		}
+		if trigTime.IsZero() {
+			trigTime = fallbackTime
+		}
+		at.strategyEngine.RecordMultiRouteOpen(rt.BucketID, decision.Symbol, dir, trigTime)
+		for _, cb := range rt.CoBuckets {
+			if cb != "" && !strings.EqualFold(cb, rt.BucketID) {
+				at.strategyEngine.RecordMultiRouteOpen(cb, decision.Symbol, dir, trigTime)
+			}
+		}
+		return
+	}
+
+	if decision.P47H1 != nil || at.isP47H1Enabled() {
+		trigTime := fallbackTime
+		if decision.P47H1 != nil && !decision.P47H1.TriggerTime.IsZero() {
+			trigTime = decision.P47H1.TriggerTime
+		}
+		at.strategyEngine.RecordP47H1Cooldown(decision.Symbol, dir, trigTime)
+	}
+}
+
 func (at *AutoTrader) finalizeP47OpenAfterFill(
 	intentID int64,
 	entryOrderID string,
@@ -465,6 +513,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 	if at.positionFirstSeenTime != nil {
 		at.positionFirstSeenTime[decision.Symbol+"_"+sideLower] = fillTimeMs
 	}
+	at.commitOpenCooldownAndQuota(decision, fillTime)
 
 	if !at.p47ExitModeEnabledForDecision(decision) {
 		// Maker entry paired with legacy exit mode: place standard SL + TP.
@@ -713,6 +762,9 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 	curStatus := strings.ToUpper(strings.TrimSpace(res.Status))
 	execQty := res.ExecutedQty
 	avgPrice := res.AvgPrice
+	if !(execQty <= 0 && (curStatus == "EXPIRED" || curStatus == "EXPIRED_IN_MATCH" || curStatus == "REJECTED")) {
+		at.commitOpenCooldownAndQuota(decision, at.p47Now())
+	}
 	logger.Infof("📋 [P47 Maker] ACCEPTED %s orderId=%s status=%s executedQty=%.6f/%.6f price=%.6f",
 		decision.Symbol, orderID, curStatus, execQty, quantity, entryRefPrice)
 	at.orderMu.Unlock()
@@ -1117,6 +1169,7 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 		_ = at.cancelP47StopOrdersForSide(symbol, posSide)
 		at.invalidatePositionCache()
 		at.ClearPeakPnLCache(symbol, sideLower)
+		at.recordFullClose(symbol, sideLower, now)
 		if closeOrder != nil {
 			at.recordAndConfirmOrder(closeOrder, symbol, closeAction, quantity, markPrice, 0, entryPrice)
 		}

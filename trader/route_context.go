@@ -53,9 +53,6 @@ func (at *AutoTrader) syncMultiRouteBookContext(positions []kernel.PositionInfo)
 			Symbol:    sym,
 			Direction: dir,
 		}
-		if p.UpdateTime > 0 {
-			rp.OpenedAt = time.UnixMilli(p.UpdateTime).UTC()
-		}
 		if lc := openLCByKey[sym+"|"+dir]; lc != nil {
 			rp.BucketID = lc.BucketID
 			if lc.EntryTime > 0 {

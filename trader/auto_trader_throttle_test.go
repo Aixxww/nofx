@@ -1,8 +1,10 @@
 package trader
 
 import (
+	"fmt"
 	"nofx/kernel"
 	"nofx/store"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -200,5 +202,131 @@ func TestRecordHasCloseAttempt(t *testing.T) {
 	}
 	if recordHasCloseAttempt(nil, "ICNTUSDT", "long") {
 		t.Fatal("nil record must not match")
+	}
+}
+
+func TestMultiRoute_OppositeSideShortNotBlockedByRecentLongCloseAndSurvives150PartialFills(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "throttle_reentry.db")
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	discCfg := store.GetDefaultStrategyConfig("en")
+
+	at := &AutoTrader{
+		id:             "trader-throttle",
+		exchangeID:     "ex-1",
+		exchange:       "binance",
+		store:          st,
+		strategyEngine: kernel.NewStrategyEngine(&discCfg),
+		config:         AutoTraderConfig{ID: "trader-throttle", StrategyConfig: &discCfg},
+		p47NowFunc:     func() time.Time { return now },
+		lastClosedAt:   make(map[string]time.Time),
+	}
+
+	// 1. Synchronous in-memory close stamp (before 30s OrderSync writes DB rows)
+	//    immediately blocks same-side discretionary re-entry while allowing opposite side!
+	at.recordFullClose("ADAUSDT", "long", now.Add(-10*time.Minute))
+	if r := at.tradeThrottleReason(kernel.Decision{Symbol: "ADAUSDT", Action: "open_long"}, &kernel.Context{}); !strings.Contains(r, "was closed") {
+		t.Fatalf("expected synchronous same-side open_long on ADAUSDT blocked within 4h, got %q", r)
+	}
+	if r := at.tradeThrottleReason(kernel.Decision{Symbol: "ADAUSDT", Action: "open_short"}, &kernel.Context{}); r != "" {
+		t.Fatalf("expected opposite-side open_short on ADAUSDT allowed after LONG close, got %q", r)
+	}
+
+	// 2. Persist a full-exit CLOSED lifecycle on SOLUSDT LONG 45m ago, then flood
+	//    trader_orders with 150 partial-TP fill rows on other symbols (which previously
+	//    evicted SOLUSDT from recentOrders(100)!).
+	closedLC := &store.PositionLifecycle{
+		TraderID:          "trader-throttle",
+		ExchangeID:        "ex-1",
+		ExchangeType:      "binance",
+		Symbol:            "SOLUSDT",
+		Side:              "LONG",
+		PlannedEntryPrice: 100.0,
+		PlannedQuantity:   2.0,
+		StopLoss:          95.0,
+	}
+	if err := st.Lifecycle().CreateIntent(closedLC); err != nil {
+		t.Fatalf("CreateIntent: %v", err)
+	}
+	if err := st.Lifecycle().MarkFilled(closedLC.ID, 1, 100.0, 2.0, now.Add(-2*time.Hour).UnixMilli(), "ord-open-sol"); err != nil {
+		t.Fatalf("MarkFilled: %v", err)
+	}
+	if err := st.Lifecycle().MarkClosed(closedLC.ID, 104.0, now.Add(-45*time.Minute).UnixMilli(), "ord-close-sol", "take_profit", 8.0, 0.1); err != nil {
+		t.Fatalf("MarkClosed: %v", err)
+	}
+
+	for i := 0; i < 150; i++ {
+		ord := &store.TraderOrder{
+			TraderID:        "trader-throttle",
+			ExchangeID:      "ex-1",
+			ExchangeType:    "binance",
+			ExchangeOrderID: fmt.Sprintf("ptp-%d", i),
+			Symbol:          "ETHUSDT",
+			Side:            "SELL",
+			PositionSide:    "LONG",
+			Type:            "MARKET",
+			Quantity:        0.01,
+			Status:          "FILLED",
+			FilledQuantity:  0.01,
+			AvgFillPrice:    3500.0,
+			OrderAction:     "partial_tp",
+			CreatedAt:       now.Add(-time.Duration(i+1) * time.Second).UnixMilli(),
+		}
+		if err := st.GormDB().Create(ord).Error; err != nil {
+			t.Fatalf("seed partial fill %d: %v", i, err)
+		}
+	}
+
+	// Same-side open_long on SOLUSDT STILL blocked despite 150 newer partial fills!
+	if r := at.tradeThrottleReason(kernel.Decision{Symbol: "SOLUSDT", Action: "open_long"}, &kernel.Context{}); !strings.Contains(r, "SOLUSDT long was closed") {
+		t.Fatalf("expected SOLUSDT open_long still blocked after 150 partial fills, got %q", r)
+	}
+	// Opposite-side open_short on SOLUSDT is NOT blocked!
+	if r := at.tradeThrottleReason(kernel.Decision{Symbol: "SOLUSDT", Action: "open_short"}, &kernel.Context{}); r != "" {
+		t.Fatalf("expected opposite-side SOLUSDT open_short NOT blocked by recent LONG close, got %q", r)
+	}
+
+	// Discretionary pre-prompt filter drops same-side BoardSide="long" on SOLUSDT while keeping BoardSide="short"!
+	keptCoins, drops := at.applyReentryCooldownFilter([]kernel.CandidateCoin{
+		{Symbol: "SOLUSDT", BoardSide: "long"},
+		{Symbol: "DOGEUSDT", BoardSide: "long"},
+	})
+	if len(keptCoins) != 1 || keptCoins[0].Symbol != "DOGEUSDT" || drops["SOLUSDT"] != "reentry_cooldown_4h" {
+		t.Fatalf("expected pre-prompt filter to drop SOLUSDT long and keep DOGEUSDT, got kept=%+v drops=%v", keptCoins, drops)
+	}
+	keptOpp, dropsOpp := at.applyReentryCooldownFilter([]kernel.CandidateCoin{
+		{Symbol: "SOLUSDT", BoardSide: "short"},
+	})
+	if len(keptOpp) != 1 || len(dropsOpp) != 0 {
+		t.Fatalf("expected pre-prompt filter to keep opposite-side SOLUSDT short, got kept=%+v drops=%v", keptOpp, dropsOpp)
+	}
+
+	// 3. MultiRoute (decision.Route != nil) and P47H1 opens are EXEMPT from legacy 4h discretionary cooldown!
+	routedDec := kernel.Decision{
+		Symbol: "SOLUSDT",
+		Action: "open_long",
+		Route:  &kernel.RouteSignal{BucketID: store.BucketIDP47H1, Direction: "long"},
+	}
+	if r := at.tradeThrottleReason(routedDec, &kernel.Context{}); r != "" {
+		t.Fatalf("expected routed MultiRoute decision exempt from 4h discretionary reentry cooldown, got %q", r)
+	}
+
+	// 4. filterDecisionsToStrategyUniverse blocks "" and "ALL" on open_* and close_* (allowing only wait/hold).
+	filtered := at.filterDecisionsToStrategyUniverse([]kernel.Decision{
+		{Symbol: "ALL", Action: "close_long"},
+		{Symbol: "", Action: "close_short"},
+		{Symbol: "ALL", Action: "open_long"},
+		{Symbol: "ALL", Action: "wait"},
+		{Symbol: "SOLUSDT", Action: "close_long"},
+	}, &kernel.Context{
+		Positions: []kernel.PositionInfo{{Symbol: "SOLUSDT", Side: "long"}},
+	})
+	if len(filtered) != 2 || filtered[0].Action != "wait" || filtered[1].Symbol != "SOLUSDT" {
+		t.Fatalf("expected wildcard/empty open_* & close_* blocked while wait and concrete close kept, got %+v", filtered)
 	}
 }

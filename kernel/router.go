@@ -228,6 +228,10 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 			maxSameSidePerBucket = maxPositions
 		}
 	}
+	maxSameSideOpensPerHour := in.MaxSameSideOpensPerHour
+	if maxSameSideOpensPerHour == 0 && in.MultiRouteEnabled {
+		maxSameSideOpensPerHour = 1 // §3.3: default 1 same-side open/hour under MultiRouteEnabled (< 0 disables)
+	}
 
 	rc := store.RiskControlConfig{
 		MaxPositions:          maxPositions,
@@ -261,7 +265,8 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 		}
 		if !openedAt.IsZero() && openedAt.UTC().Truncate(time.Hour).Equal(evalHour) {
 			opensThisHourByDir[dir]++
-		} else if hasR && unrealR <= RouteCascadeBleedThresholdR {
+		}
+		if hasR && unrealR <= RouteCascadeBleedThresholdR {
 			bleedingByDir[dir] = true
 		}
 	}
@@ -470,9 +475,9 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 				continue
 			}
 
-			if in.MaxSameSideOpensPerHour > 0 && opensThisHourByDir[c.sig.Direction] >= in.MaxSameSideOpensPerHour {
+			if maxSameSideOpensPerHour > 0 && opensThisHourByDir[c.sig.Direction] >= maxSameSideOpensPerHour {
 				recordDecision(c.sig, RouteDispositionCappedSameSideHour,
-					fmt.Sprintf("already opened %d %s position(s) in hour %s (cap %d)", opensThisHourByDir[c.sig.Direction], c.sig.Direction, evalHour.Format(time.RFC3339), in.MaxSameSideOpensPerHour), c.tieKey)
+					fmt.Sprintf("already opened %d %s position(s) in hour %s (cap %d)", opensThisHourByDir[c.sig.Direction], c.sig.Direction, evalHour.Format(time.RFC3339), maxSameSideOpensPerHour), c.tieKey)
 				allocated[idx] = true
 				continue
 			}
@@ -647,20 +652,22 @@ type MultiRouteRuntimeState struct {
 	opensThisHour        []RouteHourlyOpen
 	openPositions        []RouteOpenPosition
 	postStopCooldowns    map[string]time.Time // "SYM|dir" -> last stop_loss exit time
-	traderID             string
-	kv                   P47CooldownKV
-	kvKey                string
-	cycleSyncCheck       func(evalTime, evalHour, latestSnapAt time.Time) (ready bool, reason string)
+	traderID               string
+	kv                     P47CooldownKV
+	kvKey                  string
+	cycleSyncCheck         func(evalTime, evalHour, latestSnapAt time.Time) (ready bool, reason string)
+	pass1DataReadyByBucket map[string]int
 }
 
 // NewMultiRouteRuntimeState creates runtime state for multi-route evaluation.
 func NewMultiRouteRuntimeState() *MultiRouteRuntimeState {
 	return &MultiRouteRuntimeState{
-		nowFunc:              func() time.Time { return time.Now().UTC() },
-		enforceHourlyCadence: true,
-		onHourWindow:         RouteOnHourWindow,
-		bucketCooldowns:      make(map[string]map[string]time.Time),
-		postStopCooldowns:    make(map[string]time.Time),
+		nowFunc:                func() time.Time { return time.Now().UTC() },
+		enforceHourlyCadence:   true,
+		onHourWindow:           RouteOnHourWindow,
+		bucketCooldowns:        make(map[string]map[string]time.Time),
+		postStopCooldowns:      make(map[string]time.Time),
+		pass1DataReadyByBucket: make(map[string]int),
 	}
 }
 
@@ -693,6 +700,11 @@ func (e *StrategyEngine) ConfigureMultiRouteRuntime(nowFunc func() time.Time, en
 		st.nowFunc = nowFunc
 	}
 	st.enforceHourlyCadence = enforceHourly
+	if st.cycleSyncCheck == nil && enforceHourly {
+		st.cycleSyncCheck = func(evalTime, evalHour, latestSnapAt time.Time) (bool, string) {
+			return CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapAt, localdata.IsGlobalTelemetryArmed())
+		}
+	}
 	if strings.TrimSpace(traderID) != "" {
 		st.traderID = strings.TrimSpace(traderID)
 	}
@@ -722,6 +734,9 @@ func (e *StrategyEngine) SetMultiRouteLiveBookContext(openPositions []RouteOpenP
 
 // RecordMultiRouteOpen commits a 12h per-(bucket, symbol, direction) cooldown
 // and records the hourly open for max_same_side_opens_per_hour enforcement.
+// Deduplicates opensThisHour by (symbol, direction, evalHour) so co-fired
+// merged buckets and resting-maker acceptance followed by fill confirmation
+// never double-count hourly open quota.
 func (e *StrategyEngine) RecordMultiRouteOpen(bucketID, symbol, direction string, triggerTime time.Time) {
 	if e == nil {
 		return
@@ -741,13 +756,54 @@ func (e *StrategyEngine) RecordMultiRouteOpen(bucketID, symbol, direction string
 	st.bucketCooldowns[bucketID][P47CooldownKey(symbol, direction)] = triggerTime
 	evalHour := triggerTime.Truncate(time.Hour)
 	st.pruneHourlyOpensLocked(evalHour)
-	st.opensThisHour = append(st.opensThisHour, RouteHourlyOpen{
-		Symbol:    market.Normalize(symbol),
-		Direction: strings.ToLower(strings.TrimSpace(direction)),
-		BucketID:  bucketID,
-		EvalHour:  evalHour,
-	})
+	normSym := market.Normalize(symbol)
+	normDir := strings.ToLower(strings.TrimSpace(direction))
+	alreadyRecorded := false
+	for _, ho := range st.opensThisHour {
+		if ho.Symbol == normSym && ho.Direction == normDir && ho.EvalHour.UTC().Truncate(time.Hour).Equal(evalHour) {
+			alreadyRecorded = true
+			break
+		}
+	}
+	if !alreadyRecorded {
+		st.opensThisHour = append(st.opensThisHour, RouteHourlyOpen{
+			Symbol:    normSym,
+			Direction: normDir,
+			BucketID:  bucketID,
+			EvalHour:  evalHour,
+		})
+	}
 	st.saveToKVLocked(triggerTime)
+}
+
+// MultiRouteCooldownSnapshot returns a deep copy of currently active per-bucket
+// 12h cooldown timestamps (bucketID -> "SYMBOL|dir" -> triggerTime).
+func (e *StrategyEngine) MultiRouteCooldownSnapshot() map[string]map[string]time.Time {
+	if e == nil || e.routeState == nil {
+		return nil
+	}
+	e.routeState.mu.Lock()
+	defer e.routeState.mu.Unlock()
+	out := make(map[string]map[string]time.Time, len(e.routeState.bucketCooldowns))
+	for bID, m := range e.routeState.bucketCooldowns {
+		sub := make(map[string]time.Time, len(m))
+		for k, v := range m {
+			sub[k] = v
+		}
+		out[bID] = sub
+	}
+	return out
+}
+
+// MultiRouteHourlyOpensSnapshot returns a copy of currently recorded hourly
+// opens in MultiRouteRuntimeState.
+func (e *StrategyEngine) MultiRouteHourlyOpensSnapshot() []RouteHourlyOpen {
+	if e == nil || e.routeState == nil {
+		return nil
+	}
+	e.routeState.mu.Lock()
+	defer e.routeState.mu.Unlock()
+	return append([]RouteHourlyOpen(nil), e.routeState.opensThisHour...)
 }
 
 func (s *MultiRouteRuntimeState) pruneHourlyOpensLocked(evalHour time.Time) {
@@ -1003,6 +1059,11 @@ func (e *StrategyEngine) selectMultiRouteCandidates() ([]CandidateCoin, error) {
 		return []CandidateCoin{}, nil
 	}
 
+	if syncCheck == nil && enforceHourly {
+		syncCheck = func(evalTime, evalHour, latestSnapAt time.Time) (bool, string) {
+			return CheckPostRestartCycleSyncBarrier(evalTime, evalHour, latestSnapAt, localdata.IsGlobalTelemetryArmed())
+		}
+	}
 	if syncCheck != nil {
 		if ready, reason := syncCheck(evalTime, evalHour, uData.LatestCapturedAt); !ready {
 			logger.Infof("⏳ [MultiRoute] deferring hourly evaluation at %s (cycle-sync barrier): %s", evalTime.Format(time.RFC3339), reason)
@@ -1020,6 +1081,7 @@ func (e *StrategyEngine) selectMultiRouteCandidates() ([]CandidateCoin, error) {
 	// Run pre-ATR DB screening across each live-enabled bucket so we only fetch
 	// 1h klines for symbols that survived DB positioning/flow/OI gates.
 	bySymbolSignals := make(map[string][]RouteSignal)
+	pass1DataReady := make(map[string]int)
 	var symbolOrder []string
 	for _, ev := range DefaultBucketEvaluators() {
 		bcfg, ok := e.config.CoinSource.Routes[ev.BucketID()]
@@ -1036,11 +1098,13 @@ func (e *StrategyEngine) selectMultiRouteCandidates() ([]CandidateCoin, error) {
 			Cooldowns:            cdCopy[ev.BucketID()],
 			DeferATR:             true,
 		})
+		pass1DataReady[ev.BucketID()] = res.Telemetry.DataReadyN
 		logger.Infof("📊 [MultiRoute][%s] pre-ATR eval=%s signals=%d eligible=%d ready=%d (%.1f%%) target_ready=%.1f%% reasons=%v",
 			ev.BucketID(), evalTime.Format(time.RFC3339), len(res.Signals),
 			res.Telemetry.EligibleN, res.Telemetry.DataReadyN, res.Telemetry.GlobalDataReadyPct,
 			res.Telemetry.TargetCohortDataReadyPct, res.ReasonCounts)
 		for _, sig := range res.Signals {
+			sig.Pass1DataReadyN = res.Telemetry.DataReadyN
 			ApplyBucketConfigToSignal(&sig, bcfg, e.config.RiskControl)
 			if _, seen := bySymbolSignals[sig.Symbol]; !seen {
 				symbolOrder = append(symbolOrder, sig.Symbol)
@@ -1049,12 +1113,18 @@ func (e *StrategyEngine) selectMultiRouteCandidates() ([]CandidateCoin, error) {
 		}
 	}
 
+	rs.mu.Lock()
+	if rs.pass1DataReadyByBucket == nil {
+		rs.pass1DataReadyByBucket = make(map[string]int, len(pass1DataReady))
+	}
+	for bID, n := range pass1DataReady {
+		rs.pass1DataReadyByBucket[bID] = n
+	}
 	if enforceHourly && !uData.LatestCapturedAt.IsZero() {
-		rs.mu.Lock()
 		rs.lastEvaluatedHour = evalHour
 		rs.saveToKVLocked(evalTime)
-		rs.mu.Unlock()
 	}
+	rs.mu.Unlock()
 
 	sort.Strings(symbolOrder)
 	// Store all pre-ATR signals per symbol; finalizeMultiRouteCandidates resolves
@@ -1115,8 +1185,8 @@ func decodePendingRouteSignals(coin CandidateCoin) []RouteSignal {
 //     4h ATR displacement (B5), and 15% stop-width ceiling on fetched 1h klines.
 //  2. Runs pure ArbitrateRoutes (Cases 1–4 conflict matrix + 3-tier fnv64a slot
 //     allocation + per-bucket/hourly risk caps).
-//  3. Commits 12h per-(bucket, symbol, direction) cooldowns ONLY for selected
-//     routed candidates (never on Case 1 MUTUAL_CANCEL).
+//  3. Queues surviving routed candidates for veto/execution without burning 12h
+//     cooldowns or opensThisHour ahead of exchange order acceptance.
 func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 	if ctx == nil || engine == nil || engine.GetConfig() == nil || !engine.GetConfig().CoinSource.MultiRouteEnabled {
 		return
@@ -1307,18 +1377,93 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 	for k, v := range rs.postStopCooldowns {
 		postStop[k] = v
 	}
+	pass1DataReady := make(map[string]int, len(rs.pass1DataReadyByBucket))
+	for bID, n := range rs.pass1DataReadyByBucket {
+		pass1DataReady[bID] = n
+	}
 	rs.pruneHourlyOpensLocked(evalHour)
 	opensThisHour := append([]RouteHourlyOpen(nil), rs.opensThisHour...)
 	rs.mu.Unlock()
 
+	// Recompute IsBreadthStorm per bucket on post-ATR verifiedSignals against
+	// Pass-1 DataReadyN so inflated pre-ATR B2/B5 triggers cannot trigger false
+	// breadth-storm slot caps after 1h kline verification.
+	type bucketDirCounts struct {
+		longs  int
+		shorts int
+	}
+	postATRCounts := make(map[string]bucketDirCounts)
+	for i := range verifiedSignals {
+		bID := strings.ToLower(strings.TrimSpace(verifiedSignals[i].BucketID))
+		if verifiedSignals[i].Pass1DataReadyN > 0 {
+			if prev, ok := pass1DataReady[bID]; !ok || prev <= 0 {
+				pass1DataReady[bID] = verifiedSignals[i].Pass1DataReadyN
+			}
+		}
+		cnt := postATRCounts[bID]
+		if strings.EqualFold(verifiedSignals[i].Direction, "short") {
+			cnt.shorts++
+		} else {
+			cnt.longs++
+		}
+		postATRCounts[bID] = cnt
+	}
+	for i := range verifiedSignals {
+		bID := strings.ToLower(strings.TrimSpace(verifiedSignals[i].BucketID))
+		if readyN, hasDenom := pass1DataReady[bID]; hasDenom {
+			cnt := postATRCounts[bID]
+			breadthLong := roundPct(cnt.longs, readyN)
+			breadthShort := roundPct(cnt.shorts, readyN)
+			isShort := strings.EqualFold(verifiedSignals[i].Direction, "short")
+			verifiedSignals[i].IsBreadthStorm = readyN > 0 &&
+				((!isShort && breadthLong >= RouteBreadthStormThresholdPct) ||
+					(isShort && breadthShort >= RouteBreadthStormThresholdPct))
+		}
+	}
+
 	// Fallback: if SetMultiRouteLiveBookContext was not called explicitly, derive
-	// open positions directly from ctx.Positions so slot/conflict arbitration still holds!
+	// open positions directly from ctx.Positions (enriched with UnrealizedR when
+	// available) so slot/conflict arbitration and the -0.50R bleed guard still hold!
 	if len(openPos) == 0 && len(ctx.Positions) > 0 {
 		for _, p := range ctx.Positions {
-			openPos = append(openPos, RouteOpenPosition{
-				Symbol:    market.Normalize(p.Symbol),
-				Direction: strings.ToLower(strings.TrimSpace(p.Side)),
-			})
+			sym := market.Normalize(p.Symbol)
+			dir := strings.ToLower(strings.TrimSpace(p.Side))
+			rp := RouteOpenPosition{
+				Symbol:    sym,
+				Direction: dir,
+				BucketID:  p.BucketID,
+			}
+			if p.HasUnrealizedR {
+				rp.UnrealizedR = p.UnrealizedR
+				rp.HasUnrealizedR = true
+			} else if p.EntryPrice > 0 && p.MarkPrice > 0 {
+				var risk float64
+				if p.StopLoss > 0 {
+					if dir == "long" && p.EntryPrice > p.StopLoss {
+						risk = p.EntryPrice - p.StopLoss
+					} else if dir == "short" && p.StopLoss > p.EntryPrice {
+						risk = p.StopLoss - p.EntryPrice
+					}
+				}
+				if risk <= 0 && ctx.MarketDataMap != nil {
+					if md := ctx.MarketDataMap[sym]; md != nil {
+						if atr1h, ok := ComputeCompleted1hATR14FromMarketData(md, evalHour); ok && atr1h > 0 {
+							risk = RouteStopATRMultiple * atr1h
+						} else if s1h := md.TimeframeData["1h"]; s1h != nil && s1h.ATR14 > 0 {
+							risk = RouteStopATRMultiple * s1h.ATR14
+						}
+					}
+				}
+				if risk > 0 {
+					pnl := p.MarkPrice - p.EntryPrice
+					if dir == "short" {
+						pnl = p.EntryPrice - p.MarkPrice
+					}
+					rp.UnrealizedR = pnl / risk
+					rp.HasUnrealizedR = true
+				}
+			}
+			openPos = append(openPos, rp)
 		}
 	}
 
@@ -1328,7 +1473,8 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 		EvalHour:                evalHour,
 		MaxPositions:            rc.MaxPositions,
 		MaxSameSidePerBucket:    rc.MaxSameSidePerBucket,
-		MaxSameSideOpensPerHour: rc.MaxSameSideOpensPerHour,
+		MaxSameSideOpensPerHour: rc.EffectiveMaxSameSideOpensPerHour(cfg.CoinSource.MultiRouteEnabled),
+		BreadthStormCapSlots:    rc.EffectiveBreadthStormCapSlots(cfg.CoinSource.MultiRouteEnabled),
 		ProbationRiskPct:        rc.RouteProbationRiskPct,
 		FullRiskPct:             rc.MaxRiskPerTradePct,
 		BucketConfigs:           cfg.CoinSource.Routes,
@@ -1351,17 +1497,6 @@ func finalizeMultiRouteCandidates(ctx *Context, engine *StrategyEngine) {
 			continue
 		}
 		sigCopy := *sel.Clone()
-		trigTime := sigCopy.TriggerTime
-		if trigTime.IsZero() {
-			trigTime = evalHour
-		}
-		engine.RecordMultiRouteOpen(sigCopy.BucketID, sigCopy.Symbol, sigCopy.Direction, trigTime)
-		// Also commit cooldowns on any co-fired merged buckets (§3.1 Case 2).
-		for _, cb := range sigCopy.CoBuckets {
-			if cb != sigCopy.BucketID {
-				engine.RecordMultiRouteOpen(cb, sigCopy.Symbol, sigCopy.Direction, trigTime)
-			}
-		}
 
 		logger.Infof("✅ [MultiRoute SELECT] bucket=%s co=%v %s dir=%s mode=%s veto=%s maker=%v risk=%.2f%% entry=%.6g sl=%.6g (1R=%.2f%%)",
 			sigCopy.BucketID, sigCopy.CoBuckets, sigCopy.Symbol, strings.ToUpper(sigCopy.Direction),

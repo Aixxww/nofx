@@ -119,7 +119,7 @@ func (s *PositionLifecycleStore) initTables() error {
 			// P44 never gained the protector columns (the early
 			// return skipped every later column). Add them
 			// idempotently, mirroring the decision_records pattern.
-			return s.db.Exec(`ALTER TABLE position_lifecycles
+			err := s.db.Exec(`ALTER TABLE position_lifecycles
 				ADD COLUMN IF NOT EXISTS protector_stage INTEGER NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS protector_stop_price DOUBLE PRECISION NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS protector_peak_r DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -128,9 +128,18 @@ func (s *PositionLifecycleStore) initTables() error {
 				ADD COLUMN IF NOT EXISTS sl_order_id TEXT NOT NULL DEFAULT '',
 				ADD COLUMN IF NOT EXISTS bucket_id TEXT NOT NULL DEFAULT '',
 				ADD COLUMN IF NOT EXISTS shadow_signal_id BIGINT NOT NULL DEFAULT 0`).Error
+			if err != nil {
+				return err
+			}
+			_ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_lifecycle_trader_state_exit ON position_lifecycles(trader_id, state, exit_time DESC)`).Error
+			return nil
 		}
 	}
-	return s.db.AutoMigrate(&PositionLifecycle{})
+	if err := s.db.AutoMigrate(&PositionLifecycle{}); err != nil {
+		return err
+	}
+	_ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_lifecycle_trader_state_exit ON position_lifecycles(trader_id, state, exit_time DESC)`).Error
+	return nil
 }
 
 // CreateIntent inserts a new lifecycle row in state "intent".
@@ -352,4 +361,39 @@ func (s *PositionLifecycleStore) ListRecentStopLossCloses(traderID string, since
 		return nil, fmt.Errorf("failed to list recent stop_loss lifecycles: %w", err)
 	}
 	return rows, nil
+}
+
+// ListClosedSince returns full-exit closed lifecycle rows for traderID with
+// exit_time >= sinceUnixMs, ordered newest first via idx_lifecycle_trader_state_exit.
+func (s *PositionLifecycleStore) ListClosedSince(traderID string, sinceUnixMs int64) ([]*PositionLifecycle, error) {
+	var rows []*PositionLifecycle
+	err := s.db.Where("trader_id = ? AND state = ? AND exit_time >= ?",
+		traderID, LifecycleStateClosed, sinceUnixMs).
+		Order("exit_time DESC").Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list closed lifecycles since %d: %w", sinceUnixMs, err)
+	}
+	return rows, nil
+}
+
+// LatestClosedExitTimeBySymbolSide returns the newest full-exit timestamp (ms UTC)
+// >= sinceUnixMs for (traderID, symbol, side), or 0 when no matching closed
+// lifecycle exists.
+func (s *PositionLifecycleStore) LatestClosedExitTimeBySymbolSide(traderID string, symbols []string, sides []string, sinceUnixMs int64) (int64, error) {
+	if len(symbols) == 0 || len(sides) == 0 {
+		return 0, nil
+	}
+	var lc PositionLifecycle
+	err := s.db.Select("exit_time").
+		Where("trader_id = ? AND state = ? AND exit_time >= ? AND symbol IN ? AND side IN ?",
+			traderID, LifecycleStateClosed, sinceUnixMs, symbols, sides).
+		Order("exit_time DESC").
+		First(&lc).Error
+	if err == gorm.ErrRecordNotFound {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to query latest closed lifecycle exit_time: %w", err)
+	}
+	return lc.ExitTime, nil
 }

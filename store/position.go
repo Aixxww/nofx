@@ -218,6 +218,8 @@ func (s *PositionStore) ensureSingleOpenPerSideIndex() error {
 		}
 	}
 
+	_ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_positions_trader_status_exit ON trader_positions(trader_id, status, exit_time DESC)`).Error
+
 	return nil
 }
 
@@ -475,6 +477,44 @@ func (s *PositionStore) GetOpenPositionBySymbol(traderID, symbol, side string) (
 // GetClosedPositions gets closed positions
 func (s *PositionStore) GetClosedPositions(traderID string, limit int) ([]*TraderPosition, error) {
 	return s.GetClosedPositionsByTraderFilters([]string{traderID}, nil, limit)
+}
+
+// ListClosedSince returns full-exit CLOSED trader_positions rows for traderID
+// with exit_time >= sinceUnixMs (excluding schema-dedup migration rows), ordered
+// newest first via idx_positions_trader_status_exit.
+func (s *PositionStore) ListClosedSince(traderID string, sinceUnixMs int64) ([]*TraderPosition, error) {
+	var rows []*TraderPosition
+	err := s.db.Where("trader_id = ? AND status = ? AND close_reason <> ? AND exit_time >= ?",
+		traderID, "CLOSED", "dedup_schema_migration", sinceUnixMs).
+		Order("exit_time DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list closed positions since %d: %w", sinceUnixMs, err)
+	}
+	return rows, nil
+}
+
+// LatestClosedExitTimeBySymbolSide returns the newest full-exit timestamp (ms UTC)
+// >= sinceUnixMs for (traderID, symbol, side) in trader_positions, or 0 when
+// none exists. Partial closes keep status = 'OPEN' until full exit, so partial
+// TP fills never match this query.
+func (s *PositionStore) LatestClosedExitTimeBySymbolSide(traderID string, symbols []string, sides []string, sinceUnixMs int64) (int64, error) {
+	if len(symbols) == 0 || len(sides) == 0 {
+		return 0, nil
+	}
+	var pos TraderPosition
+	err := s.db.Select("exit_time").
+		Where("trader_id = ? AND status = ? AND close_reason <> ? AND exit_time >= ? AND symbol IN ? AND side IN ?",
+			traderID, "CLOSED", "dedup_schema_migration", sinceUnixMs, symbols, sides).
+		Order("exit_time DESC").
+		First(&pos).Error
+	if err == gorm.ErrRecordNotFound {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to query latest closed position exit_time: %w", err)
+	}
+	return pos.ExitTime, nil
 }
 
 func (s *PositionStore) closedPositionsByTraderFilters(traderIDs []string, traderIDPatterns []string) *gorm.DB {

@@ -125,13 +125,28 @@ func (at *AutoTrader) openThrottleReason(decision kernel.Decision, ctx *kernel.C
 		return fmt.Sprintf("trade throttle: %s already has a pending %s maker entry intent; wait for fill or cancel before opening", symbol, pendingSide)
 	}
 
-	if order := at.findRecentCloseOrder(symbol, time.Now().Add(-autopilotReentryCooldown)); order != nil {
-		age := time.Since(time.UnixMilli(order.CreatedAt))
+	// Exempt MultiRoute and standalone P47 H1 opens from the legacy discretionary
+	// 4h re-entry cooldown so explicit 12h (bucket, symbol, direction) + 6h
+	// post-stop cooldowns govern without post-LLM opposite-side collisions.
+	if decision.Route != nil || at.isMultiRouteEnabled() || at.isP47H1Enabled() {
+		return ""
+	}
+
+	side := openActionSide(decision.Action)
+	if side == "" {
+		return ""
+	}
+	now := at.p47Now()
+	if closedAt := at.findRecentFullCloseTime(symbol, side, now.Add(-autopilotReentryCooldown)); !closedAt.IsZero() {
+		age := now.Sub(closedAt)
+		if age < 0 {
+			age = 0
+		}
 		remaining := autopilotReentryCooldown - age
 		if remaining < 0 {
 			remaining = 0
 		}
-		return fmt.Sprintf("trade throttle: %s was closed %s ago; wait %s before re-entry", symbol, roundDuration(age), roundDuration(remaining))
+		return fmt.Sprintf("trade throttle: %s %s was closed %s ago; wait %s before re-entry", symbol, side, roundDuration(age), roundDuration(remaining))
 	}
 
 	return ""
@@ -152,14 +167,20 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		entryTime = pos.UpdateTime
 	}
 
-	if order := at.findRecentOpenOrder(symbol, side, time.Now().Add(-autopilotNoiseCloseHoldDuration)); order != nil && order.CreatedAt > entryTime {
+	now := at.p47Now()
+	if order := at.findRecentOpenOrder(symbol, side, now.Add(-autopilotNoiseCloseHoldDuration)); order != nil && order.CreatedAt > entryTime {
 		entryTime = order.CreatedAt
+	}
+	if entryTime <= 0 && at != nil && at.store != nil {
+		if lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side)); err == nil && lc != nil && lc.EntryTime > 0 {
+			entryTime = lc.EntryTime
+		}
 	}
 	if entryTime <= 0 {
 		return ""
 	}
 
-	heldFor := time.Since(time.UnixMilli(entryTime))
+	heldFor := now.Sub(time.UnixMilli(entryTime))
 	if heldFor < 0 {
 		heldFor = 0
 	}
@@ -353,22 +374,203 @@ func (at *AutoTrader) recentOrders(limit int) ([]*store.TraderOrder, error) {
 	return at.store.Order().GetTraderOrders(at.id, limit)
 }
 
-func (at *AutoTrader) findRecentCloseOrder(symbol string, since time.Time) *store.TraderOrder {
-	orders, err := at.recentOrders(100)
-	if err != nil {
-		at.logWarnf("⚠️ Trade throttle could not read recent close orders: %v", err)
+func fullCloseLookupKey(symbol, side string) string {
+	normSym := normalizedDecisionSymbol(symbol)
+	normSide := strings.ToLower(strings.TrimSpace(side))
+	if normSym == "" || (normSide != "long" && normSide != "short") {
+		return ""
+	}
+	return normSym + "|" + normSide
+}
+
+// recordFullClose stamps an in-memory side-aware full-close timestamp
+// synchronously when AutoTrader executes a full position close, eliminating the
+// 30s OrderSync blind window before trader_positions / position_lifecycles update.
+func (at *AutoTrader) recordFullClose(symbol, side string, closedAt time.Time) {
+	if at == nil {
+		return
+	}
+	key := fullCloseLookupKey(symbol, side)
+	if key == "" {
+		return
+	}
+	if closedAt.IsZero() {
+		closedAt = at.p47Now()
+	} else {
+		closedAt = closedAt.UTC()
+	}
+	at.lastClosedAtMu.Lock()
+	if at.lastClosedAt == nil {
+		at.lastClosedAt = make(map[string]time.Time)
+	}
+	if prev, exists := at.lastClosedAt[key]; !exists || closedAt.After(prev) {
+		at.lastClosedAt[key] = closedAt
+	}
+	at.lastClosedAtMu.Unlock()
+}
+
+func symbolLookupVariants(normSym string) []string {
+	if normSym == "" {
 		return nil
 	}
-	sinceMs := since.UTC().UnixMilli()
-	for _, order := range orders {
-		if order == nil || order.CreatedAt < sinceMs || isCanceledOrder(order) {
-			continue
+	variants := []string{normSym}
+	if strings.HasSuffix(normSym, "USDT") && len(normSym) > 4 {
+		variants = append(variants, strings.TrimSuffix(normSym, "USDT"))
+	}
+	return variants
+}
+
+func sideLookupVariants(normSide string) []string {
+	s := strings.ToLower(strings.TrimSpace(normSide))
+	if s != "long" && s != "short" {
+		return nil
+	}
+	return []string{strings.ToUpper(s), s}
+}
+
+// findRecentFullCloseTime returns the newest full-exit timestamp >= since for
+// (symbol, side) across synchronous in-memory full-close stamps, closed
+// position_lifecycles rows, and CLOSED trader_positions rows (ignoring partial
+// TP fills, which keep lifecycle/position state OPEN).
+func (at *AutoTrader) findRecentFullCloseTime(symbol, side string, since time.Time) time.Time {
+	if at == nil {
+		return time.Time{}
+	}
+	key := fullCloseLookupKey(symbol, side)
+	if key == "" {
+		return time.Time{}
+	}
+	normSym := normalizedDecisionSymbol(symbol)
+	sinceUTC := since.UTC()
+	sinceMs := sinceUTC.UnixMilli()
+
+	var latest time.Time
+	at.lastClosedAtMu.RLock()
+	if ts, ok := at.lastClosedAt[key]; ok && !ts.Before(sinceUTC) {
+		latest = ts
+	}
+	at.lastClosedAtMu.RUnlock()
+
+	if at.store != nil {
+		syms := symbolLookupVariants(normSym)
+		sides := sideLookupVariants(side)
+		if exitMs, err := at.store.Lifecycle().LatestClosedExitTimeBySymbolSide(at.id, syms, sides, sinceMs); err != nil {
+			at.logWarnf("⚠️ Trade throttle could not query closed lifecycles: %v", err)
+		} else if exitMs >= sinceMs {
+			if t := time.UnixMilli(exitMs).UTC(); t.After(latest) {
+				latest = t
+			}
 		}
-		if normalizedDecisionSymbol(order.Symbol) == symbol && isCloseAction(order.OrderAction) {
-			return order
+		if exitMs, err := at.store.Position().LatestClosedExitTimeBySymbolSide(at.id, syms, sides, sinceMs); err != nil {
+			at.logWarnf("⚠️ Trade throttle could not query closed positions: %v", err)
+		} else if exitMs >= sinceMs {
+			if t := time.UnixMilli(exitMs).UTC(); t.After(latest) {
+				latest = t
+			}
 		}
 	}
-	return nil
+	return latest
+}
+
+// recentFullClosesSince batch-loads all full-exit close timestamps >= since
+// keyed by "SYMBOL|side" ("long"|"short") for pre-prompt candidate filtering.
+func (at *AutoTrader) recentFullClosesSince(since time.Time) map[string]time.Time {
+	out := make(map[string]time.Time)
+	if at == nil {
+		return out
+	}
+	sinceUTC := since.UTC()
+	sinceMs := sinceUTC.UnixMilli()
+
+	merge := func(sym, side string, t time.Time) {
+		if t.Before(sinceUTC) {
+			return
+		}
+		k := fullCloseLookupKey(sym, side)
+		if k == "" {
+			return
+		}
+		if prev, ok := out[k]; !ok || t.After(prev) {
+			out[k] = t
+		}
+	}
+
+	at.lastClosedAtMu.RLock()
+	for k, t := range at.lastClosedAt {
+		if !t.Before(sinceUTC) {
+			out[k] = t
+		}
+	}
+	at.lastClosedAtMu.RUnlock()
+
+	if at.store != nil {
+		if lcs, err := at.store.Lifecycle().ListClosedSince(at.id, sinceMs); err == nil {
+			for _, lc := range lcs {
+				if lc != nil && lc.ExitTime >= sinceMs {
+					merge(lc.Symbol, lc.Side, time.UnixMilli(lc.ExitTime).UTC())
+				}
+			}
+		}
+		if poss, err := at.store.Position().ListClosedSince(at.id, sinceMs); err == nil {
+			for _, p := range poss {
+				if p != nil && p.ExitTime >= sinceMs {
+					merge(p.Symbol, p.Side, time.UnixMilli(p.ExitTime).UTC())
+				}
+			}
+		}
+	}
+	return out
+}
+
+// applyReentryCooldownFilter pre-filters discretionary candidate coins that are
+// currently blocked by the 4h side-aware re-entry cooldown before prompt
+// generation. MultiRoute and standalone P47 H1 modes are exempt.
+func (at *AutoTrader) applyReentryCooldownFilter(coins []kernel.CandidateCoin) ([]kernel.CandidateCoin, map[string]string) {
+	if at == nil || len(coins) == 0 || at.isMultiRouteEnabled() || at.isP47H1Enabled() {
+		return coins, nil
+	}
+	now := at.p47Now()
+	closed := at.recentFullClosesSince(now.Add(-autopilotReentryCooldown))
+	if len(closed) == 0 {
+		return coins, nil
+	}
+
+	longOnly := false
+	at.configMu.RLock()
+	if at.config.StrategyConfig != nil {
+		rc := at.config.StrategyConfig.RiskControl
+		longOnly = rc.P43HardGates && !rc.SymmetricShortGates
+	}
+	at.configMu.RUnlock()
+
+	kept := make([]kernel.CandidateCoin, 0, len(coins))
+	var drops map[string]string
+	for _, coin := range coins {
+		sym := normalizedDecisionSymbol(coin.Symbol)
+		boardSide := strings.ToLower(strings.TrimSpace(coin.BoardSide))
+		blocked := false
+		switch boardSide {
+		case "long", "short":
+			_, blocked = closed[sym+"|"+boardSide]
+		default:
+			_, longClosed := closed[sym+"|long"]
+			_, shortClosed := closed[sym+"|short"]
+			if longOnly {
+				blocked = longClosed
+			} else {
+				blocked = longClosed && shortClosed
+			}
+		}
+		if blocked {
+			if drops == nil {
+				drops = make(map[string]string)
+			}
+			drops[coin.Symbol] = "reentry_cooldown_4h"
+			continue
+		}
+		kept = append(kept, coin)
+	}
+	return kept, drops
 }
 
 func (at *AutoTrader) findRecentOpenOrder(symbol string, side string, since time.Time) *store.TraderOrder {

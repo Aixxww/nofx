@@ -265,9 +265,31 @@ func (e *B2H5Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			continue
 		}
 
+		var oiValPtr *float64
+		if oiVal, ok := ExtractDualTableOIValueUSD(symIn, curSnap, evalHour, RouteMaxSnapshotStaleness); ok {
+			v := oiVal
+			oiValPtr = &v
+		}
+		if direction == "short" {
+			if (oiValPtr != nil && *oiValPtr < RouteMinShortOIValueUSD) || (!in.DeferATR && oiValPtr == nil) {
+				gotOI := 0.0
+				if oiValPtr != nil {
+					gotOI = *oiValPtr
+				}
+				addSuppression(sym, direction, ReasonRouteOIMissingOrLow,
+					fmt.Sprintf("oi_value_usd=%.2f (known=%v) < %.2f", gotOI, oiValPtr != nil, RouteMinShortOIValueUSD))
+				continue
+			}
+		}
+
 		var stopDist, stopLoss float64
 		if !in.DeferATR {
 			stopDist = RouteStopATRMultiple * atr14
+			if curSnap.LastPrice <= 0 || (stopDist/curSnap.LastPrice) > RouteMaxStopWidthRatio {
+				addSuppression(sym, direction, ReasonRouteStopWidthExceeded,
+					fmt.Sprintf("stop_pct=%.2f%% > %.1f%% ceiling", (stopDist/math.Max(curSnap.LastPrice, 1e-12))*100, RouteMaxStopWidthRatio*100))
+				continue
+			}
 			if direction == "long" {
 				stopLoss = curSnap.LastPrice - stopDist
 			} else {
@@ -281,17 +303,16 @@ func (e *B2H5Evaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			out.NextCooldowns[cdKey] = evalTime
 		} else if ok14 && atr14 > 0 {
 			stopDist = RouteStopATRMultiple * atr14
+			if curSnap.LastPrice <= 0 || (stopDist/curSnap.LastPrice) > RouteMaxStopWidthRatio {
+				addSuppression(sym, direction, ReasonRouteStopWidthExceeded,
+					fmt.Sprintf("stop_pct=%.2f%% > %.1f%% ceiling", (stopDist/math.Max(curSnap.LastPrice, 1e-12))*100, RouteMaxStopWidthRatio*100))
+				continue
+			}
 			if direction == "long" {
 				stopLoss = curSnap.LastPrice - stopDist
 			} else {
 				stopLoss = curSnap.LastPrice + stopDist
 			}
-		}
-
-		var oiValPtr *float64
-		if oiVal, ok := ExtractDualTableOIValueUSD(symIn, curSnap, evalHour, RouteMaxSnapshotStaleness); ok {
-			v := oiVal
-			oiValPtr = &v
 		}
 
 		range24Raw := curSnap.High24h - curSnap.Low24h
