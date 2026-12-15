@@ -165,8 +165,8 @@ func TestClientOrderIDPropagationAndGetOrderByClientID(t *testing.T) {
 			fmt.Fprint(w, `{"code":200,"msg":"success"}`)
 		case "/fapi/v2/positionRisk":
 			fmt.Fprint(w, `[]`)
-		case "/fapi/v1/ticker/price":
-			fmt.Fprint(w, `{"symbol":"SOLUSDT","price":"150.00","time":1700000000000}`)
+		case "/fapi/v1/ticker/price", "/fapi/v2/ticker/price":
+			fmt.Fprint(w, `[{"symbol":"SOLUSDT","price":"150.00","time":1700000000000}]`)
 		case "/fapi/v1/order":
 			if r.Method == http.MethodGet {
 				getOrigClientID = r.URL.Query().Get("origClientOrderId")

@@ -60,6 +60,14 @@ type FuturesTrader struct {
 
 	// Cache validity period (15 seconds)
 	cacheDuration time.Duration
+
+	// P2-T1: 1h exchangeInfo symbol-filter cache (zero value usable).
+	rulesCache symbolRulesCache
+
+	// P2-T1 (C-OPT4): last known per-symbol leverage, seeded from the
+	// /fapi/v2/account snapshot and updated on successful leverage changes.
+	leverageMu    sync.Mutex
+	leverageCache map[string]int
 }
 
 // NewFuturesTrader creates futures trader

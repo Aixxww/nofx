@@ -82,36 +82,30 @@ func isImmediatePostOnlyExpire(status string, executedQty float64) bool {
 	}
 }
 
-// quantizeStepQuantity floors quantity onto the symbol's LOT_SIZE step grid so
-// a limit/algo order never rounds above the target size or fails -1111 precision.
+// quantizeStepQuantity floors quantity onto the symbol's exact LOT_SIZE step
+// grid (P2-T1: exact rational flooring, so non-power-of-10 steps such as
+// "0.5" floor 1.89 -> "1.5") so an order never rounds above the target size
+// or fails -1111 precision. It fails closed when the symbol rules cannot be
+// resolved — there is no "%.3f" / "%.8f" round-nearest fallback.
 func (t *FuturesTrader) quantizeStepQuantity(symbol string, quantity float64) (string, float64, error) {
-	if quantity <= 0 {
+	if quantity <= 0 || math.IsNaN(quantity) || math.IsInf(quantity, 0) {
 		return "", 0, fmt.Errorf("quantity must be positive (got %.8f)", quantity)
 	}
-	if step, err := t.GetSymbolStepSize(symbol); err == nil && step > 0 {
-		steps := math.Floor((quantity + 1e-12) / step)
-		q := steps * step
-		if q <= 0 {
-			return "", 0, fmt.Errorf("position size %.8f below symbol %s stepSize %.8f", quantity, symbol, step)
-		}
-		stepStr := strconv.FormatFloat(step, 'f', -1, 64)
-		prec := calculatePrecision(stepStr)
-		formatted := strconv.FormatFloat(q, 'f', prec, 64)
-		parsed, perr := strconv.ParseFloat(formatted, 64)
-		if perr != nil || parsed <= 0 {
-			return "", 0, fmt.Errorf("invalid quantized quantity %q for %s", formatted, symbol)
-		}
-		return formatted, parsed, nil
-	}
-	qtyStr, err := t.FormatQuantity(symbol, quantity)
+	r, err := t.symbolRulesFor(symbol)
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("cannot quantize %s quantity: %w", symbol, err)
 	}
-	qtyFloat, perr := strconv.ParseFloat(qtyStr, 64)
-	if perr != nil || qtyFloat <= 0 {
-		return "", 0, fmt.Errorf("position size too small, rounded to 0 (original: %.8f -> formatted: %s)", quantity, qtyStr)
+	if !r.hasStep {
+		return "", 0, fmt.Errorf("cannot quantize %s quantity: step size not found", symbol)
 	}
-	return qtyStr, qtyFloat, nil
+	formatted, parsed, err := floorToStep(quantity, r.stepText, r.qtyPrec)
+	if err != nil {
+		return "", 0, fmt.Errorf("cannot quantize %s quantity: %w", symbol, err)
+	}
+	if parsed <= 0 {
+		return "", 0, fmt.Errorf("position size too small, rounded to 0 (original: %.8f below symbol %s stepSize %s)", quantity, symbol, r.stepText)
+	}
+	return formatted, parsed, nil
 }
 
 // quantizeLimitPrice formats a limit order price onto the symbol's PRICE_FILTER tick grid.

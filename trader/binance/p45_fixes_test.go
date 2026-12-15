@@ -167,6 +167,12 @@ func TestGetSymbolStepSize(t *testing.T) {
 		t.Fatal("expected error for unknown symbol")
 	}
 	failExchangeInfo.Store(true)
+	// Warm 1h rulesCache continues serving FIVEUSDT without re-downloading exchangeInfo.
+	if step, err = tr.GetSymbolStepSize("FIVEUSDT"); err != nil || step != 5 {
+		t.Fatalf("warm cache FIVEUSDT step = %v err=%v, want 5", step, err)
+	}
+	// Once invalidated (or after TTL expiry), a failing exchangeInfo must fail closed.
+	tr.RefreshSymbolRules()
 	if _, err := tr.GetSymbolStepSize("FIVEUSDT"); err == nil {
 		t.Fatal("expected error when exchangeInfo fails")
 	}

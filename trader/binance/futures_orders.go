@@ -30,6 +30,20 @@ func resolveEntryClientOrderID(clientID string) string {
 	return cid
 }
 
+// addMarketFillFields copies the RESULT-response fill fields (P2-T1) so
+// callers see the actual executedQty / avgPrice / status of a market order
+// instead of the ACK-only "NEW" placeholder.
+func addMarketFillFields(result map[string]interface{}, order *futures.CreateOrderResponse) {
+	if order == nil {
+		return
+	}
+	execQty, _ := strconv.ParseFloat(order.ExecutedQuantity, 64)
+	avgPrice, _ := strconv.ParseFloat(order.AvgPrice, 64)
+	result["executedQty"] = execQty
+	result["avgPrice"] = avgPrice
+	result["fillStatus"] = string(order.Status)
+}
+
 // OpenLong opens a long position
 func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) (map[string]interface{}, error) {
 	return t.OpenLongWithClientID(symbol, quantity, leverage, "")
@@ -75,6 +89,7 @@ func (t *FuturesTrader) OpenLongWithClientID(symbol string, quantity float64, le
 		PositionSide(futures.PositionSideTypeLong).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
+		NewOrderResponseType(futures.NewOrderRespTypeRESULT). // P2-T1: real fill
 		NewClientOrderID(effectiveClientID).
 		Do(context.Background())
 
@@ -92,6 +107,7 @@ func (t *FuturesTrader) OpenLongWithClientID(symbol string, quantity float64, le
 	result["clientOrderId"] = order.ClientOrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
+	addMarketFillFields(result, order)
 	return result, nil
 }
 
@@ -140,6 +156,7 @@ func (t *FuturesTrader) OpenShortWithClientID(symbol string, quantity float64, l
 		PositionSide(futures.PositionSideTypeShort).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
+		NewOrderResponseType(futures.NewOrderRespTypeRESULT). // P2-T1: real fill
 		NewClientOrderID(effectiveClientID).
 		Do(context.Background())
 
@@ -157,6 +174,7 @@ func (t *FuturesTrader) OpenShortWithClientID(symbol string, quantity float64, l
 	result["clientOrderId"] = order.ClientOrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
+	addMarketFillFields(result, order)
 	return result, nil
 }
 
@@ -196,6 +214,7 @@ func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]i
 		PositionSide(futures.PositionSideTypeLong).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
+		NewOrderResponseType(futures.NewOrderRespTypeRESULT). // P2-T1: real fill
 		NewClientOrderID(getBrOrderID()).
 		Do(context.Background())
 
@@ -216,6 +235,7 @@ func (t *FuturesTrader) CloseLong(symbol string, quantity float64) (map[string]i
 	result["orderId"] = order.OrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
+	addMarketFillFields(result, order)
 	return result, nil
 }
 
@@ -255,6 +275,7 @@ func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]
 		PositionSide(futures.PositionSideTypeShort).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
+		NewOrderResponseType(futures.NewOrderRespTypeRESULT). // P2-T1: real fill
 		NewClientOrderID(getBrOrderID()).
 		Do(context.Background())
 
@@ -275,6 +296,7 @@ func (t *FuturesTrader) CloseShort(symbol string, quantity float64) (map[string]
 	result["orderId"] = order.OrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
+	addMarketFillFields(result, order)
 	return result, nil
 }
 

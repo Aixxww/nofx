@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"nofx/kernel"
+	"nofx/market"
 	"nofx/store"
 	tradertypes "nofx/trader/types"
 )
@@ -953,4 +954,188 @@ func TestLeverageAutoClampedAboveStopDistanceLiquidationThreshold(t *testing.T) 
 	if len(ex2.postOnlyLeverages) != 1 || ex2.postOnlyLeverages[0] != 10 || len(dec2.PricingNotes) != 0 {
 		t.Fatalf("6%% stop must keep 10x: submitted=%v notes=%v", ex2.postOnlyLeverages, dec2.PricingNotes)
 	}
+}
+
+type zeroFillMarketMockExchange struct {
+	*p47MockExchange
+	zeroFillStatus string
+}
+
+func (z *zeroFillMarketMockExchange) OpenLong(symbol string, quantity float64, leverage int) (map[string]interface{}, error) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	z.marketOpenCalls++
+	// Terminal market order with 0 executed quantity and flat exchange book.
+	return map[string]interface{}{
+		"orderId":     int64(7701),
+		"symbol":      symbol,
+		"status":      z.zeroFillStatus,
+		"fillStatus":  z.zeroFillStatus,
+		"executedQty": 0.0,
+		"avgPrice":    0.0,
+	}, nil
+}
+
+// TestConfirmMarketFillZeroQtyFailsIntentAndP47MonitorResizesPartialTrimmedSL
+// covers P2-T1 (MF-35 / C-F08):
+//  1. A market entry whose RESULT / GetOrderStatus reports terminal EXPIRED
+//     with executedQty == 0 and a flat exchange book marks the lifecycle
+//     intent failed ("market_order_zero_fill_expired") and returns
+//     ErrMarketZeroFill without placing an orphan STOP_MARKET order (both
+//     under P47 exit mode and legacy SL/TP mode).
+//  2. When a live P47 position's quantity is manually trimmed on the exchange
+//     (e.g. 2.0 SOL -> 1.2 SOL while the existing sized STOP_MARKET still has
+//     Quantity = 2.0), checkP47PositionExit detects |2.0 - 1.2| > 0.5*stepSize,
+//     cancels the 2.0-sized stop under orderMu, and places a resized 1.2-sized
+//     stop at the same target SL without duplicating on subsequent ticks.
+func TestConfirmMarketFillZeroQtyFailsIntentAndP47MonitorResizesPartialTrimmedSL(t *testing.T) {
+	origFetch := fetchOrderMarketDataFunc
+	t.Cleanup(func() { fetchOrderMarketDataFunc = origFetch })
+	fetchOrderMarketDataFunc = func(symbol, exchange string) (*market.Data, error) {
+		return &market.Data{Symbol: symbol, CurrentPrice: 100.0}, nil
+	}
+
+	t.Run("P47 market open EXPIRED with executedQty=0 fails intent and places zero SL orders", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+		base := newP47MockExchange()
+		base.pollResponses = []map[string]interface{}{
+			{"orderId": "7701", "symbol": "SOLUSDT", "status": "EXPIRED", "executedQty": 0.0, "avgPrice": 0.0},
+		}
+		ex := &zeroFillMarketMockExchange{p47MockExchange: base, zeroFillStatus: "EXPIRED"}
+
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		cfg.RiskControl.P47ExitMode = true
+		cfg.RiskControl.P47MakerEntry = false // market entry under P47 exit mode
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		dec := kernel.Decision{
+			Symbol:           "SOLUSDT",
+			Action:           "open_long",
+			Leverage:         5,
+			PositionSizeUSD:  200.0,
+			StopLoss:         94.0,
+			Confidence:       85,
+			DecisionRefPrice: 100.0,
+			DecisionStopDist: 6.0,
+		}
+		err := at.executeDecisionWithRecord(&dec, &store.DecisionAction{})
+		if !errors.Is(err, ErrMarketZeroFill) {
+			t.Fatalf("expected ErrMarketZeroFill on terminal zero-fill market entry, got: %v", err)
+		}
+		if ex.sizedSLCalls != 0 || ex.legacySLCalls != 0 || ex.setTPCalls != 0 || len(ex.openOrders) != 0 {
+			t.Fatalf("must place 0 protective orders on zero-fill market order: sizedSL=%d legacySL=%d tp=%d openOrders=%+v",
+				ex.sizedSLCalls, ex.legacySLCalls, ex.setTPCalls, ex.openOrders)
+		}
+		active, err := at.store.Lifecycle().ListActiveByTrader(at.id)
+		if err != nil || len(active) != 0 {
+			t.Fatalf("expected 0 active lifecycles after failed zero-fill intent, got len=%d err=%v (%+v)", len(active), err, active)
+		}
+		var gotState, gotFailReason string
+		if dbErr := at.store.DB().QueryRow(
+			"SELECT state, fail_reason FROM position_lifecycles WHERE trader_id = ? AND symbol = ? ORDER BY id DESC LIMIT 1",
+			at.id, "SOLUSDT",
+		).Scan(&gotState, &gotFailReason); dbErr != nil {
+			t.Fatalf("query failed lifecycle row: %v", dbErr)
+		}
+		if gotState != store.LifecycleStateFailed || gotFailReason != "market_order_zero_fill_expired" {
+			t.Fatalf("expected failed lifecycle with market_order_zero_fill_expired, got state=%q fail_reason=%q", gotState, gotFailReason)
+		}
+	})
+
+	t.Run("legacy market open EXPIRED with executedQty=0 fails intent and places zero SL/TP orders", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 5, 0, 0, time.UTC)
+		ex := &zeroFillMarketMockExchange{p47MockExchange: newP47MockExchange(), zeroFillStatus: "EXPIRED"}
+
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		cfg.RiskControl.P47ExitMode = false
+		cfg.RiskControl.P47MakerEntry = false
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		dec := kernel.Decision{
+			Symbol:          "SOLUSDT",
+			Action:          "open_long",
+			Leverage:        5,
+			PositionSizeUSD: 200.0,
+			StopLoss:        95.0,
+			TakeProfit:      115.0,
+		}
+		err := at.executeDecisionWithRecord(&dec, &store.DecisionAction{})
+		if !errors.Is(err, ErrMarketZeroFill) {
+			t.Fatalf("expected ErrMarketZeroFill on legacy zero-fill market entry, got: %v", err)
+		}
+		if ex.legacySLCalls != 0 || ex.setTPCalls != 0 || ex.closeCalls != 0 {
+			t.Fatalf("legacy zero-fill must place 0 SL/TP and 0 emergency closes: sl=%d tp=%d close=%d",
+				ex.legacySLCalls, ex.setTPCalls, ex.closeCalls)
+		}
+	})
+
+	t.Run("P47 monitor resizes fixed-qty SL after manual partial trim without duplicating on next tick", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 10, 0, 0, time.UTC)
+		ex := newP47MockExchange()
+		ex.stepSize = 0.1
+		ex.pollResponses = []map[string]interface{}{
+			{"orderId": "1001", "symbol": "SOLUSDT", "status": "FILLED", "executedQty": 2.0, "avgPrice": 100.0},
+		}
+
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		cfg.RiskControl.P47ExitMode = true
+		cfg.RiskControl.P47MakerEntry = false
+		cfg.RiskControl.P47TimeExitHours = 12
+		at := newP47TestAutoTrader(t, nil, ex, cfg, &now)
+
+		dec := kernel.Decision{
+			Symbol:           "SOLUSDT",
+			Action:           "open_long",
+			Leverage:         5,
+			PositionSizeUSD:  200.0, // 2.0 SOL @ 100.0
+			StopLoss:         94.0,
+			DecisionRefPrice: 100.0,
+			DecisionStopDist: 6.0,
+		}
+		if err := at.executeDecisionWithRecord(&dec, &store.DecisionAction{}); err != nil {
+			t.Fatalf("initial P47 market open failed: %v", err)
+		}
+		if ex.sizedSLCalls != 1 || math.Abs(ex.sizedSLQtys[0]-2.0) > 1e-9 {
+			t.Fatalf("expected initial 2.0-sized SL, got calls=%d qtys=%v", ex.sizedSLCalls, ex.sizedSLQtys)
+		}
+		initialSLID := ex.openOrders[0].OrderID
+
+		// User manually trims 0.8 SOL on Binance, leaving 1.2 SOL live while the 2.0-sized SL is still working.
+		ex.mu.Lock()
+		ex.positions[0]["positionAmt"] = 1.2
+		ex.mu.Unlock()
+
+		now = now.Add(time.Minute)
+		at.checkPositionDrawdown()
+
+		if ex.cancelSLCalls != 1 {
+			t.Fatalf("expected stale 2.0-sized SL cancelled once, got cancelSLCalls=%d", ex.cancelSLCalls)
+		}
+		if ex.sizedSLCalls != 2 || math.Abs(ex.sizedSLQtys[1]-1.2) > 1e-9 || math.Abs(ex.sizedSLPrices[1]-94.0) > 1e-9 {
+			t.Fatalf("expected resized 1.2-sized SL @ 94.0, got calls=%d qtys=%v prices=%v",
+				ex.sizedSLCalls, ex.sizedSLQtys, ex.sizedSLPrices)
+		}
+		if len(ex.openOrders) != 1 || math.Abs(ex.openOrders[0].Quantity-1.2) > 1e-9 || ex.openOrders[0].OrderID == initialSLID {
+			t.Fatalf("expected single working 1.2-sized SL replacing %s, got openOrders=%+v", initialSLID, ex.openOrders)
+		}
+		lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, "SOLUSDT", "LONG")
+		if err != nil || lc == nil || lc.SLOrderID != ex.openOrders[0].OrderID || !lc.StopConfirmed {
+			t.Fatalf("expected persisted lifecycle SLOrderID updated to %s with StopConfirmed=true, got %+v (err=%v)",
+				ex.openOrders[0].OrderID, lc, err)
+		}
+
+		// Subsequent 1m tick with unchanged 1.2 SOL position must NOT cancel or re-place the SL.
+		now = now.Add(time.Minute)
+		at.checkPositionDrawdown()
+		if ex.cancelSLCalls != 1 || ex.sizedSLCalls != 2 {
+			t.Fatalf("steady-state tick must not churn resized SL: cancelSLCalls=%d sizedSLCalls=%d",
+				ex.cancelSLCalls, ex.sizedSLCalls)
+		}
+	})
 }

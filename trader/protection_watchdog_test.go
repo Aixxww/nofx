@@ -742,3 +742,214 @@ func TestCloseUnprotectedPositionAfterPartialSLFillClosesRemainingLiveQty(t *tes
 		t.Fatalf("expected remaining protective orders cleaned up after emergency close, got openOrders=%+v", ex.openOrders)
 	}
 }
+
+type retryWatchdogMockExchange struct {
+	*watchdogMockExchange
+	refreshCalls  int
+	failSLUntil   int
+	failTPUntil   int
+	failSizedSLTo int
+	transientErr  error
+}
+
+func (r *retryWatchdogMockExchange) RefreshSymbolRules() {
+	r.mu.Lock()
+	r.refreshCalls++
+	r.mu.Unlock()
+}
+
+func (r *retryWatchdogMockExchange) SetStopLoss(symbol, positionSide string, quantity, stopPrice float64) error {
+	r.mu.Lock()
+	nextCall := r.legacySLCalls + 1
+	fail := nextCall <= r.failSLUntil
+	err := r.transientErr
+	r.mu.Unlock()
+	if fail {
+		r.mu.Lock()
+		r.legacySLCalls++
+		r.mu.Unlock()
+		return err
+	}
+	return r.watchdogMockExchange.SetStopLoss(symbol, positionSide, quantity, stopPrice)
+}
+
+func (r *retryWatchdogMockExchange) SetTakeProfit(symbol, positionSide string, quantity, takeProfitPrice float64) error {
+	r.mu.Lock()
+	nextCall := r.setTPCalls + 1
+	fail := nextCall <= r.failTPUntil
+	err := r.transientErr
+	r.mu.Unlock()
+	if fail {
+		r.mu.Lock()
+		r.setTPCalls++
+		r.mu.Unlock()
+		return err
+	}
+	return r.watchdogMockExchange.SetTakeProfit(symbol, positionSide, quantity, takeProfitPrice)
+}
+
+func (r *retryWatchdogMockExchange) SetSizedStopLoss(symbol, positionSide string, quantity, stopPrice float64) (string, error) {
+	r.mu.Lock()
+	nextCall := r.sizedSLCalls + 1
+	fail := nextCall <= r.failSizedSLTo
+	err := r.transientErr
+	r.mu.Unlock()
+	if fail {
+		r.mu.Lock()
+		r.sizedSLCalls++
+		r.mu.Unlock()
+		return "", err
+	}
+	return r.p47MockExchange.SetSizedStopLoss(symbol, positionSide, quantity, stopPrice)
+}
+
+// TestSetStopLossRetriesTransientErrorBeforeEmergencyClose verifies P2-T1 (MF-34 / C-F07):
+//  1. A single transient SetStopLoss / SetTakeProfit / SetSizedStopLoss failure
+//     refreshes symbolRulesCache, retries once after protectionRetryBackoff, and
+//     keeps the opened position alive without triggering closeUnprotectedPosition.
+//  2. Deterministic rejections (-2021 would immediately trigger) do NOT retry and
+//     immediately invoke closeUnprotectedPosition.
+//  3. Persistent transient failures (both attempts fail) still emergency-close cleanly.
+func TestSetStopLossRetriesTransientErrorBeforeEmergencyClose(t *testing.T) {
+	origDispatcher := notify.Default
+	testDispatcher := notify.NewDispatcher(128)
+	notify.Default = testDispatcher
+	t.Cleanup(func() {
+		testDispatcher.Shutdown(5 * time.Second)
+		notify.Default = origDispatcher
+	})
+
+	origFetch := fetchOrderMarketDataFunc
+	t.Cleanup(func() { fetchOrderMarketDataFunc = origFetch })
+	fetchOrderMarketDataFunc = func(symbol, exchange string) (*market.Data, error) {
+		return &market.Data{Symbol: symbol, CurrentPrice: 100.0}, nil
+	}
+
+	origBackoff := protectionRetryBackoff
+	protectionRetryBackoff = 1 * time.Millisecond
+	t.Cleanup(func() { protectionRetryBackoff = origBackoff })
+
+	t.Run("legacy SL and TP transient failures succeed on 1 retry with rules refresh and zero emergency close", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+		ex := &retryWatchdogMockExchange{
+			watchdogMockExchange: newWatchdogMockExchange(),
+			failSLUntil:          1,
+			failTPUntil:          1,
+			transientErr:         errors.New("code=-1001: Internal error; unable to process your request"),
+		}
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		err := at.executeDecisionWithRecord(&kernel.Decision{
+			Symbol:          "SOLUSDT",
+			Action:          "open_long",
+			Leverage:        5,
+			PositionSizeUSD: 200.0,
+			StopLoss:        95.0,
+			TakeProfit:      115.0,
+		}, &store.DecisionAction{})
+		if err != nil {
+			t.Fatalf("expected transient SL/TP hiccup to recover on retry without error, got: %v", err)
+		}
+		if ex.legacySLCalls != 2 || ex.setTPCalls != 2 {
+			t.Fatalf("expected 2 SL calls and 2 TP calls (1 retry each), got sl=%d tp=%d", ex.legacySLCalls, ex.setTPCalls)
+		}
+		if ex.refreshCalls != 2 {
+			t.Fatalf("expected RefreshSymbolRules called before each retry (2), got %d", ex.refreshCalls)
+		}
+		if ex.closeCalls != 0 || len(ex.positions) != 1 {
+			t.Fatalf("position must remain open with 0 emergency closes, got closeCalls=%d positions=%+v", ex.closeCalls, ex.positions)
+		}
+	})
+
+	t.Run("P47 SetSizedStopLoss transient failure succeeds on 1 retry without emergency close", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 5, 0, 0, time.UTC)
+		ex := &retryWatchdogMockExchange{
+			watchdogMockExchange: newWatchdogMockExchange(),
+			failSizedSLTo:        1,
+			transientErr:         errors.New("context deadline exceeded"),
+		}
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		cfg.RiskControl.P47ExitMode = true
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		err := at.executeDecisionWithRecord(&kernel.Decision{
+			Symbol:           "SOLUSDT",
+			Action:           "open_long",
+			Leverage:         5,
+			PositionSizeUSD:  200.0,
+			StopLoss:         94.0,
+			DecisionRefPrice: 100.0,
+			DecisionStopDist: 6.0,
+		}, &store.DecisionAction{})
+		if err != nil {
+			t.Fatalf("expected P47 sized SL transient hiccup to recover on retry, got: %v", err)
+		}
+		if ex.sizedSLCalls != 2 || ex.refreshCalls != 1 || ex.closeCalls != 0 {
+			t.Fatalf("expected sizedSLCalls=2 refreshCalls=1 closeCalls=0, got sized=%d refresh=%d close=%d",
+				ex.sizedSLCalls, ex.refreshCalls, ex.closeCalls)
+		}
+	})
+
+	t.Run("deterministic -2021 rejection skips retry and emergency-closes immediately", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 10, 0, 0, time.UTC)
+		ex := &retryWatchdogMockExchange{
+			watchdogMockExchange: newWatchdogMockExchange(),
+			failSLUntil:          5,
+			transientErr:         errors.New("<APIError> code=-2021, msg=Order would immediately trigger."),
+		}
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		err := at.executeDecisionWithRecord(&kernel.Decision{
+			Symbol:          "SOLUSDT",
+			Action:          "open_long",
+			Leverage:        5,
+			PositionSizeUSD: 200.0,
+			StopLoss:        95.0,
+			TakeProfit:      115.0,
+		}, &store.DecisionAction{})
+		if err == nil || !strings.Contains(err.Error(), "emergency-closed") {
+			t.Fatalf("expected deterministic -2021 SL failure to emergency-close, got: %v", err)
+		}
+		if ex.legacySLCalls != 1 || ex.refreshCalls != 0 || ex.closeCalls != 1 {
+			t.Fatalf("deterministic -2021 must not retry: sl=%d refresh=%d close=%d",
+				ex.legacySLCalls, ex.refreshCalls, ex.closeCalls)
+		}
+	})
+
+	t.Run("persistent transient SL failure emergency-closes after single retry", func(t *testing.T) {
+		now := time.Date(2026, 12, 15, 18, 15, 0, 0, time.UTC)
+		ex := &retryWatchdogMockExchange{
+			watchdogMockExchange: newWatchdogMockExchange(),
+			failSLUntil:          5,
+			transientErr:         errors.New("502 Bad Gateway"),
+		}
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.RiskControl.MaxPositions = 3
+		cfg.RiskControl.MinPositionSize = 12
+		at := newWatchdogTestAutoTrader(t, nil, ex, cfg, &now)
+
+		err := at.executeDecisionWithRecord(&kernel.Decision{
+			Symbol:          "SOLUSDT",
+			Action:          "open_long",
+			Leverage:        5,
+			PositionSizeUSD: 200.0,
+			StopLoss:        95.0,
+			TakeProfit:      115.0,
+		}, &store.DecisionAction{})
+		if err == nil || !strings.Contains(err.Error(), "emergency-closed") {
+			t.Fatalf("expected persistent SL failure to emergency-close after retry, got: %v", err)
+		}
+		if ex.legacySLCalls != 2 || ex.refreshCalls != 1 || ex.closeCalls != 1 {
+			t.Fatalf("expected sl=2 refresh=1 close=1, got sl=%d refresh=%d close=%d",
+				ex.legacySLCalls, ex.refreshCalls, ex.closeCalls)
+		}
+	})
+}

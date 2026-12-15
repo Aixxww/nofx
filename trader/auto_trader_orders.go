@@ -408,11 +408,37 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 			return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
 		}
 	}
+	if eq, ok := orderMapFloat(order, "executedQty"); ok && eq > 0 {
+		quantity = eq
+		actionRecord.Quantity = eq
+	}
+	if ap, ok := orderMapFloat(order, "avgPrice"); ok && ap > 0 {
+		actionRecord.Price = ap
+	}
 	at.invalidateAccountCaches()
 
 	// Record order ID
 	if orderID, ok := parseActionOrderID(order["orderId"]); ok {
 		actionRecord.OrderID = orderID
+	}
+
+	if p47Exit {
+		filledQty, fillPrice, orderIDStr, fillErr := at.confirmMarketFill(order, intentID, decision.Symbol, "long", quantity, actionRecord.Price)
+		if fillErr != nil {
+			return fillErr
+		}
+		quantity = filledQty
+		actionRecord.Quantity = filledQty
+		actionRecord.Price = fillPrice
+		logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
+		at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, actionRecord.Price, decision.Leverage, 0)
+		at.commitOpenCooldownAndQuota(decision, at.p47Now())
+		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
+	}
+
+	// P2-T1: a terminal zero-fill market order must not arm an orphan stop or record a phantom fill.
+	if err := at.checkLegacyMarketZeroFill(order, intentID, decision.Symbol, "long"); err != nil {
+		return err
 	}
 
 	logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
@@ -421,25 +447,17 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, actionRecord.Price, decision.Leverage, 0)
 	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
-	if p47Exit {
-		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "long", quantity, actionRecord.Price)
-		actionRecord.Quantity = filledQty
-		actionRecord.Price = fillPrice
-		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
-	}
-
-	// Record position opening time
 	posKey := decision.Symbol + "_long"
 	at.setFirstSeenMs(posKey, time.Now().UnixMilli())
 
-	// Keep a protective stop and take-profit on the exchange.
-	if err := at.trader.SetStopLoss(decision.Symbol, "LONG", quantity, decision.StopLoss); err != nil {
+	// Keep a protective stop and take-profit on the exchange (1 transient retry).
+	if err := at.setStopLossWithRetry(decision.Symbol, "LONG", quantity, decision.StopLoss); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "long", quantity, fmt.Errorf("failed to set mandatory stop loss: %w", err))
 	}
 	if intentID > 0 && at.store != nil {
 		_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 	}
-	if err := at.trader.SetTakeProfit(decision.Symbol, "LONG", quantity, decision.TakeProfit); err != nil {
+	if err := at.setTakeProfitWithRetry(decision.Symbol, "LONG", quantity, decision.TakeProfit); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "long", quantity, fmt.Errorf("failed to set mandatory take profit: %w", err))
 	}
 
@@ -600,11 +618,37 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 			return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
 		}
 	}
+	if eq, ok := orderMapFloat(order, "executedQty"); ok && eq > 0 {
+		quantity = eq
+		actionRecord.Quantity = eq
+	}
+	if ap, ok := orderMapFloat(order, "avgPrice"); ok && ap > 0 {
+		actionRecord.Price = ap
+	}
 	at.invalidateAccountCaches()
 
 	// Record order ID
 	if orderID, ok := parseActionOrderID(order["orderId"]); ok {
 		actionRecord.OrderID = orderID
+	}
+
+	if p47Exit {
+		filledQty, fillPrice, orderIDStr, fillErr := at.confirmMarketFill(order, intentID, decision.Symbol, "short", quantity, actionRecord.Price)
+		if fillErr != nil {
+			return fillErr
+		}
+		quantity = filledQty
+		actionRecord.Quantity = filledQty
+		actionRecord.Price = fillPrice
+		logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
+		at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, actionRecord.Price, decision.Leverage, 0)
+		at.commitOpenCooldownAndQuota(decision, at.p47Now())
+		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
+	}
+
+	// P2-T1: a terminal zero-fill market order must not arm an orphan stop or record a phantom fill.
+	if err := at.checkLegacyMarketZeroFill(order, intentID, decision.Symbol, "short"); err != nil {
+		return err
 	}
 
 	logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
@@ -613,25 +657,17 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, actionRecord.Price, decision.Leverage, 0)
 	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
-	if p47Exit {
-		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "short", quantity, actionRecord.Price)
-		actionRecord.Quantity = filledQty
-		actionRecord.Price = fillPrice
-		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
-	}
-
-	// Record position opening time
 	posKey := decision.Symbol + "_short"
 	at.setFirstSeenMs(posKey, time.Now().UnixMilli())
 
-	// Keep a protective stop and take-profit on the exchange.
-	if err := at.trader.SetStopLoss(decision.Symbol, "SHORT", quantity, decision.StopLoss); err != nil {
+	// Keep a protective stop and take-profit on the exchange (1 transient retry).
+	if err := at.setStopLossWithRetry(decision.Symbol, "SHORT", quantity, decision.StopLoss); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "short", quantity, fmt.Errorf("failed to set mandatory stop loss: %w", err))
 	}
 	if intentID > 0 && at.store != nil {
 		_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 	}
-	if err := at.trader.SetTakeProfit(decision.Symbol, "SHORT", quantity, decision.TakeProfit); err != nil {
+	if err := at.setTakeProfitWithRetry(decision.Symbol, "SHORT", quantity, decision.TakeProfit); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "short", quantity, fmt.Errorf("failed to set mandatory take profit: %w", err))
 	}
 

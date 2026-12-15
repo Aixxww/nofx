@@ -9,7 +9,6 @@ import (
 	"github.com/adshao/go-binance/v2/common"
 	"github.com/adshao/go-binance/v2/futures"
 	"math/big"
-	"net/http"
 	"nofx/hook"
 	"nofx/trader/execution"
 	"time"
@@ -56,7 +55,9 @@ func NewExecutionTrader(key, secret, userID string) *FuturesTrader {
 // every request the trader makes stays on the chosen network.
 func NewExecutionTraderWithTestnet(key, secret, userID string, testnet bool) *FuturesTrader {
 	c := futures.NewClient(key, secret)
-	c.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	// P2-T1 (C-OPT1): attach the binancegate weight-tracking transport so
+	// signed order/account bursts feed the shared 1m IP weight ceiling.
+	c.HTTPClient = newGatedHTTPClient(30 * time.Second)
 	if result := hook.HookExec[hook.NewBinanceTraderResult](hook.NEW_BINANCE_TRADER, userID, c); result != nil && result.GetResult() != nil {
 		c = result.GetResult()
 	}
@@ -134,6 +135,7 @@ func (b *FuturesTrader) AccountSnapshot(ctx context.Context, symbol string) (exe
 	if !account.CanTrade || account.MultiAssetsMargin {
 		return out, errors.New("Account cannot trade or uses unsupported multi-asset margin")
 	}
+	b.seedLeverageFromAccount(account.Positions) // P2-T1 (C-OPT4)
 	out.Equity = execution.Decimal(account.TotalMarginBalance)
 	out.Available = execution.Decimal(account.AvailableBalance)
 	qty := new(big.Rat)

@@ -36,6 +36,9 @@ func (t *FuturesTrader) GetBalance() (map[string]interface{}, error) {
 		logger.Infof("❌ Binance API call failed: %v", err)
 		return nil, fmt.Errorf("failed to get account info: %w", err)
 	}
+	// P2-T1 (C-OPT4): share this single /fapi/v2/account snapshot with the
+	// leverage cache (all symbols, including flat ones).
+	t.seedLeverageFromAccount(account.Positions)
 
 	result := make(map[string]interface{})
 	for field, value := range map[string]string{

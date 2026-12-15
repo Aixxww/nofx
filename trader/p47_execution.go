@@ -486,21 +486,31 @@ func computeP47FillAnchoredStop(action string, fillPrice, stopDist, fallbackSL f
 	return fallbackSL
 }
 
-func (at *AutoTrader) quantizeP47FilledQty(symbol string, qty float64) float64 {
-	if qty <= 0 {
+func (at *AutoTrader) resolveP47SymbolStepSize(symbol string) float64 {
+	if at == nil {
 		return 0
 	}
 	if sp, ok := at.trader.(interface {
 		GetSymbolStepSize(string) (float64, error)
 	}); ok {
 		if step, err := sp.GetSymbolStepSize(symbol); err == nil && step > 0 {
-			steps := math.Floor((qty + 1e-12) / step)
-			q := steps * step
-			if q <= 0 {
-				return 0
-			}
-			return q
+			return step
 		}
+	}
+	return 0
+}
+
+func (at *AutoTrader) quantizeP47FilledQty(symbol string, qty float64) float64 {
+	if qty <= 0 {
+		return 0
+	}
+	if step := at.resolveP47SymbolStepSize(symbol); step > 0 {
+		steps := math.Floor((qty + 1e-12) / step)
+		q := steps * step
+		if q <= 0 {
+			return 0
+		}
+		return q
 	}
 	return qty
 }
@@ -614,14 +624,14 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 
 	if !at.p47ExitModeEnabledForDecision(decision) {
 		// Maker entry paired with legacy exit mode: place standard SL + TP.
-		if err := at.trader.SetStopLoss(decision.Symbol, posSide, filledQty, decision.StopLoss); err != nil {
+		if err := at.setStopLossWithRetry(decision.Symbol, posSide, filledQty, decision.StopLoss); err != nil {
 			return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory stop loss: %w", err))
 		}
 		if at.store != nil && intentID > 0 {
 			_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 		}
 		if decision.TakeProfit > 0 {
-			if err := at.trader.SetTakeProfit(decision.Symbol, posSide, filledQty, decision.TakeProfit); err != nil {
+			if err := at.setTakeProfitWithRetry(decision.Symbol, posSide, filledQty, decision.TakeProfit); err != nil {
 				return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory take profit: %w", err))
 			}
 		}
@@ -641,7 +651,7 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 	decision.StopLoss = slPrice
 	decision.TakeProfit = 0
 
-	slOrderID, err := at.placeP47SizedStopLoss(decision.Symbol, posSide, filledQty, slPrice)
+	slOrderID, err := at.placeP47SizedStopLossWithRetry(decision.Symbol, posSide, filledQty, slPrice)
 	if err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty,
 			fmt.Errorf("failed to set mandatory P47 sized stop loss: %w", err))
@@ -673,7 +683,14 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 
 // confirmMarketFill queries actual executed quantity and average fill price
 // immediately after a market OpenLong/OpenShort when p47_exit_mode is active.
-func (at *AutoTrader) confirmMarketFill(order map[string]interface{}, symbol, sideLower string, plannedQty, fallbackPrice float64) (filledQty, fillPrice float64, orderIDStr string) {
+//
+// P2-T1 (MF-35): when the RESULT response or GetOrderStatus reports a
+// terminal EXPIRED / CANCELED / REJECTED status with executedQty == 0 and a
+// fresh book read confirms no position, the lifecycle intent is failed with
+// "market_order_zero_fill_<status>" and ErrMarketZeroFill is returned so the
+// caller never places an orphan STOP_MARKET order. (Previously a 0 executed
+// quantity was silently replaced by plannedQty.)
+func (at *AutoTrader) confirmMarketFill(order map[string]interface{}, intentID int64, symbol, sideLower string, plannedQty, fallbackPrice float64) (filledQty, fillPrice float64, orderIDStr string, err error) {
 	filledQty = plannedQty
 	fillPrice = fallbackPrice
 	if order != nil {
@@ -685,19 +702,38 @@ func (at *AutoTrader) confirmMarketFill(order map[string]interface{}, symbol, si
 		case string:
 			orderIDStr = v
 		}
-	}
-	if orderIDStr != "" {
-		if st, err := at.trader.GetOrderStatus(symbol, orderIDStr); err == nil && st != nil {
-			if eq, ok := st["executedQty"].(float64); ok && eq > 0 {
-				filledQty = eq
-			}
-			if ap, ok := st["avgPrice"].(float64); ok && ap > 0 {
-				fillPrice = ap
-			}
-			return filledQty, fillPrice, orderIDStr
+		if eq, ok := orderMapFloat(order, "executedQty"); ok && eq > 0 {
+			filledQty = eq
+		}
+		if ap, ok := orderMapFloat(order, "avgPrice"); ok && ap > 0 {
+			fillPrice = ap
 		}
 	}
-	if fEntry, _, fQty, found, ferr := at.findFreshPosition(symbol, sideLower); ferr == nil && found {
+	zeroStatus := ""
+	if st, zero := terminalZeroFill(order); zero {
+		zeroStatus = st
+	}
+	if orderIDStr != "" {
+		if st, serr := at.trader.GetOrderStatus(symbol, orderIDStr); serr == nil && st != nil {
+			if zs, zero := terminalZeroFill(st); zero {
+				zeroStatus = zs
+			} else {
+				zeroStatus = ""
+				if eq, ok := st["executedQty"].(float64); ok && eq > 0 {
+					filledQty = eq
+				}
+				if ap, ok := st["avgPrice"].(float64); ok && ap > 0 {
+					fillPrice = ap
+				}
+				return filledQty, fillPrice, orderIDStr, nil
+			}
+		}
+	}
+	fEntry, _, fQty, found, ferr := at.findFreshPosition(symbol, sideLower)
+	if zeroStatus != "" && ferr == nil && (!found || fQty <= 0) {
+		return 0, fillPrice, orderIDStr, at.failMarketZeroFill(intentID, symbol, sideLower, zeroStatus)
+	}
+	if ferr == nil && found {
 		if fQty > 0 {
 			filledQty = fQty
 		}
@@ -705,7 +741,7 @@ func (at *AutoTrader) confirmMarketFill(order map[string]interface{}, symbol, si
 			fillPrice = fEntry
 		}
 	}
-	return filledQty, fillPrice, orderIDStr
+	return filledQty, fillPrice, orderIDStr, nil
 }
 
 // executeP47MakerOpen executes a Post-Only (GTX) limit entry at the H1 entry
@@ -1416,6 +1452,89 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 				}
 			}
 		}
+
+		// P2-T1 (MF-35 / C-F08): if a fixed-size P47 stop drifted from live
+		// positionAmt by more than half a step (e.g. manual partial trim on
+		// Binance, which would reject -2022 at trigger time, or manual add),
+		// refresh live qty under orderMu, cancel the stale stop and place a
+		// resized stop.
+		stepSize := at.resolveP47SymbolStepSize(symbol)
+		resizeSL := targetSL
+		if resizeSL <= 0 && chosen.StopPrice > 0 {
+			resizeSL = chosen.StopPrice
+		}
+		if resizeSL > 0 && p47SizedStopNeedsResize(chosen.Quantity, quantity, stepSize) {
+			at.orderMu.Lock()
+			_, fMark, fQty, found, ferr := at.findFreshPosition(symbol, sideLower)
+			if ferr == nil && found && fQty > 0 {
+				qQty := at.quantizeP47FilledQty(symbol, fQty)
+				if qQty <= 0 {
+					qQty = fQty
+				}
+				reOrders, reErr := at.trader.GetOpenOrders(symbol)
+				if reErr == nil {
+					reMatches := matchingP47StopOrders(reOrders, posSide)
+					if len(reMatches) > 0 {
+						reChosen := reMatches[0]
+						for _, m := range reMatches {
+							if (lc != nil && lc.SLOrderID != "" && m.OrderID == lc.SLOrderID) || m.OrderID == chosen.OrderID {
+								reChosen = m
+								break
+							}
+						}
+						if p47SizedStopNeedsResize(reChosen.Quantity, qQty, stepSize) {
+							refMark := markPrice
+							if fMark > 0 {
+								refMark = fMark
+							}
+							breached := (isLong && refMark > 0 && refMark <= resizeSL) || (!isLong && refMark > 0 && refMark >= resizeSL)
+							if breached {
+								logger.Infof("🚨 [P47 Reconcile] %s %s drifted SL (stopQty=%.6f liveQty=%.6f) and mark %.6f already breached stop %.6f — closing at market",
+									symbol, posSide, reChosen.Quantity, qQty, refMark, resizeSL)
+								_ = at.emergencyClosePositionAndVerify(symbol, sideLower, 0)
+								at.orderMu.Unlock()
+								return
+							}
+							cancelErr := at.cancelP47StopOrdersForSide(symbol, posSide)
+							if cancelErr != nil && errors.Is(cancelErr, binance.ErrStopListFailed) {
+								logger.Infof("⚠️ [P47 Reconcile] %s %s stop list failed before resize (%v) — existing stop intact",
+									symbol, posSide, cancelErr)
+							} else {
+								if lc != nil && at.store != nil {
+									_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
+									lc.StopConfirmed = false
+								}
+								newSLID, slErr := at.placeP47SizedStopLossWithRetry(symbol, posSide, qQty, resizeSL)
+								if slErr != nil {
+									logger.Infof("⚠️ [P47 Reconcile] failed to place resized SL for %s %s qty=%.6f @ %.6f: %v",
+										symbol, posSide, qQty, resizeSL, slErr)
+									at.emitRuntimeRiskAlert(riskAlertSLRestoreFailed, symbol, posSide,
+										fmt.Sprintf("P47 reconcile FAILED to place resized stop-loss (qty %.6f @ %.6f) — position is NAKED (retrying every 1m)", qQty, resizeSL),
+										slErr.Error())
+									at.orderMu.Unlock()
+									return
+								}
+								oldID := reChosen.OrderID
+								chosen = OpenOrder{
+									OrderID:      newSLID,
+									Symbol:       symbol,
+									PositionSide: posSide,
+									Type:         reChosen.Type,
+									StopPrice:    resizeSL,
+									Quantity:     qQty,
+									Status:       "NEW",
+								}
+								quantity = qQty
+								logger.Infof("🔄 [P47 Reconcile] Resized exchange SL %s -> %s for %s %s qty %.6f -> %.6f @ %.6f",
+									oldID, newSLID, symbol, posSide, reChosen.Quantity, qQty, resizeSL)
+							}
+						}
+					}
+				}
+			}
+			at.orderMu.Unlock()
+		}
+
 		if lc != nil && at.store != nil && !lc.StopConfirmed {
 			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
 			lc.StopConfirmed = true

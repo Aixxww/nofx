@@ -147,6 +147,10 @@ func NewBinanceFuturesTestSuite(t *testing.T) *BinanceFuturesTestSuite {
 								"maxQty":     "10000",
 								"stepSize":   "0.001",
 							},
+							{
+								"filterType": "MIN_NOTIONAL",
+								"notional":   "100",
+							},
 						},
 					},
 					{
@@ -170,6 +174,10 @@ func NewBinanceFuturesTestSuite(t *testing.T) *BinanceFuturesTestSuite {
 								"minQty":     "0.001",
 								"maxQty":     "10000",
 								"stepSize":   "0.001",
+							},
+							{
+								"filterType": "MIN_NOTIONAL",
+								"notional":   "10",
 							},
 						},
 					},

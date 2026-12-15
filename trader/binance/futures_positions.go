@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"nofx/logger"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/adshao/go-binance/v2/futures"
@@ -136,9 +137,19 @@ func (t *FuturesTrader) SetMarginMode(symbol string, isCrossMargin bool) error {
 	return nil
 }
 
-// SetLeverage sets leverage (with smart detection and cooldown period)
+// SetLeverage sets leverage (P2-T1: leverage-cache short-circuit, no sleep).
+//
+// When the cached leverage (seeded from the /fapi/v2/account snapshot or a
+// prior successful change) already equals the target, this makes zero REST
+// calls and returns immediately. The former blocking 5s post-change sleep
+// (held under the caller's orderMu) is removed: Binance applies leverage
+// synchronously and the next order is accepted at the new leverage.
 func (t *FuturesTrader) SetLeverage(symbol string, leverage int) error {
-	// First try to get current leverage (from position information)
+	if leverage > 0 && t.leverageCacheGet(symbol) == leverage {
+		return nil
+	}
+
+	// Cache miss: fall back to the (15s-cached) position snapshot.
 	currentLeverage := 0
 	positions, err := t.GetPositions()
 	if err == nil {
@@ -152,33 +163,32 @@ func (t *FuturesTrader) SetLeverage(symbol string, leverage int) error {
 		}
 	}
 
-	// If current leverage is already the target leverage, skip
 	if currentLeverage == leverage && currentLeverage > 0 {
+		t.leverageCacheSet(symbol, leverage)
 		logger.Infof("  ✓ %s leverage is already %dx, no need to change", symbol, leverage)
 		return nil
 	}
 
-	// Change leverage
-	_, err = t.client.NewChangeLeverageService().
+	resp, err := t.client.NewChangeLeverageService().
 		Symbol(symbol).
 		Leverage(leverage).
 		Do(context.Background())
 
 	if err != nil {
-		// If error message contains "No need to change", leverage is already the target value
 		if contains(err.Error(), "No need to change") {
+			t.leverageCacheSet(symbol, leverage)
 			logger.Infof("  ✓ %s leverage is already %dx", symbol, leverage)
 			return nil
 		}
 		return fmt.Errorf("failed to set leverage: %w", err)
 	}
 
-	logger.Infof("  ✓ %s leverage changed to %dx", symbol, leverage)
-
-	// Wait 5 seconds after changing leverage (to avoid cooldown period errors)
-	logger.Infof("  ⏱ Waiting 5 seconds for cooldown period...")
-	time.Sleep(5 * time.Second)
-
+	applied := leverage
+	if resp != nil && resp.Leverage > 0 {
+		applied = resp.Leverage
+	}
+	t.leverageCacheSet(symbol, applied)
+	logger.Infof("  ✓ %s leverage changed to %dx", symbol, applied)
 	return nil
 }
 
@@ -209,10 +219,25 @@ func (t *FuturesTrader) CalculatePositionSize(balance, riskPercent, price float6
 	return quantity
 }
 
-// GetMinNotional gets minimum notional value (Binance requirement)
+// defaultMinNotional is the conservative fallback used only when the
+// symbol's MIN_NOTIONAL filter cannot be resolved.
+func defaultMinNotional(symbol string) float64 {
+	switch symbol {
+	case "BTCUSDT", "ETHUSDT":
+		return 100.0
+	default:
+		return 10.0
+	}
+}
+
+// GetMinNotional returns the symbol's real MIN_NOTIONAL ("notional") filter
+// from the 1h exchangeInfo cache (P2-T1), falling back to 100 USDT for
+// BTCUSDT/ETHUSDT and 10 USDT otherwise.
 func (t *FuturesTrader) GetMinNotional(symbol string) float64 {
-	// Use conservative default value of 10 USDT to ensure order passes exchange validation
-	return 10.0
+	if r, err := t.symbolRulesFor(symbol); err == nil && r.hasNotional && r.minNotional > 0 {
+		return r.minNotional
+	}
+	return defaultMinNotional(symbol)
 }
 
 // CheckMinNotional checks if order meets minimum notional value requirement
@@ -236,93 +261,71 @@ func (t *FuturesTrader) CheckMinNotional(symbol string, quantity float64) error 
 }
 
 // GetSymbolPrecision gets the quantity precision for a trading pair
+// (from the 1h exchangeInfo cache).
 func (t *FuturesTrader) GetSymbolPrecision(symbol string) (int, error) {
-	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	r, err := t.symbolRulesFor(symbol)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get trading rules: %w", err)
-	}
-
-	for _, s := range exchangeInfo.Symbols {
-		if s.Symbol == symbol {
-			// Get precision from LOT_SIZE filter
-			for _, filter := range s.Filters {
-				if filter["filterType"] == "LOT_SIZE" {
-					stepSize := filter["stepSize"].(string)
-					precision := calculatePrecision(stepSize)
-					logger.Infof("  %s quantity precision: %d (stepSize: %s)", symbol, precision, stepSize)
-					return precision, nil
-				}
-			}
+		if strings.Contains(err.Error(), "failed to get trading rules") {
+			return 0, err
 		}
+		logger.Infof("  ⚠ %s precision information not found, using default precision 3", symbol)
+		return 3, nil // Default precision is 3
 	}
-
-	logger.Infof("  ⚠ %s precision information not found, using default precision 3", symbol)
-	return 3, nil // Default precision is 3
+	if !r.hasStep {
+		logger.Infof("  ⚠ %s precision information not found, using default precision 3", symbol)
+		return 3, nil
+	}
+	return r.qtyPrec, nil
 }
 
-// FormatQuantity formats quantity to correct precision
+// FormatQuantity floors quantity onto the symbol's exact LOT_SIZE step grid
+// (P2-T1 / MF-34). It delegates to quantizeStepQuantity and fails closed when
+// the symbol rules are unavailable instead of round-nearest "%.3f" fallbacks
+// that could exceed the intended size or violate a non-decimal step.
 func (t *FuturesTrader) FormatQuantity(symbol string, quantity float64) (string, error) {
-	precision, err := t.GetSymbolPrecision(symbol)
+	qtyStr, _, err := t.quantizeStepQuantity(symbol, quantity)
 	if err != nil {
-		// If retrieval fails, use default format
-		return fmt.Sprintf("%.3f", quantity), nil
+		return "", err
 	}
-
-	format := fmt.Sprintf("%%.%df", precision)
-	return fmt.Sprintf(format, quantity), nil
+	return qtyStr, nil
 }
 
 // GetSymbolPricePrecision gets the price precision for a trading pair
 func (t *FuturesTrader) GetSymbolPricePrecision(symbol string) (int, error) {
-	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	r, err := t.symbolRulesFor(symbol)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get trading rules: %w", err)
-	}
-
-	for _, s := range exchangeInfo.Symbols {
-		if s.Symbol == symbol {
-			// Get precision from PRICE_FILTER filter
-			for _, filter := range s.Filters {
-				if filter["filterType"] == "PRICE_FILTER" {
-					tickSize := filter["tickSize"].(string)
-					precision := calculatePrecision(tickSize)
-					return precision, nil
-				}
-			}
+		if strings.Contains(err.Error(), "failed to get trading rules") {
+			return 0, err
 		}
+		return 0, fmt.Errorf("price precision not found for symbol %s", symbol)
 	}
-
-	// P42.4: an unknown symbol is an error, not a silent 2-decimal
-	// default — callers that price protective orders must be able to
-	// tell "precision 2" apart from "no information".
-	return 0, fmt.Errorf("price precision not found for symbol %s", symbol)
+	if !r.hasTick {
+		// P42.4: an unknown symbol is an error, not a silent 2-decimal
+		// default — callers that price protective orders must be able to
+		// tell "precision 2" apart from "no information".
+		return 0, fmt.Errorf("price precision not found for symbol %s", symbol)
+	}
+	return r.pricePrec, nil
 }
 
 // GetSymbolTickSize returns the symbol's PRICE_FILTER tick size and
 // its decimal precision (P42.4). Any failure — transport error,
 // unknown symbol, missing or unparsable filter — is an error.
 func (t *FuturesTrader) GetSymbolTickSize(symbol string) (float64, int, error) {
-	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	r, err := t.symbolRulesFor(symbol)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to get trading rules: %w", err)
-	}
-
-	for _, s := range exchangeInfo.Symbols {
-		if s.Symbol == symbol {
-			for _, filter := range s.Filters {
-				if filter["filterType"] == "PRICE_FILTER" {
-					tickText, _ := filter["tickSize"].(string)
-					tick, perr := strconv.ParseFloat(tickText, 64)
-					if perr != nil || tick <= 0 {
-						return 0, 0, fmt.Errorf("invalid tick size %q for symbol %s", tickText, symbol)
-					}
-					return tick, calculatePrecision(tickText), nil
-				}
-			}
+		if strings.Contains(err.Error(), "failed to get trading rules") {
+			return 0, 0, err
 		}
+		return 0, 0, fmt.Errorf("tick size not found for symbol %s", symbol)
 	}
-
-	return 0, 0, fmt.Errorf("tick size not found for symbol %s", symbol)
+	if r.priceTickErr != "" && !r.hasTick {
+		return 0, 0, fmt.Errorf("%s for symbol %s", r.priceTickErr, symbol)
+	}
+	if !r.hasTick {
+		return 0, 0, fmt.Errorf("tick size not found for symbol %s", symbol)
+	}
+	return r.tickSize, r.pricePrec, nil
 }
 
 // GetSymbolStepSize returns the symbol's LOT_SIZE stepSize (D-05).
@@ -330,27 +333,20 @@ func (t *FuturesTrader) GetSymbolTickSize(symbol string) (float64, int, error) {
 // filter — is an error so callers can fail closed rather than emitting
 // off-step partial quantities.
 func (t *FuturesTrader) GetSymbolStepSize(symbol string) (float64, error) {
-	exchangeInfo, err := t.client.NewExchangeInfoService().Do(context.Background())
+	r, err := t.symbolRulesFor(symbol)
 	if err != nil {
-		return 0, fmt.Errorf("failed to get trading rules: %w", err)
-	}
-
-	for _, s := range exchangeInfo.Symbols {
-		if s.Symbol == symbol {
-			for _, filter := range s.Filters {
-				if filter["filterType"] == "LOT_SIZE" {
-					stepText, _ := filter["stepSize"].(string)
-					step, perr := strconv.ParseFloat(stepText, 64)
-					if perr != nil || step <= 0 {
-						return 0, fmt.Errorf("invalid step size %q for symbol %s", stepText, symbol)
-					}
-					return step, nil
-				}
-			}
+		if strings.Contains(err.Error(), "failed to get trading rules") {
+			return 0, err
 		}
+		return 0, fmt.Errorf("step size not found for symbol %s", symbol)
 	}
-
-	return 0, fmt.Errorf("step size not found for symbol %s", symbol)
+	if r.stepErr != "" && !r.hasStep {
+		return 0, fmt.Errorf("%s for symbol %s", r.stepErr, symbol)
+	}
+	if !r.hasStep {
+		return 0, fmt.Errorf("step size not found for symbol %s", symbol)
+	}
+	return r.stepSize, nil
 }
 
 // FormatPrice formats price to correct precision
