@@ -18,6 +18,7 @@ type position struct {
 	Notional         float64
 	LiquidationPrice float64
 	OpenTime         int64
+	UpdateTime       int64
 	AccumulatedFee   float64 // Total fees paid (opening + any additions)
 
 	// Resting protection orders (P27): stop-loss / take-profit prices
@@ -94,6 +95,7 @@ func (acc *BacktestAccount) Open(symbol, side string, quantity float64, leverage
 		pos.Margin = margin
 		pos.Notional = notional
 		pos.OpenTime = ts
+		pos.UpdateTime = ts
 		pos.LiquidationPrice = computeLiquidation(execPrice, leverage, side)
 		pos.AccumulatedFee = fee // Track opening fee
 	} else {
@@ -106,6 +108,7 @@ func (acc *BacktestAccount) Open(symbol, side string, quantity float64, leverage
 		pos.Margin += margin
 		pos.EntryPrice = ((pos.EntryPrice * pos.Quantity) + execPrice*quantity) / (pos.Quantity + quantity)
 		pos.Quantity += quantity
+		pos.UpdateTime = ts
 		pos.LiquidationPrice = computeLiquidation(pos.EntryPrice, pos.Leverage, side)
 		pos.AccumulatedFee += fee // Add to accumulated fee for position additions
 	}
@@ -288,6 +291,10 @@ func (acc *BacktestAccount) RestoreFromSnapshots(cash float64, realized float64,
 	acc.realizedPnL = realized
 	acc.positions = make(map[string]*position)
 	for _, snap := range snaps {
+		updateTime := snap.UpdateTime
+		if updateTime <= 0 {
+			updateTime = snap.OpenTime
+		}
 		pos := &position{
 			Symbol:           snap.Symbol,
 			Side:             snap.Side,
@@ -298,6 +305,7 @@ func (acc *BacktestAccount) RestoreFromSnapshots(cash float64, realized float64,
 			Notional:         snap.Quantity * snap.AvgPrice,
 			LiquidationPrice: snap.LiquidationPrice,
 			OpenTime:         snap.OpenTime,
+			UpdateTime:       updateTime,
 			AccumulatedFee:   snap.AccumulatedFee,
 			StopLoss:         snap.StopLoss,
 			TakeProfit:       snap.TakeProfit,

@@ -167,6 +167,7 @@ func (r *Runner) buildCheckpointFromState(state BacktestState) *Checkpoint {
 		UnrealizedPnL:   state.UnrealizedPnL,
 		RealizedPnL:     state.RealizedPnL,
 		Positions:       r.snapshotForCheckpoint(state),
+		PendingOrders:   append([]PendingOrder(nil), state.PendingOrders...),
 		DecisionCycle:   state.DecisionCycle,
 		Liquidated:      state.Liquidated,
 		LiquidationNote: state.LiquidationNote,
@@ -233,6 +234,7 @@ func (r *Runner) applyCheckpoint(ckpt *Checkpoint) error {
 	r.state.MinEquity = ckpt.MinEquity
 	r.state.MaxDrawdownPct = ckpt.MaxDrawdownPct
 	r.state.Positions = snapshotsToMap(ckpt.Positions)
+	r.state.PendingOrders = append([]PendingOrder(nil), ckpt.PendingOrders...)
 	r.state.LastUpdate = time.Now().UTC()
 	r.lastCheckpoint = time.Now()
 	return nil

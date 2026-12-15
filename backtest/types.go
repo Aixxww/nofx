@@ -1,6 +1,10 @@
 package backtest
 
-import "time"
+import (
+	"time"
+
+	"nofx/kernel"
+)
 
 // RunState represents the current state of a backtest run.
 type RunState string
@@ -25,11 +29,21 @@ type PositionSnapshot struct {
 	LiquidationPrice float64 `json:"liquidation_price"`
 	MarginUsed       float64 `json:"margin_used"`
 	OpenTime         int64   `json:"open_time"`
+	UpdateTime       int64   `json:"update_time,omitempty"`
 	AccumulatedFee   float64 `json:"accumulated_fee,omitempty"` // Opening fees accumulated
 	// Resting protection orders (P27), carried through checkpoints so a
 	// paused/resumed run keeps its stop-loss / take-profit simulation.
 	StopLoss   float64 `json:"stop_loss,omitempty"`
 	TakeProfit float64 `json:"take_profit,omitempty"`
+}
+
+// PendingOrder represents a FillPolicyNextOpen decision queued at bar i (ts_i)
+// to be executed at the start of step i+1 at bar_{i+1}.Open before protections
+// and mark-to-market.
+type PendingOrder struct {
+	Decision   kernel.Decision `json:"decision"`
+	DecisionTS int64           `json:"decision_ts"`
+	Cycle      int             `json:"cycle"`
 }
 
 // BacktestState represents the real-time state during execution (in-memory state).
@@ -46,6 +60,7 @@ type BacktestState struct {
 	MinEquity       float64
 	MaxDrawdownPct  float64
 	Positions       map[string]PositionSnapshot
+	PendingOrders   []PendingOrder
 	LastUpdate      time.Time
 	Liquidated      bool
 	LiquidationNote string
@@ -125,6 +140,7 @@ type Checkpoint struct {
 	UnrealizedPnL   float64                   `json:"unrealized_pnl"`
 	RealizedPnL     float64                   `json:"realized_pnl"`
 	Positions       []PositionSnapshot        `json:"positions"`
+	PendingOrders   []PendingOrder            `json:"pending_orders,omitempty"`
 	DecisionCycle   int                       `json:"decision_cycle"`
 	IndicatorsState map[string]map[string]any `json:"indicators_state,omitempty"`
 	RNGSeed         int64                     `json:"rng_seed,omitempty"`

@@ -63,8 +63,15 @@ type BacktestConfig struct {
 	CheckpointIntervalSeconds int    `json:"checkpoint_interval_seconds,omitempty"`
 	ReplayDecisionDir         string `json:"replay_decision_dir,omitempty"`
 
-	// Internal: loaded strategy config (set by Manager when StrategyID is provided)
+	// StaticKlineOnly explicitly opts into static-kline-only replay with dynamic
+	// coin selection and historical quant/ranking enrichment disabled, allowing
+	// backtests on date ranges outside stored market_snapshots retention.
+	StaticKlineOnly bool `json:"static_kline_only,omitempty"`
+
+	// Internal: loaded strategy config (set by API/Manager when StrategyID is provided)
 	loadedStrategy *store.StrategyConfig `json:"-"`
+	// Internal: strictly causal historical quant feed (never wall-clock localdata.Default())
+	quantFeed HistoricalQuantFeed `json:"-"`
 }
 
 // Validate performs validity checks on the configuration and fills in default values.
@@ -221,6 +228,30 @@ func (cfg *BacktestConfig) SetLoadedStrategy(strategy *store.StrategyConfig) {
 	cfg.loadedStrategy = strategy
 }
 
+// LoadedStrategy returns the loaded strategy config, if any.
+func (cfg *BacktestConfig) LoadedStrategy() *store.StrategyConfig {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.loadedStrategy
+}
+
+// SetQuantFeed attaches a strictly causal HistoricalQuantFeed to this config.
+func (cfg *BacktestConfig) SetQuantFeed(feed HistoricalQuantFeed) {
+	if cfg == nil {
+		return
+	}
+	cfg.quantFeed = feed
+}
+
+// QuantFeed returns the configured HistoricalQuantFeed, if any.
+func (cfg *BacktestConfig) QuantFeed() HistoricalQuantFeed {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.quantFeed
+}
+
 // ToStrategyConfig converts BacktestConfig to StrategyConfig for unified prompt generation.
 // This ensures backtest uses the same StrategyEngine logic as live trading.
 // If a strategy was loaded from database (via StrategyID), it will be used with overrides.
@@ -235,6 +266,25 @@ func (cfg *BacktestConfig) ToStrategyConfig() *store.StrategyConfig {
 			result.CoinSource.StaticCoins = cfg.Symbols
 			result.CoinSource.UseAI500 = false
 			result.CoinSource.UseOITop = false
+			result.CoinSource.UseOILow = false
+			result.CoinSource.UseHyperAll = false
+			result.CoinSource.UseHyperMain = false
+			result.CoinSource.MultiRouteEnabled = false
+			result.CoinSource.P47H1Enabled = false
+		}
+
+		if cfg.StaticKlineOnly {
+			result.CoinSource.SourceType = "static"
+			result.CoinSource.UseAI500 = false
+			result.CoinSource.UseOITop = false
+			result.CoinSource.UseOILow = false
+			result.CoinSource.AI500FunnelEnabled = false
+			result.CoinSource.MultiRouteEnabled = false
+			result.CoinSource.P47H1Enabled = false
+			result.Indicators.EnableQuantData = false
+			result.Indicators.EnableOIRanking = false
+			result.Indicators.EnableNetFlowRanking = false
+			result.Indicators.EnablePriceRanking = false
 		}
 
 		// Override timeframes with backtest config

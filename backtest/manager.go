@@ -21,6 +21,7 @@ type Manager struct {
 	cancels    map[string]context.CancelFunc
 	mcpClient  mcp.AIClient
 	aiResolver AIConfigResolver
+	quantFeed  HistoricalQuantFeed
 }
 
 type AIConfigResolver func(*BacktestConfig) error
@@ -40,7 +41,27 @@ func (m *Manager) SetAIResolver(resolver AIConfigResolver) {
 	m.aiResolver = resolver
 }
 
+// SetQuantFeed wires a strictly causal HistoricalQuantFeed (e.g. *store.MarketDataStore)
+// for backtest runs started or resumed by this Manager.
+func (m *Manager) SetQuantFeed(feed HistoricalQuantFeed) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.quantFeed = feed
+}
+
+// QuantFeed returns the Manager's configured HistoricalQuantFeed, if any.
+func (m *Manager) QuantFeed() HistoricalQuantFeed {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.quantFeed
+}
+
 func (m *Manager) Start(ctx context.Context, cfg BacktestConfig) (*Runner, error) {
+	if cfg.quantFeed == nil {
+		if qf := m.QuantFeed(); qf != nil {
+			cfg.quantFeed = qf
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -211,6 +232,11 @@ func (m *Manager) Resume(runID string) error {
 	if cfgCopy.GridConfig == nil {
 		if err := m.resolveAIConfig(&cfgCopy); err != nil {
 			return err
+		}
+	}
+	if cfgCopy.quantFeed == nil {
+		if qf := m.QuantFeed(); qf != nil {
+			cfgCopy.quantFeed = qf
 		}
 	}
 

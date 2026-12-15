@@ -13,6 +13,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/mcp"
+	"nofx/provider/localdata"
 	"nofx/store"
 )
 
@@ -30,6 +31,7 @@ const (
 type Runner struct {
 	cfg            BacktestConfig
 	feed           *DataFeed
+	quantFeed      HistoricalQuantFeed
 	account        *BacktestAccount
 	strategyEngine *kernel.StrategyEngine
 
@@ -154,16 +156,20 @@ func NewRunner(cfg BacktestConfig, mcpClient mcp.AIClient) (*Runner, error) {
 		aiCache = cache
 	}
 
-	// Create strategy engine from backtest config for unified prompt generation
+	// Create strategy engine from backtest config for unified prompt generation.
+	// Explicitly sever StrategyEngine's board provider from wall-clock
+	// localdata.Default() so no transitive kernel path can ever leak live data.
 	var strategyEngine *kernel.StrategyEngine
 	if gridCfg == nil {
 		strategyConfig := cfg.ToStrategyConfig()
 		strategyEngine = kernel.NewStrategyEngine(strategyConfig)
+		strategyEngine.SetBoardProvider(localdata.NewProvider(nil))
 	}
 
 	r := &Runner{
 		cfg:            cfg,
 		feed:           feed,
+		quantFeed:      cfg.quantFeed,
 		account:        account,
 		strategyEngine: strategyEngine,
 		decisionLogDir: dLogDir,
@@ -378,6 +384,13 @@ func (r *Runner) StatusPayload() StatusPayload {
 	return payload
 }
 
+func (r *Runner) SetQuantFeed(feed HistoricalQuantFeed) {
+	if r == nil {
+		return
+	}
+	r.quantFeed = feed
+}
+
 func (r *Runner) snapshotState() BacktestState {
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
@@ -386,6 +399,9 @@ func (r *Runner) snapshotState() BacktestState {
 	copyState.Positions = make(map[string]PositionSnapshot, len(r.state.Positions))
 	for k, v := range r.state.Positions {
 		copyState.Positions[k] = v
+	}
+	if len(r.state.PendingOrders) > 0 {
+		copyState.PendingOrders = append([]PendingOrder(nil), r.state.PendingOrders...)
 	}
 	return copyState
 }

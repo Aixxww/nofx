@@ -79,14 +79,24 @@ func (r *Runner) stepOnce() error {
 		tradeEvents     = make([]TradeEvent, 0)
 		execLog         []string
 		hadError        bool
+		liquidationNote string
 	)
 
-	decisionAttempted := shouldDecide
+	decisionAttempted := false
 
-	// Resting SL/TP orders (P27): evaluate against the bar that closes at
-	// ts BEFORE building the decision context, so the LLM sees the
-	// post-trigger account state (a position stopped out intrabar is
-	// already gone at bar close, as in live trading).
+	// 1. FillPolicyNextOpen pending orders queued at step i execute FIRST at
+	//    the start of step i+1 at bar_{i+1}.Open (before protections,
+	//    intrabar liquidation, and markToMarket(ts_{i+1})), eliminating
+	//    backward mark-to-market against bar_i.Close.
+	if pendingEvents, pendingLogs := r.executePendingNextOpenOrders(ts); len(pendingEvents) > 0 || len(pendingLogs) > 0 {
+		tradeEvents = append(tradeEvents, pendingEvents...)
+		execLog = append(execLog, pendingLogs...)
+	}
+
+	// 2. Resting SL/TP orders (P27) + intrabar Low/High wick liquidation:
+	//    evaluate against the bar that closes at ts BEFORE building the
+	//    decision context, so the LLM sees the post-trigger account state
+	//    and never trades an already-liquidated account.
 	triggerCycle := state.DecisionCycle
 	if shouldDecide {
 		triggerCycle = callCount
@@ -100,7 +110,19 @@ func (r *Runner) stepOnce() error {
 		execLog = append(execLog, protectionLogs...)
 	}
 
-	if shouldDecide {
+	intrabarLiqEvents, intrabarLiqNote, err := r.checkLiquidation(ts, priceMap, triggerCycle)
+	if err != nil {
+		return err
+	}
+	if len(intrabarLiqEvents) > 0 {
+		hadError = true
+		liquidationNote = intrabarLiqNote
+		tradeEvents = append(tradeEvents, intrabarLiqEvents...)
+		execLog = append(execLog, fmt.Sprintf("⚠️ Forced liquidation: %s", intrabarLiqNote))
+	}
+
+	if shouldDecide && !r.isLiquidated() {
+		decisionAttempted = true
 		ctx, rec, err := r.buildDecisionContext(ts, marketData, multiTF, priceMap, callCount)
 		if err != nil {
 			// Defensive nil check to prevent panic if buildDecisionContext returns error with nil record
@@ -167,7 +189,46 @@ func (r *Runner) stepOnce() error {
 				execLog = append(execLog, prevLogs...)
 			}
 
+			hasNextStep := state.BarIndex+1 < r.feed.DecisionBarCount()
+			executedSameBarOrder := false
+
 			for _, dec := range sorted {
+				normSym := market.Normalize(dec.Symbol)
+				if r.cfg.FillPolicy == FillPolicyNextOpen && isActionableOrderDecision(dec.Action) {
+					if normSym == "" {
+						actionRecord := store.DecisionAction{
+							Action:    dec.Action,
+							Timestamp: time.UnixMilli(ts).UTC(),
+							Success:   false,
+							Error:     "empty symbol in decision",
+						}
+						hadError = true
+						execLog = append(execLog, fmt.Sprintf("❌ %s: empty symbol in decision", dec.Action))
+						decisionActions = append(decisionActions, actionRecord)
+						continue
+					}
+					_, nextBar := r.feed.decisionBarSnapshot(normSym, ts)
+					if hasNextStep || nextBar != nil {
+						queuedDec := dec
+						queuedDec.Symbol = normSym
+						r.queuePendingOrder(PendingOrder{
+							Decision:   queuedDec,
+							DecisionTS: ts,
+							Cycle:      callCount,
+						})
+						actionRecord := store.DecisionAction{
+							Action:    dec.Action,
+							Symbol:    normSym,
+							Leverage:  r.resolveLeverage(dec.Leverage, normSym),
+							Timestamp: time.UnixMilli(ts).UTC(),
+							Success:   true,
+						}
+						execLog = append(execLog, fmt.Sprintf("⏳ %s %s queued for next bar open", normSym, dec.Action))
+						decisionActions = append(decisionActions, actionRecord)
+						continue
+					}
+				}
+
 				actionRecord, trades, logEntry, execErr := r.executeDecision(dec, priceMap, ts, callCount)
 				if execErr != nil {
 					actionRecord.Success = false
@@ -177,6 +238,9 @@ func (r *Runner) stepOnce() error {
 				} else {
 					actionRecord.Success = true
 					execLog = append(execLog, fmt.Sprintf("✓ %s %s", dec.Symbol, dec.Action))
+					if isActionableOrderDecision(dec.Action) {
+						executedSameBarOrder = true
+					}
 				}
 				if len(trades) > 0 {
 					tradeEvents = append(tradeEvents, trades...)
@@ -186,28 +250,26 @@ func (r *Runner) stepOnce() error {
 				}
 				decisionActions = append(decisionActions, actionRecord)
 			}
-		}
-	}
 
-	cycleForLog := state.DecisionCycle
-	if decisionAttempted {
-		cycleForLog = callCount
-	}
-
-	liquidationEvents, liquidationNote, err := r.checkLiquidation(ts, priceMap, cycleForLog)
-	if err != nil {
-		if record != nil {
-			record.Success = false
-			record.ErrorMessage = err.Error()
-			_ = r.logDecision(record)
-		}
-		return err
-	}
-	if len(liquidationEvents) > 0 {
-		hadError = true
-		tradeEvents = append(tradeEvents, liquidationEvents...)
-		if record != nil {
-			execLog = append(execLog, fmt.Sprintf("⚠️ Forced liquidation: %s", liquidationNote))
+			if executedSameBarOrder {
+				postLiqEvents, postLiqNote, lErr := r.checkLiquidation(ts, priceMap, callCount)
+				if lErr != nil {
+					record.Success = false
+					record.ErrorMessage = lErr.Error()
+					_ = r.logDecision(record)
+					return lErr
+				}
+				if len(postLiqEvents) > 0 {
+					hadError = true
+					if liquidationNote == "" {
+						liquidationNote = postLiqNote
+					} else {
+						liquidationNote = liquidationNote + "; " + postLiqNote
+					}
+					tradeEvents = append(tradeEvents, postLiqEvents...)
+					execLog = append(execLog, fmt.Sprintf("⚠️ Forced liquidation: %s", postLiqNote))
+				}
+			}
 		}
 	}
 
@@ -298,21 +360,22 @@ func (r *Runner) buildDecisionContext(ts int64, marketData map[string]*market.Da
 		PositionCount:    len(r.account.Positions()),
 	}
 
-	positions := r.convertPositions(priceMap)
+	simTime := time.UnixMilli(ts).UTC()
+	positions := r.convertPositions(priceMap, ts)
+	strategyConfig := r.strategyEngine.GetConfig()
 
-	// Get candidate coins from strategy engine (includes source info)
-	candidateCoins, err := r.strategyEngine.GetCandidateCoins()
-	if err != nil {
-		// Fallback to simple list if strategy engine fails
-		candidateCoins = make([]kernel.CandidateCoin, 0, len(r.cfg.Symbols))
-		for _, sym := range r.cfg.Symbols {
-			candidateCoins = append(candidateCoins, kernel.CandidateCoin{Symbol: sym, Sources: []string{"backtest"}})
-		}
+	// Causal quarantine (MF-07 / A-F06): NEVER call strategyEngine.GetCandidateCoins(),
+	// FetchQuantDataBatch(), FetchOIRankingData(), FetchNetFlowRankingData(), or
+	// FetchPriceRankingData(), all of which read wall-clock localdata.Default().
+	var excludedCoins []string
+	if strategyConfig != nil {
+		excludedCoins = strategyConfig.CoinSource.ExcludedCoins
 	}
+	candidateCoins := r.buildCausalCandidateCoins(simTime, excludedCoins)
 
 	runtime := int((ts - int64(r.cfg.StartTS*1000)) / 60000)
 	ctx := &kernel.Context{
-		CurrentTime:     time.UnixMilli(ts).UTC().Format("2006-01-02 15:04:05 UTC"),
+		CurrentTime:     simTime.Format("2006-01-02 15:04:05 UTC"),
 		RuntimeMinutes:  runtime,
 		CallCount:       callCount,
 		Account:         accountInfo,
@@ -326,53 +389,7 @@ func (r *Runner) buildDecisionContext(ts int64, marketData map[string]*market.Da
 		Timeframes:      r.cfg.Timeframes,
 	}
 
-	// Fetch quantitative data if enabled in strategy (uses current data as approximation)
-	strategyConfig := r.strategyEngine.GetConfig()
-	if strategyConfig.Indicators.EnableQuantData {
-		// Collect symbols to query (candidate coins + position coins)
-		symbolSet := make(map[string]bool)
-		for _, sym := range r.cfg.Symbols {
-			symbolSet[sym] = true
-		}
-		for _, pos := range positions {
-			symbolSet[pos.Symbol] = true
-		}
-		symbols := make([]string, 0, len(symbolSet))
-		for sym := range symbolSet {
-			symbols = append(symbols, sym)
-		}
-		ctx.QuantDataMap = r.strategyEngine.FetchQuantDataBatch(symbols)
-		if len(ctx.QuantDataMap) > 0 {
-			logger.Infof("📊 Backtest: fetched quant data for %d symbols", len(ctx.QuantDataMap))
-		}
-	}
-
-	// Fetch OI ranking data if enabled in strategy (uses current data as approximation)
-	if strategyConfig.Indicators.EnableOIRanking {
-		ctx.OIRankingData = r.strategyEngine.FetchOIRankingData()
-		if ctx.OIRankingData != nil {
-			logger.Infof("📊 Backtest: OI ranking data ready: %d top, %d low positions",
-				len(ctx.OIRankingData.TopPositions), len(ctx.OIRankingData.LowPositions))
-		}
-	}
-
-	// Fetch NetFlow ranking data if enabled in strategy
-	if strategyConfig.Indicators.EnableNetFlowRanking {
-		ctx.NetFlowRankingData = r.strategyEngine.FetchNetFlowRankingData()
-		if ctx.NetFlowRankingData != nil {
-			logger.Infof("💰 Backtest: NetFlow ranking data ready: inst_in=%d, inst_out=%d",
-				len(ctx.NetFlowRankingData.InstitutionFutureTop), len(ctx.NetFlowRankingData.InstitutionFutureLow))
-		}
-	}
-
-	// Fetch Price ranking data if enabled in strategy
-	if strategyConfig.Indicators.EnablePriceRanking {
-		ctx.PriceRankingData = r.strategyEngine.FetchPriceRankingData()
-		if ctx.PriceRankingData != nil {
-			logger.Infof("📈 Backtest: Price ranking data ready for %d durations",
-				len(ctx.PriceRankingData.Durations))
-		}
-	}
+	r.populateCausalQuantContext(ctx, simTime, strategyConfig, positions)
 
 	record := &store.DecisionRecord{
 		AccountState: store.AccountSnapshot{
@@ -463,6 +480,7 @@ func (r *Runner) updateState(ts int64, equity, unrealized, marginUsed float64, p
 			LiquidationPrice: pos.LiquidationPrice,
 			MarginUsed:       pos.Margin,
 			OpenTime:         pos.OpenTime,
+			UpdateTime:       pos.UpdateTime,
 			AccumulatedFee:   pos.AccumulatedFee,
 			StopLoss:         pos.StopLoss,
 			TakeProfit:       pos.TakeProfit,
@@ -480,6 +498,29 @@ func (r *Runner) updateState(ts int64, equity, unrealized, marginUsed float64, p
 	r.state.RealizedPnL = r.account.RealizedPnL()
 	r.state.Positions = positions
 	r.state.LastUpdate = time.Now().UTC()
+}
+
+func (r *Runner) queuePendingOrder(po PendingOrder) {
+	r.stateMu.Lock()
+	r.state.PendingOrders = append(r.state.PendingOrders, po)
+	r.stateMu.Unlock()
+}
+
+func (r *Runner) drainPendingOrders() []PendingOrder {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if len(r.state.PendingOrders) == 0 {
+		return nil
+	}
+	out := append([]PendingOrder(nil), r.state.PendingOrders...)
+	r.state.PendingOrders = nil
+	return out
+}
+
+func (r *Runner) isLiquidated() bool {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.state.Liquidated
 }
 
 func (r *Runner) handleStop(reason error) {

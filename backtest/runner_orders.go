@@ -2,6 +2,8 @@ package backtest
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,11 +13,62 @@ import (
 	"nofx/store"
 )
 
+func isActionableOrderDecision(action string) bool {
+	switch action {
+	case "open_long", "open_short", "close_long", "close_short":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Runner) executePendingNextOpenOrders(ts int64) ([]TradeEvent, []string) {
+	pending := r.drainPendingOrders()
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	var (
+		events []TradeEvent
+		logs   []string
+	)
+	for _, po := range pending {
+		sym := market.Normalize(po.Decision.Symbol)
+		if sym == "" {
+			continue
+		}
+		dec := po.Decision
+		dec.Symbol = sym
+		currBar, _ := r.feed.decisionBarSnapshot(sym, ts)
+		if currBar == nil || currBar.Open <= 0 {
+			logs = append(logs, fmt.Sprintf("❌ queued %s %s: open price unavailable at ts=%d", sym, dec.Action, ts))
+			continue
+		}
+		execTsMs := currBar.OpenTime
+		if execTsMs <= 0 {
+			execTsMs = ts
+		}
+		_, trades, logEntry, execErr := r.executeDecisionAtPrice(dec, currBar.Open, currBar.Open, execTsMs, po.Cycle)
+		if execErr != nil {
+			logs = append(logs, fmt.Sprintf("❌ queued %s %s @ open: %v", sym, dec.Action, execErr))
+			continue
+		}
+		logs = append(logs, fmt.Sprintf("✓ queued %s %s filled @ open %.4f", sym, dec.Action, currBar.Open))
+		if len(trades) > 0 {
+			events = append(events, trades...)
+		}
+		if logEntry != "" {
+			logs = append(logs, logEntry)
+		}
+	}
+	return events, logs
+}
+
 func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float64, ts int64, cycle int) (store.DecisionAction, []TradeEvent, string, error) {
-	symbol := dec.Symbol
+	symbol := market.Normalize(dec.Symbol)
 	if symbol == "" {
 		return store.DecisionAction{}, nil, "", fmt.Errorf("empty symbol in decision")
 	}
+	dec.Symbol = symbol
 
 	usedLeverage := r.resolveLeverage(dec.Leverage, symbol)
 	actionRecord := store.DecisionAction{
@@ -23,6 +76,10 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 		Symbol:    symbol,
 		Leverage:  usedLeverage,
 		Timestamp: time.UnixMilli(ts).UTC(),
+	}
+
+	if dec.Action == "hold" || dec.Action == "wait" {
+		return actionRecord, nil, fmt.Sprintf("hold position: %s", dec.Action), nil
 	}
 
 	if priceMap == nil {
@@ -34,6 +91,28 @@ func (r *Runner) executeDecision(dec kernel.Decision, priceMap map[string]float6
 		return actionRecord, nil, "", fmt.Errorf("price unavailable for %s (found=%v, price=%.4f)", symbol, ok, basePrice)
 	}
 	fillPrice := r.executionPrice(symbol, basePrice, ts)
+	return r.executeDecisionAtPrice(dec, basePrice, fillPrice, ts, cycle)
+}
+
+func (r *Runner) executeDecisionAtPrice(dec kernel.Decision, basePrice, fillPrice float64, execTsMs int64, cycle int) (store.DecisionAction, []TradeEvent, string, error) {
+	symbol := market.Normalize(dec.Symbol)
+	if symbol == "" {
+		return store.DecisionAction{}, nil, "", fmt.Errorf("empty symbol in decision")
+	}
+
+	usedLeverage := r.resolveLeverage(dec.Leverage, symbol)
+	actionRecord := store.DecisionAction{
+		Action:    dec.Action,
+		Symbol:    symbol,
+		Leverage:  usedLeverage,
+		Timestamp: time.UnixMilli(execTsMs).UTC(),
+	}
+
+	if basePrice <= 0 || fillPrice <= 0 {
+		return actionRecord, nil, "", fmt.Errorf("invalid execution price for %s (base=%.4f, fill=%.4f)", symbol, basePrice, fillPrice)
+	}
+
+	ts := execTsMs
 
 	switch dec.Action {
 	case "open_long":
@@ -289,7 +368,7 @@ func (r *Runner) snapshotPositions(priceMap map[string]float64) []store.Position
 	return list
 }
 
-func (r *Runner) convertPositions(priceMap map[string]float64) []kernel.PositionInfo {
+func (r *Runner) convertPositions(priceMap map[string]float64, simTsMs int64) []kernel.PositionInfo {
 	positions := r.account.Positions()
 	list := make([]kernel.PositionInfo, 0, len(positions))
 	for _, pos := range positions {
@@ -299,6 +378,13 @@ func (r *Runner) convertPositions(priceMap map[string]float64) []kernel.Position
 		pnlPct := 0.0
 		if pos.Notional > 0 {
 			pnlPct = (pnl / pos.Notional) * 100
+		}
+		updateTs := pos.UpdateTime
+		if updateTs <= 0 {
+			updateTs = pos.OpenTime
+		}
+		if updateTs <= 0 {
+			updateTs = simTsMs
 		}
 		list = append(list, kernel.PositionInfo{
 			Symbol:           pos.Symbol,
@@ -311,7 +397,7 @@ func (r *Runner) convertPositions(priceMap map[string]float64) []kernel.Position
 			UnrealizedPnLPct: pnlPct,
 			LiquidationPrice: pos.LiquidationPrice,
 			MarginUsed:       pos.Margin,
-			UpdateTime:       time.Now().UnixMilli(),
+			UpdateTime:       updateTs,
 		})
 	}
 	return list
@@ -346,30 +432,78 @@ func (r *Runner) totalMarginUsed() float64 {
 	return sum
 }
 
+// barHitsLiquidation checks whether intrabar Low/High wicks (or fallback close/mark
+// price when bar is nil) cross pos.LiquidationPrice.
+func barHitsLiquidation(pos *position, bar *market.Kline, fallbackPrice float64) bool {
+	if pos == nil || pos.LiquidationPrice <= 0 {
+		return false
+	}
+	liq := pos.LiquidationPrice
+	if bar != nil {
+		if pos.Side == "long" {
+			return (bar.Low > 0 && bar.Low <= liq) || (bar.Close > 0 && bar.Close <= liq)
+		}
+		return (bar.High > 0 && bar.High >= liq) || (bar.Close > 0 && bar.Close >= liq)
+	}
+	if fallbackPrice <= 0 {
+		return false
+	}
+	if pos.Side == "long" {
+		return fallbackPrice <= liq
+	}
+	return fallbackPrice >= liq
+}
+
+// liquidationPreemptsProtection returns true when pos touches LiquidationPrice on
+// bar AND liquidation triggers before any resting StopLoss/TakeProfit order
+// (either no StopLoss was hit, bar.Open gapped to/past LiquidationPrice, or
+// LiquidationPrice lies at or closer to EntryPrice than StopLoss).
+func liquidationPreemptsProtection(pos *position, bar *market.Kline, fallbackPrice float64) bool {
+	if !barHitsLiquidation(pos, bar, fallbackPrice) {
+		return false
+	}
+	if pos.StopLoss <= 0 || bar == nil {
+		return true
+	}
+	liq := pos.LiquidationPrice
+	if pos.Side == "long" {
+		if bar.Open > 0 && bar.Open <= liq {
+			return true
+		}
+		slHit := bar.Low > 0 && bar.Low <= pos.StopLoss
+		if !slHit {
+			return true
+		}
+		return math.Abs(pos.EntryPrice-liq) <= math.Abs(pos.EntryPrice-pos.StopLoss)
+	}
+	if bar.Open > 0 && bar.Open >= liq {
+		return true
+	}
+	slHit := bar.High > 0 && bar.High >= pos.StopLoss
+	if !slHit {
+		return true
+	}
+	return math.Abs(liq-pos.EntryPrice) <= math.Abs(pos.StopLoss-pos.EntryPrice)
+}
+
 func (r *Runner) checkLiquidation(ts int64, priceMap map[string]float64, cycle int) ([]TradeEvent, string, error) {
 	positions := append([]*position(nil), r.account.Positions()...)
+	sort.Slice(positions, func(i, j int) bool {
+		if positions[i].Symbol == positions[j].Symbol {
+			return positions[i].Side < positions[j].Side
+		}
+		return positions[i].Symbol < positions[j].Symbol
+	})
 	events := make([]TradeEvent, 0)
 	var noteBuilder strings.Builder
 
 	for _, pos := range positions {
+		bar, _ := r.feed.decisionBarSnapshot(pos.Symbol, ts)
 		price := priceMap[pos.Symbol]
-		liqPrice := pos.LiquidationPrice
-		trigger := false
-		execPrice := price
-		if pos.Side == "long" {
-			if price <= liqPrice && liqPrice > 0 {
-				trigger = true
-				execPrice = liqPrice
-			}
-		} else {
-			if price >= liqPrice && liqPrice > 0 {
-				trigger = true
-				execPrice = liqPrice
-			}
-		}
-		if !trigger {
+		if !barHitsLiquidation(pos, bar, price) {
 			continue
 		}
+		execPrice := pos.LiquidationPrice
 
 		realized, fee, finalPrice, err := r.account.Close(pos.Symbol, pos.Side, pos.Quantity, execPrice)
 		if err != nil {

@@ -52,11 +52,17 @@ func (r *Runner) checkProtectionTriggers(ts int64, cycle int) ([]TradeEvent, []s
 		if pos.Quantity <= epsilon {
 			continue
 		}
-		if pos.StopLoss <= 0 && pos.TakeProfit <= 0 {
-			continue
-		}
 		bar, _ := r.feed.decisionBarSnapshot(pos.Symbol, ts)
 		if bar == nil {
+			continue
+		}
+		// If intrabar liquidation is also reached on this bar and lies at or
+		// closer to EntryPrice than StopLoss (or bar.Open gapped past
+		// LiquidationPrice), liquidation fires first — yield to checkLiquidation.
+		if liquidationPreemptsProtection(pos, bar, bar.Close) {
+			continue
+		}
+		if pos.StopLoss <= 0 && pos.TakeProfit <= 0 {
 			continue
 		}
 
