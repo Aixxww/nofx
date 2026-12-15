@@ -43,7 +43,16 @@ func NewNotifierWithClient(st *store.Store, cryptoService *crypto.CryptoService,
 // Notify implements notify.Sink. It never returns an error and never
 // panics outward: every failure mode is logged and dropped.
 func (n *Notifier) Notify(ev notify.Event) {
-	if n == nil || n.store == nil || ev.UserID == "" {
+	if n == nil || n.store == nil {
+		return
+	}
+	if ev.UserID == "" {
+		// P1-T10: process-wide system alerts have no owner; fan out to
+		// every enabled chat that opted into error notifications. Any
+		// other ownerless event stays dropped (never broadcast trade data).
+		if ev.Kind == notify.KindSystemAlert {
+			n.broadcastSystemAlert(ev)
+		}
 		return
 	}
 	cfg, err := n.store.Telegram().Get(ev.UserID)
@@ -73,6 +82,40 @@ func (n *Notifier) Notify(ev notify.Event) {
 	}
 }
 
+// broadcastSystemAlert delivers an ownerless KindSystemAlert to every
+// enabled config with NotifyTraderError on (single-user deployment = 1 chat).
+func (n *Notifier) broadcastSystemAlert(ev notify.Event) {
+	cfgs, err := n.store.Telegram().ListEnabled()
+	if err != nil {
+		logger.Warnf("telegram notify: failed to list enabled configs for system alert: %v", err)
+		return
+	}
+	if len(cfgs) == 0 {
+		return
+	}
+	if n.crypto == nil {
+		logger.Warnf("telegram notify: crypto service unavailable, dropping %s event", ev.Kind)
+		return
+	}
+	text := FormatEvent(ev)
+	for i := range cfgs {
+		cfg := &cfgs[i]
+		if !cfg.Enabled || !cfg.NotifyTraderError || cfg.BotTokenEncrypted == "" || strings.TrimSpace(cfg.ChatID) == "" {
+			continue
+		}
+		token, err := n.crypto.DecryptFromStorage(cfg.BotTokenEncrypted, "telegram", cfg.UserID)
+		if err != nil {
+			logger.Warnf("telegram notify: failed to decrypt bot token for user %s: %v", cfg.UserID, err)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		if err := n.client.SendMessage(ctx, token, cfg.ChatID, text); err != nil {
+			logger.Warnf("telegram notify: system alert delivery failed (component=%s): %v", ev.Component, err)
+		}
+		cancel()
+	}
+}
+
 func eventEnabled(cfg *store.TelegramNotifyConfig, kind notify.Kind) bool {
 	switch kind {
 	case notify.KindTradeOpen:
@@ -81,7 +124,8 @@ func eventEnabled(cfg *store.TelegramNotifyConfig, kind notify.Kind) bool {
 		return cfg.NotifyClose
 	case notify.KindBreakerTripped:
 		return cfg.NotifyBreaker
-	case notify.KindTraderError:
+	case notify.KindTraderError, notify.KindSystemAlert:
+		// System / runtime-risk alerts share the trader-error switch.
 		return cfg.NotifyTraderError
 	}
 	return false
@@ -96,7 +140,18 @@ const telegramMaxMessage = 4096
 // formatted event.
 const maxFreeText = 500
 
-var urlLikePattern = regexp.MustCompile(`https?://\S+`)
+var urlLikePattern = regexp.MustCompile(`(?i)(?:https?|wss?)://\S+`)
+
+// secretParamPattern matches query-string / key=value credentials that can
+// leak into exchange error strings even without a full URL (P1-T10).
+var secretParamPattern = regexp.MustCompile(`(?i)\b(signature|api[_-]?key|apikey|secret|token|listenkey|passphrase|x-mbx-apikey|authorization)\s*[=:]\s*"?[^\s&",}]+`)
+
+// telegramBotTokenPattern matches a raw Telegram bot token ("<id>:<35 chars>").
+var telegramBotTokenPattern = regexp.MustCompile(`\b\d{6,12}:[A-Za-z0-9_-]{30,}\b`)
+
+// longOpaquePattern matches long opaque alphanumeric runs (exchange API keys,
+// HMAC hex signatures) which never carry useful diagnostic information.
+var longOpaquePattern = regexp.MustCompile(`\b[A-Za-z0-9]{40,}\b`)
 
 // sanitizeFreeText prepares an unbounded, unsanitized string (an
 // exchange/HTTP error, a close reason) for forwarding to Telegram
@@ -105,6 +160,9 @@ var urlLikePattern = regexp.MustCompile(`https?://\S+`)
 // length-capped.
 func sanitizeFreeText(s string) string {
 	s = urlLikePattern.ReplaceAllString(s, "[url]")
+	s = secretParamPattern.ReplaceAllString(s, "$1=[redacted]")
+	s = telegramBotTokenPattern.ReplaceAllString(s, "[redacted]")
+	s = longOpaquePattern.ReplaceAllString(s, "[redacted]")
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
@@ -126,6 +184,48 @@ func capMessage(s string) string {
 		return string(runes[:telegramMaxMessage-1]) + "…"
 	}
 	return s
+}
+
+// formatSystemAlert renders a KindSystemAlert as
+// "🚨 [NOFX SYSTEM ALERT] <Component>: <Title/Err>" plus optional context.
+// Every free-text field is sanitized.
+func formatSystemAlert(ev notify.Event, trader string) string {
+	component := sanitizeFreeText(strings.TrimSpace(ev.Component))
+	if component == "" {
+		component = "system"
+	}
+	headline := strings.TrimSpace(ev.Title)
+	detail := strings.TrimSpace(ev.Err)
+	if headline == "" {
+		headline, detail = detail, ""
+	}
+	if headline == "" {
+		headline = "alert"
+	}
+	msg := fmt.Sprintf("🚨 [NOFX SYSTEM ALERT] %s: %s", component, sanitizeFreeText(headline))
+	if sev := strings.TrimSpace(ev.Severity); sev != "" {
+		msg += "\nSeverity: " + strings.ToUpper(sanitizeFreeText(sev))
+	}
+	if trader != "" {
+		msg += "\nTrader: " + sanitizeFreeText(trader)
+	}
+	if ev.Symbol != "" {
+		sym := ev.Symbol
+		if ev.Side != "" {
+			sym += " " + ev.Side
+		}
+		msg += "\nSymbol: " + sanitizeFreeText(sym)
+	}
+	if detail != "" {
+		msg += "\n" + sanitizeFreeText(detail)
+	}
+	if ev.Reason != "" {
+		msg += "\nContext: " + sanitizeFreeText(ev.Reason)
+	}
+	if !ev.At.IsZero() {
+		msg += "\nAt: " + ev.At.UTC().Format(time.RFC3339)
+	}
+	return msg
 }
 
 // FormatEvent renders an event as a compact plain-text Telegram message.
@@ -154,6 +254,8 @@ func FormatEvent(ev notify.Event) string {
 			trader, ev.LossPct, ev.LimitPct, ev.DayStartEquity, ev.CurrentEquity)
 	case notify.KindTraderError:
 		msg = fmt.Sprintf("⚠️ NOFX 交易员异常\n交易员: %s\n%s", trader, sanitizeFreeText(ev.Err))
+	case notify.KindSystemAlert:
+		msg = formatSystemAlert(ev, trader)
 	default:
 		msg = fmt.Sprintf("NOFX 通知: %s", ev.Kind)
 	}

@@ -39,7 +39,12 @@ func validateProtectionPrices(action string, marketPrice, stopLoss, takeProfit f
 
 func (at *AutoTrader) closeUnprotectedPosition(symbol, side string, quantity float64, protectionErr error) error {
 	logger.Infof("  🚨 %v; emergency-closing %s %s", protectionErr, symbol, side)
-	if closeErr := at.emergencyClosePositionAndVerify(symbol, side, 0); closeErr != nil {
+	// P1-T10: alert the failed protection placement (15m dedup per symbol|side);
+	// the emergency close below only alerts again if it fails.
+	at.emitRuntimeRiskAlert(riskAlertSLPlacementFailed, symbol, side,
+		"Mandatory protection order placement FAILED — emergency-closing the new position",
+		protectionErr.Error())
+	if closeErr := at.emergencyCloseVerifyAlertOnFailure(symbol, side, 0); closeErr != nil {
 		return fmt.Errorf("%w; emergency close failed: %v", protectionErr, closeErr)
 	}
 	return fmt.Errorf("%w; opened position was emergency-closed", protectionErr)
@@ -60,7 +65,33 @@ func (at *AutoTrader) registerSystemCloseOrderResult(order map[string]interface{
 	_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, closeAction)
 }
 
+// emergencyClosePositionAndVerify market-closes a position and verifies it is
+// flat with no residual protection orders. P1-T10: every invocation raises a
+// runtime-risk alert, and a failure raises a second (critical) one — both
+// deduplicated for 15m per symbol|side.
 func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quantity float64) error {
+	detail := "full position"
+	if quantity > 0 {
+		detail = fmt.Sprintf("quantity %.8f", quantity)
+	}
+	at.emitRuntimeRiskAlert(riskAlertEmergencyClose, symbol, side,
+		"Emergency close invoked (protection missing/failed or stop breached)", detail)
+	return at.emergencyCloseVerifyAlertOnFailure(symbol, side, quantity)
+}
+
+// emergencyCloseVerifyAlertOnFailure runs the close-and-verify loop and
+// alerts only when it fails (the position may still be live and unprotected).
+func (at *AutoTrader) emergencyCloseVerifyAlertOnFailure(symbol, side string, quantity float64) error {
+	err := at.emergencyCloseAndVerifyAttempts(symbol, side, quantity)
+	if err != nil {
+		at.emitRuntimeRiskAlert(riskAlertEmergencyCloseFail, symbol, side,
+			"EMERGENCY CLOSE FAILED — position may still be open and UNPROTECTED; manual intervention may be required",
+			err.Error())
+	}
+	return err
+}
+
+func (at *AutoTrader) emergencyCloseAndVerifyAttempts(symbol, side string, quantity float64) error {
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		var order map[string]interface{}

@@ -7,6 +7,7 @@ import (
 	"math"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/notify"
 	"nofx/provider/localdata"
 	"nofx/store"
 	"os"
@@ -372,6 +373,14 @@ func (s *BucketShadowService) checkMissedHour(now, hourStart time.Time) {
 		now.Format(time.RFC3339),
 		lastEvalStr,
 		lastReason)
+	// P1-T10: Telegram system alert, 30m dedup (missed-hour detection is
+	// service-wide: one evaluation pass covers every enabled bucket).
+	notify.EmitDedup("bucket-shadow:missed-hour", notify.BucketAlertCooldown,
+		notify.SystemAlert("bucket-shadow", notify.SeverityCritical,
+			fmt.Sprintf("BUCKET-SHADOW-MISSED-HOUR: hour %s not evaluated before the %s window closed",
+				hourStart.Format(time.RFC3339), RouteOnHourWindow),
+			fmt.Sprintf("buckets=%v last_evaluated_hour=%s last_defer_reason=%q",
+				s.cfg.EnabledBuckets, lastEvalStr, lastReason)))
 	s.appendJSONLLog("bucket_shadow_missed_hour", map[string]interface{}{
 		"eval_hour":           hourStart.Format(time.RFC3339),
 		"detected_at":         now.Format(time.RFC3339),
@@ -918,6 +927,11 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 						trail.TargetCohortDataReadyPct, RouteTargetCoverageMinPct)
 					logger.Errorf("%s", alert)
 					report.CoverageAlerts = append(report.CoverageAlerts, alert)
+					// P1-T10: Telegram system alert, 30m dedup per bucket.
+					notify.EmitDedup("bucket-shadow:coverage-decay:"+bID, notify.BucketAlertCooldown,
+						notify.SystemAlert("bucket-shadow", notify.SeverityCritical,
+							fmt.Sprintf("BUCKET-COVERAGE-DECAY: bucket %s trailing-6h data coverage below minimum", bID),
+							alert))
 				}
 			}
 		}

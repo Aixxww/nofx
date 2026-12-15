@@ -384,11 +384,23 @@ func (g *Gate) Record418(now time.Time, path string, h http.Header, body string)
 		g.post418RecoverUntil = recoverUntil
 	}
 	usedW := g.lastUsedWeight
+	level := g.consecutive418
 	g.mu.Unlock()
 
 	trimmed := truncateBody(body, 240)
 	log.Printf("[CRITICAL][418-BAN] Binance HTTP 418 on %s (weight_1m=%d): halting all Binance REST for %s until %s; body=%s",
 		path, usedW, dur.Round(time.Second), until.Format(time.RFC3339), trimmed)
+
+	fireAlert(Alert{
+		Reason:      ReasonBan418,
+		StatusCode:  http.StatusTeapot,
+		Path:        path,
+		Until:       until,
+		Remaining:   dur,
+		UsedWeight:  usedW,
+		Consecutive: level,
+		Detail:      trimmed,
+	})
 
 	return &CooldownError{
 		Reason:     ReasonBan418,
@@ -433,6 +445,19 @@ func (g *Gate) Record429(now time.Time, path string, h http.Header, body string)
 	}
 	log.Printf("⚠️ [BINANCE-429] HTTP 429 on %s (class=%s, weight_1m=%d): aborting localdata cycle for %s until %s; body=%s",
 		path, endpointClass, w, dur.Round(time.Second), until.Format(time.RFC3339), trimmed)
+
+	if g != nil {
+		fireAlert(Alert{
+			Reason:        ReasonRate429,
+			StatusCode:    http.StatusTooManyRequests,
+			Path:          path,
+			EndpointClass: endpointClass,
+			Until:         until,
+			Remaining:     dur,
+			UsedWeight:    w,
+			Detail:        trimmed,
+		})
+	}
 
 	return &CooldownError{
 		Reason:     ReasonRate429,

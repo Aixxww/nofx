@@ -1045,19 +1045,30 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 			if acceptedQty > 0 {
 				slPrice := computeP47FillAnchoredStop(decision.Action, fillPrice, stopDist, plannedSL)
 				if slPrice > 0 {
+					var partialSLErr error
 					if at.p47ExitModeEnabledForDecision(decision) {
 						if slID, slErr := at.placeP47SizedStopLoss(decision.Symbol, posSide, acceptedQty, slPrice); slErr == nil {
 							if at.store != nil && intentID > 0 {
 								_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, slID, slPrice)
 								_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 							}
+						} else {
+							partialSLErr = slErr
 						}
 					} else {
 						if slErr := at.trader.SetStopLoss(decision.Symbol, posSide, acceptedQty, slPrice); slErr == nil {
 							if at.store != nil && intentID > 0 {
 								_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 							}
+						} else {
+							partialSLErr = slErr
 						}
+					}
+					if partialSLErr != nil {
+						// P1-T10: partial maker fill left without a stop (watchdog retries).
+						at.emitRuntimeRiskAlert(riskAlertSLPlacementFailed, decision.Symbol, posSide,
+							fmt.Sprintf("Stop-loss placement FAILED for partially filled maker entry (qty %.6f @ SL %.6f) — SL watchdog will retry", acceptedQty, slPrice),
+							partialSLErr.Error())
 					}
 				}
 			}
@@ -1446,6 +1457,9 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 				slID, slErr := at.placeP47SizedStopLoss(symbol, posSide, fQty, targetSL)
 				if slErr != nil {
 					logger.Infof("⚠️ [P47 Reconcile] failed to restore sized SL for %s %s @ %.6f: %v", symbol, posSide, targetSL, slErr)
+					at.emitRuntimeRiskAlert(riskAlertSLRestoreFailed, symbol, posSide,
+						fmt.Sprintf("P47 reconcile FAILED to restore missing sized stop-loss @ %.6f — position is NAKED (retrying every 1m)", targetSL),
+						slErr.Error())
 				} else {
 					if lc != nil && at.store != nil {
 						_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, timeExitAtMs, slID, lc.StopLoss)
@@ -1695,6 +1709,11 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 		}
 		if slConfirmed {
 			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+		} else if slPrice > 0 {
+			// P1-T10: reconciled maker fill is live without a confirmed stop.
+			at.emitRuntimeRiskAlert(riskAlertSLPlacementFailed, lc.Symbol, lc.Side,
+				fmt.Sprintf("Stop-loss placement FAILED for reconciled maker fill (qty %.6f @ SL %.6f) — SL watchdog will retry", acceptedQty, slPrice),
+				"exchange stop-loss order could not be placed")
 		}
 		at.orderMu.Unlock()
 

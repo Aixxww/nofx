@@ -231,6 +231,8 @@ func (at *AutoTrader) runCycle() error {
 			at.logErrorf("🛡️ SAFE MODE ACTIVATED — AI failed %d times in a row. No new positions will be opened. Existing positions are protected with current stop-loss settings.", at.consecutiveAIFailures)
 			at.logErrorf("🛡️ Reason: %v", err)
 			at.logErrorf("🛡️ Action: Will keep trying AI each cycle. Safe mode auto-deactivates when AI recovers.")
+			// P1-T10: immediate Telegram alert on activation.
+			at.emitSafeModeAlert(at.consecutiveAIFailures, err)
 		}
 
 		// Print system prompt and AI chain of thought (output even with errors for debugging)

@@ -12,6 +12,7 @@ import (
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/manager"
+	"nofx/market/binancegate"
 	_ "nofx/mcp/provider"
 	"nofx/notify"
 	"nofx/provider/costmap"
@@ -206,6 +207,9 @@ func main() {
 	// Telegram event notifications (P24b): the notifier is a notify.Sink;
 	// trader code emits fire-and-forget events and never waits on delivery.
 	notify.RegisterSink(telegram.NewNotifier(st, cryptoService))
+	// P1-T10: Binance 418/429 circuit-breaker trips -> KindSystemAlert
+	// (injected hook keeps binancegate free of project imports).
+	binancegate.SetAlertHook(telegram.NewBinanceGateAlertHook(notify.Default))
 
 	// Create TraderManager
 	traderManager := manager.NewTraderManager()

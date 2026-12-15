@@ -421,6 +421,9 @@ func (at *AutoTrader) enforcePositionProtectionWatchdog(symbol, side string, mar
 			slID, slErr := at.placeP47SizedStopLoss(symbol, posSide, fQty, activeStop)
 			if slErr != nil {
 				logger.Infof("⚠️ [SL Watchdog] %s %s failed to restore P47 sized SL @ %.6f: %v", symbol, posSide, activeStop, slErr)
+				at.emitRuntimeRiskAlert(riskAlertSLRestoreFailed, symbol, posSide,
+					fmt.Sprintf("SL watchdog FAILED to restore missing P47 stop-loss @ %.6f — position is NAKED (retrying every 1m)", activeStop),
+					slErr.Error())
 				return false
 			}
 			if at.store != nil {
@@ -435,6 +438,9 @@ func (at *AutoTrader) enforcePositionProtectionWatchdog(symbol, side string, mar
 
 		if slErr := at.trader.SetStopLoss(symbol, posSide, fQty, activeStop); slErr != nil {
 			logger.Infof("⚠️ [SL Watchdog] %s %s failed to restore SL @ %.6f: %v", symbol, posSide, activeStop, slErr)
+			at.emitRuntimeRiskAlert(riskAlertSLRestoreFailed, symbol, posSide,
+				fmt.Sprintf("SL watchdog FAILED to restore missing stop-loss @ %.6f — position is NAKED (retrying every 1m)", activeStop),
+				slErr.Error())
 			return false
 		}
 		if at.store != nil {
@@ -463,17 +469,22 @@ func (at *AutoTrader) enforcePositionProtectionWatchdog(symbol, side string, mar
 	if at.nakedAdoptedAlertSeen == nil {
 		at.nakedAdoptedAlertSeen = make(map[string]bool)
 	}
+	origin := "none"
+	var lcID int64
+	if lc != nil {
+		origin = lc.Origin
+		lcID = lc.ID
+	}
 	if !at.nakedAdoptedAlertSeen[dedupKey] {
 		at.nakedAdoptedAlertSeen[dedupKey] = true
-		origin := "none"
-		var lcID int64
-		if lc != nil {
-			origin = lc.Origin
-			lcID = lc.ID
-		}
 		at.logErrorf("[CRITICAL][NAKED-ADOPTED-POSITION] %s %s (origin=%s lifecycle_id=%d mark=%.6f) has NO working exchange stop-loss order (alert-only; manual/adopted trades are not auto-closed)",
 			symbol, posSide, origin, lcID, markPrice)
 	}
+	// P1-T10: Telegram alert, re-raised at most every 15m per symbol|side
+	// while the position stays naked (log line above stays once-per-episode).
+	at.emitRuntimeRiskAlert(riskAlertNakedAdopted, symbol, posSide,
+		"NAKED adopted/manual position: NO working exchange stop-loss (alert-only, not auto-closed)",
+		fmt.Sprintf("origin=%s lifecycle_id=%d mark=%.6f", origin, lcID, markPrice))
 	return false
 }
 

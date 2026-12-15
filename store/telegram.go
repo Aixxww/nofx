@@ -48,6 +48,17 @@ func (s *TelegramStore) Get(userID string) (*TelegramNotifyConfig, error) {
 	return &cfg, nil
 }
 
+// ListEnabled returns every config with notifications enabled (P1-T10:
+// process-wide system alerts fan out to these; a single-user deployment
+// has at most one row).
+func (s *TelegramStore) ListEnabled() ([]TelegramNotifyConfig, error) {
+	var cfgs []TelegramNotifyConfig
+	if err := s.db.Where("enabled = ?", true).Order("user_id").Find(&cfgs).Error; err != nil {
+		return nil, err
+	}
+	return cfgs, nil
+}
+
 func (s *TelegramStore) Save(cfg *TelegramNotifyConfig) error {
 	return s.db.Save(cfg).Error
 }

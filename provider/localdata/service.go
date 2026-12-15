@@ -2,8 +2,10 @@ package localdata
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"nofx/market/binancegate"
+	"nofx/notify"
 	"nofx/store"
 	"os"
 	"strconv"
@@ -171,6 +173,10 @@ type Service struct {
 	lastGate429  int64
 	cycleCounter atomic.Uint64
 	nowFunc      func() time.Time // optional clock injection for boundary tests
+
+	// P1-T10: consecutive refresh failure streaks (alert at >= 3).
+	refreshFailStreak atomic.Int64
+	flowFailStreak    atomic.Int64
 }
 
 func (s *Service) nowUTC() time.Time {
@@ -249,10 +255,32 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) runCycle(ctx context.Context) {
 	if err := s.RefreshOnce(ctx); err != nil {
 		log.Printf("⚠️ local market data: refresh failed (board serves last good data): %v", err)
+		s.noteRefreshResult(&s.refreshFailStreak, "localdata:refresh", "board refresh (RefreshOnce)", err)
+	} else {
+		s.refreshFailStreak.Store(0)
 	}
 	if err := s.RefreshFlowOnce(ctx); err != nil {
 		log.Printf("⚠️ local flow stats: refresh failed (last good flow data keeps serving): %v", err)
+		s.noteRefreshResult(&s.flowFailStreak, "localdata:refresh_flow", "flow refresh (RefreshFlowOnce)", err)
+	} else {
+		s.flowFailStreak.Store(0)
 	}
+}
+
+// localdataAlertThreshold is the consecutive-failure count at which a
+// localdata refresh leg raises a Telegram system alert (P1-T10).
+const localdataAlertThreshold = 3
+
+// noteRefreshResult bumps a failure streak and, from the 3rd consecutive
+// failure on, emits a deduplicated (15m) system alert.
+func (s *Service) noteRefreshResult(streak *atomic.Int64, dedupKey, leg string, err error) {
+	n := streak.Add(1)
+	if n < localdataAlertThreshold {
+		return
+	}
+	ev := notify.SystemAlert("localdata", notify.SeverityCritical,
+		fmt.Sprintf("%s failed %d consecutive cycles (serving last good data)", leg, n), err.Error())
+	notify.EmitDedup(dedupKey, notify.DefaultAlertCooldown, ev)
 }
 
 // RefreshOnce performs one full cycle: fetch a Binance public snapshot
