@@ -173,16 +173,49 @@ func (at *AutoTrader) p47MakerEntryEnabled() bool {
 }
 
 func (at *AutoTrader) p47WideTrailingEnabled() bool {
+	return at.p47WideTrailingEnabledForLifecycle(nil)
+}
+
+func (at *AutoTrader) p47WideTrailingEnabledForLifecycle(lc *store.PositionLifecycle) bool {
 	if at == nil {
 		return false
 	}
 	at.configMu.RLock()
-	defer at.configMu.RUnlock()
-	if at.config.StrategyConfig == nil {
-		return false
+	var wideEnabled bool
+	if at.config.StrategyConfig != nil {
+		wideEnabled = at.config.StrategyConfig.RiskControl.P47WideTrailingEnabled
 	}
-	return at.config.StrategyConfig.RiskControl.P47ExitMode &&
-		at.config.StrategyConfig.RiskControl.P47WideTrailingEnabled
+	at.configMu.RUnlock()
+	return (at.p47ExitModeEnabled() || (lc != nil && lc.ExitMode == store.LifecycleExitModeP47)) && wideEnabled
+}
+
+func (at *AutoTrader) p47TimeExitDurationForLifecycle(lc *store.PositionLifecycle) time.Duration {
+	if at != nil && lc != nil && strings.TrimSpace(lc.BucketID) != "" {
+		bucketID := strings.TrimSpace(lc.BucketID)
+		at.configMu.RLock()
+		if at.config.StrategyConfig != nil && len(at.config.StrategyConfig.CoinSource.Routes) > 0 {
+			if rcfg, ok := at.config.StrategyConfig.CoinSource.Routes[bucketID]; ok {
+				hours := rcfg.EffectiveTimeExitHours()
+				at.configMu.RUnlock()
+				if hours > 0 {
+					return time.Duration(hours * float64(time.Hour))
+				}
+				return at.p47TimeExitDuration()
+			}
+			for k, rcfg := range at.config.StrategyConfig.CoinSource.Routes {
+				if strings.EqualFold(strings.TrimSpace(k), bucketID) {
+					hours := rcfg.EffectiveTimeExitHours()
+					at.configMu.RUnlock()
+					if hours > 0 {
+						return time.Duration(hours * float64(time.Hour))
+					}
+					return at.p47TimeExitDuration()
+				}
+			}
+		}
+		at.configMu.RUnlock()
+	}
+	return at.p47TimeExitDuration()
 }
 
 func (at *AutoTrader) p47TimeExitDuration() time.Duration {
@@ -269,6 +302,67 @@ func (at *AutoTrader) isInFlightP47MakerIntent(id int64) bool {
 	return at.inFlightP47MakerIntents[id]
 }
 
+// isActiveRestingMakerLifecycle reports whether lc is an active in-flight or
+// persisted resting Post-Only maker entry intent that occupies a portfolio slot
+// and symbol exclusivity lock.
+func (at *AutoTrader) isActiveRestingMakerLifecycle(lc *store.PositionLifecycle) bool {
+	return lc != nil && lc.State == store.LifecycleStateIntent &&
+		(at.isInFlightP47MakerIntent(lc.ID) || strings.TrimSpace(lc.EntryOrderID) != "")
+}
+
+// activeRestingMakerCount returns the number of distinct normalized symbols
+// currently occupied by an active/resting Post-Only maker entry intent (either
+// in-memory in-flight or persisted with EntryOrderID != "" across restarts),
+// excluding excludeSymbol and any symbol already counted in live positions.
+func (at *AutoTrader) activeRestingMakerCount(excludeSymbol string, livePositionLists ...[]map[string]interface{}) int {
+	if at == nil {
+		return 0
+	}
+	excluded := make(map[string]bool)
+	if normEx := normalizedDecisionSymbol(excludeSymbol); normEx != "" {
+		excluded[normEx] = true
+	}
+	for _, positions := range livePositionLists {
+		for _, pos := range positions {
+			if pos == nil {
+				continue
+			}
+			rawSym, _ := pos["symbol"].(string)
+			normSym := normalizedDecisionSymbol(rawSym)
+			if normSym == "" {
+				continue
+			}
+			if findExistingPositionSide(rawSym, []map[string]interface{}{pos}) != "" {
+				excluded[normSym] = true
+			}
+		}
+	}
+
+	restingSyms := make(map[string]bool)
+	at.inFlightP47MakerMu.Lock()
+	for sym, slot := range at.inFlightP47MakerSymbols {
+		if sym != "" && slot.side != "" && !excluded[sym] {
+			restingSyms[sym] = true
+		}
+	}
+	at.inFlightP47MakerMu.Unlock()
+
+	if at.store != nil {
+		if active, err := at.store.Lifecycle().ListActiveByTrader(at.id); err == nil {
+			for _, lc := range active {
+				if !at.isActiveRestingMakerLifecycle(lc) {
+					continue
+				}
+				sym := normalizedDecisionSymbol(lc.Symbol)
+				if sym != "" && !excluded[sym] {
+					restingSyms[sym] = true
+				}
+			}
+		}
+	}
+	return len(restingSyms)
+}
+
 // pendingP47MakerIntentSide returns the lowercase side ("long" or "short") of
 // any active/resting P47 Post-Only maker entry intent on symbol, or "" if none.
 // It checks both in-memory in-flight maker entries and persisted resting maker
@@ -293,18 +387,16 @@ func (at *AutoTrader) pendingP47MakerIntentSide(symbol string) string {
 	if at.store != nil {
 		if active, err := at.store.Lifecycle().ListActiveByTrader(at.id); err == nil {
 			for _, lc := range active {
-				if lc == nil || lc.State != store.LifecycleStateIntent {
+				if !at.isActiveRestingMakerLifecycle(lc) {
 					continue
 				}
 				if normalizedDecisionSymbol(lc.Symbol) != normSym {
 					continue
 				}
-				if at.isInFlightP47MakerIntent(lc.ID) || strings.TrimSpace(lc.EntryOrderID) != "" {
-					if side := strings.ToLower(strings.TrimSpace(lc.Side)); side != "" {
-						return side
-					}
-					return "open"
+				if side := strings.ToLower(strings.TrimSpace(lc.Side)); side != "" {
+					return side
 				}
+				return "open"
 			}
 		}
 	}
@@ -313,11 +405,18 @@ func (at *AutoTrader) pendingP47MakerIntentSide(symbol string) string {
 
 // isP47Position reports whether symbol+side is governed by P47 right-tail exit
 // mode (either strategy p47_exit_mode is enabled or the position's persisted
-// lifecycle carries exit_mode == "p47").
+// open/intent lifecycle carries exit_mode == "p47").
 func (at *AutoTrader) isP47Position(symbol, side string) (*store.PositionLifecycle, bool) {
 	var lc *store.PositionLifecycle
 	if at != nil && at.store != nil {
-		lc, _ = at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), strings.ToUpper(side))
+		normSym := market.Normalize(symbol)
+		upperSide := strings.ToUpper(side)
+		lc, _ = at.store.Lifecycle().OpenBySymbolSide(at.id, normSym, upperSide)
+		if lc == nil {
+			if intent, err := at.store.Lifecycle().OldestOpenIntent(at.id, normSym, upperSide); err == nil && intent != nil {
+				lc = intent
+			}
+		}
 	}
 	if lc != nil && lc.ExitMode == store.LifecycleExitModeP47 {
 		return lc, true
@@ -518,6 +617,9 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 		if err := at.trader.SetStopLoss(decision.Symbol, posSide, filledQty, decision.StopLoss); err != nil {
 			return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory stop loss: %w", err))
 		}
+		if at.store != nil && intentID > 0 {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
+		}
 		if decision.TakeProfit > 0 {
 			if err := at.trader.SetTakeProfit(decision.Symbol, posSide, filledQty, decision.TakeProfit); err != nil {
 				return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty, fmt.Errorf("failed to set mandatory take profit: %w", err))
@@ -543,6 +645,9 @@ func (at *AutoTrader) finalizeP47OpenAfterFill(
 	if err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, sideLower, filledQty,
 			fmt.Errorf("failed to set mandatory P47 sized stop loss: %w", err))
+	}
+	if at.store != nil && intentID > 0 {
+		_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 	}
 	at.invalidateAccountCaches()
 
@@ -645,7 +750,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		at.orderMu.Unlock()
 		return err
 	}
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	if err := at.enforceMaxPositions(len(positions) + at.activeRestingMakerCount(decision.Symbol, positions)); err != nil {
 		at.orderMu.Unlock()
 		return err
 	}
@@ -709,6 +814,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 			_ = at.store.Lifecycle().UpdateRouteAttribution(intentID, decision.Route.BucketID, decision.Route.ShadowSignalID)
 		}
 	}
+	clientID := at.prepareLifecycleEntryClientID(intentID)
 	clearInFlight := at.registerInFlightP47Maker(intentID, decision.Symbol, sideLower)
 	defer clearInFlight()
 
@@ -716,7 +822,12 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 	logger.Infof("📤 [P47 Maker] SUBMIT %s %s (%s) qty=%.6f @ ref=%.6f leverage=%dx timeout=%s (GTX Post-Only)",
 		decision.Symbol, orderSide, posSide, quantity, entryRefPrice, decision.Leverage, timeout)
 
-	res, err := makerTrader.PlacePostOnlyOrder(decision.Symbol, orderSide, posSide, entryRefPrice, quantity, decision.Leverage)
+	var res *PostOnlyOrderResult
+	if cidMaker, ok := at.trader.(PostOnlyClientOrderTrader); ok {
+		res, err = cidMaker.PlacePostOnlyOrderWithClientID(decision.Symbol, orderSide, posSide, entryRefPrice, quantity, decision.Leverage, clientID)
+	} else {
+		res, err = makerTrader.PlacePostOnlyOrder(decision.Symbol, orderSide, posSide, entryRefPrice, quantity, decision.Leverage)
+	}
 	if err != nil {
 		if binance.IsPostOnlyRejectError(err) || errors.Is(err, ErrPostOnlyRejected) {
 			reason := fmt.Sprintf("post-only order rejected for %s %s @ %.6f (would cross book; signal abandoned, no taker fallback): %v",
@@ -727,11 +838,44 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 			at.orderMu.Unlock()
 			return &MakerEntryAbandonedError{Reason: reason, Cause: ErrPostOnlyRejected}
 		}
-		logger.Infof("❌ [P47 Maker] SUBMIT_ERROR %s %s @ %.6f: %v", decision.Symbol, posSide, entryRefPrice, err)
-		at.failLifecycleIntent(intentID, err.Error())
-		clearInFlight()
-		at.orderMu.Unlock()
-		return fmt.Errorf("failed to place P47 post-only order for %s: %w", decision.Symbol, err)
+		if recovered, ok := at.recoverEntryOrderByClientID(decision.Symbol, clientID, err); ok {
+			recID := strings.TrimSpace(fmt.Sprint(recovered["orderId"]))
+			if recID == "" || recID == "<nil>" || recID == "0" {
+				recID = ""
+			}
+			recPrice, _ := recovered["price"].(float64)
+			if recPrice <= 0 {
+				recPrice = entryRefPrice
+			}
+			recQty, _ := recovered["origQty"].(float64)
+			if recQty <= 0 {
+				recQty = quantity
+			}
+			recExecQty, _ := recovered["executedQty"].(float64)
+			recAvgPrice, _ := recovered["avgPrice"].(float64)
+			recStatus := strings.ToUpper(strings.TrimSpace(fmt.Sprint(recovered["status"])))
+			if recID != "" {
+				res = &PostOnlyOrderResult{
+					OrderID:      recID,
+					Symbol:       decision.Symbol,
+					Side:         orderSide,
+					PositionSide: posSide,
+					Price:        recPrice,
+					Quantity:     recQty,
+					ExecutedQty:  recExecQty,
+					AvgPrice:     recAvgPrice,
+					Status:       recStatus,
+				}
+				err = nil
+			}
+		}
+		if err != nil {
+			logger.Infof("❌ [P47 Maker] SUBMIT_ERROR %s %s @ %.6f: %v", decision.Symbol, posSide, entryRefPrice, err)
+			at.failLifecycleIntent(intentID, err.Error())
+			clearInFlight()
+			at.orderMu.Unlock()
+			return fmt.Errorf("failed to place P47 post-only order for %s: %w", decision.Symbol, err)
+		}
 	}
 	if res == nil || strings.TrimSpace(res.OrderID) == "" {
 		at.failLifecycleIntent(intentID, "empty post-only order ID")
@@ -871,6 +1015,43 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 	}
 
 	at.invalidateAccountCaches()
+
+	if !isTerminalStatus(curStatus) {
+		// Both CancelOrder attempts failed and the order remains non-terminal on
+		// the exchange: do NOT call failLifecycleIntent! Keep State = "intent"
+		// with EntryOrderID intact so reconcileP47RestingMakerIntents() retries
+		// cancellation on the next 1-minute monitor tick.
+		if execQty > 0 {
+			fillPrice := avgPrice
+			if fillPrice <= 0 {
+				fillPrice = entryRefPrice
+			}
+			acceptedQty := at.quantizeP47FilledQty(decision.Symbol, execQty)
+			if acceptedQty > 0 {
+				slPrice := computeP47FillAnchoredStop(decision.Action, fillPrice, stopDist, plannedSL)
+				if slPrice > 0 {
+					if at.p47ExitModeEnabledForDecision(decision) {
+						if slID, slErr := at.placeP47SizedStopLoss(decision.Symbol, posSide, acceptedQty, slPrice); slErr == nil {
+							if at.store != nil && intentID > 0 {
+								_ = at.store.Lifecycle().UpdateP47State(intentID, store.LifecycleExitModeP47, 0, slID, slPrice)
+								_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
+							}
+						}
+					} else {
+						if slErr := at.trader.SetStopLoss(decision.Symbol, posSide, acceptedQty, slPrice); slErr == nil {
+							if at.store != nil && intentID > 0 {
+								_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
+							}
+						}
+					}
+				}
+			}
+		}
+		logger.Warnf("⚠️ [P47 Maker] CANCEL_RETRY_QUEUED %s orderId=%s remains non-terminal (%s, executedQty=%.6f/%.6f) after timeout cancel attempts — retaining intent %d for 1m reconciler",
+			decision.Symbol, orderID, curStatus, execQty, quantity, intentID)
+		return fmt.Errorf("post-only order %s for %s %s timed out after %s and cancel failed (status=%s executedQty=%.6f); intent retained for 1m reconciler",
+			orderID, decision.Symbol, posSide, timeout, curStatus, execQty)
+	}
 
 	if execQty <= 0 {
 		if curStatus == "EXPIRED" || curStatus == "EXPIRED_IN_MATCH" || curStatus == "REJECTED" {
@@ -1100,12 +1281,21 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 
 	var lc *store.PositionLifecycle
 	if at.store != nil {
-		lc, _ = at.store.Lifecycle().OpenBySymbolSide(at.id, market.Normalize(symbol), posSide)
+		normSym := market.Normalize(symbol)
+		lc, _ = at.store.Lifecycle().OpenBySymbolSide(at.id, normSym, posSide)
+		if lc == nil {
+			if intent, err := at.store.Lifecycle().OldestOpenIntent(at.id, normSym, posSide); err == nil && intent != nil {
+				if at.isActiveRestingMakerLifecycle(intent) {
+					return
+				}
+				lc = intent
+			}
+		}
 	}
 
 	now := at.p47Now()
 	nowMs := now.UnixMilli()
-	timeExitDur := at.p47TimeExitDuration()
+	timeExitDur := at.p47TimeExitDurationForLifecycle(lc)
 
 	// 1. Resolve or derive time-exit deadline from fill time (restart safety).
 	var timeExitAtMs int64
@@ -1200,6 +1390,10 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 				}
 			}
 		}
+		if lc != nil && at.store != nil && !lc.StopConfirmed {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+			lc.StopConfirmed = true
+		}
 		if lc != nil && at.store != nil && (lc.SLOrderID != chosen.OrderID || lc.ExitMode != store.LifecycleExitModeP47) {
 			slToSave := lc.StopLoss
 			if slToSave <= 0 && chosen.StopPrice > 0 {
@@ -1240,7 +1434,9 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 				} else {
 					if lc != nil && at.store != nil {
 						_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, timeExitAtMs, slID, lc.StopLoss)
+						_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
 						lc.SLOrderID = slID
+						lc.StopConfirmed = true
 					}
 					logger.Infof("🛡️ [P47 Reconcile] Restored missing sized SL (id=%s) for %s %s qty=%.6f @ %.6f (entry=%.6f)",
 						slID, symbol, posSide, fQty, targetSL, fEntry)
@@ -1251,7 +1447,7 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 	}
 
 	// 4. Optional Wide Trailing (activate >= 2.0R, trail 1.0R) — default OFF.
-	if !at.p47WideTrailingEnabled() || lc == nil || lc.StopLoss <= 0 || markPrice <= 0 {
+	if !at.p47WideTrailingEnabledForLifecycle(lc) || lc == nil || lc.StopLoss <= 0 || markPrice <= 0 {
 		return
 	}
 	dec := evaluateP47WideTrail(p47WideTrailEval{
@@ -1291,6 +1487,9 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 			return
 		}
 	}
+	if at.store != nil {
+		_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
+	}
 	newSLID, slErr := at.placeP47SizedStopLoss(symbol, posSide, fQty, dec.NewStop)
 	if slErr != nil {
 		logger.Infof("🚨 [P47 Wide Trail] %s %s trailed stop placement failed (%v) — emergency closing", symbol, posSide, slErr)
@@ -1300,6 +1499,7 @@ func (at *AutoTrader) checkP47PositionExit(pos map[string]interface{}) {
 	if at.store != nil {
 		_ = at.store.Lifecycle().UpdateProtector(lc.ID, 2, dec.NewStop, math.Max(dec.PeakR, lc.ProtectorPeakR))
 		_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, timeExitAtMs, newSLID, lc.StopLoss)
+		_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
 	}
 	logger.Infof("🛡️ [P47 Wide Trail] %s %s stop ratcheted to %.6f (slOrderId=%s, peak=%.2fR)",
 		symbol, posSide, dec.NewStop, newSLID, dec.PeakR)
@@ -1336,8 +1536,11 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 		avgPrice, _ := stMap["avgPrice"].(float64)
 		age := now.Sub(lc.CreatedAt)
 
-		isTerminal := status == "FILLED" || status == "CANCELED" || status == "CANCELLED" ||
-			status == "EXPIRED" || status == "EXPIRED_IN_MATCH" || status == "REJECTED"
+		isTerminalMakerStatus := func(st string) bool {
+			return st == "FILLED" || st == "CANCELED" || st == "CANCELLED" ||
+				st == "EXPIRED" || st == "EXPIRED_IN_MATCH" || st == "REJECTED"
+		}
+		isTerminal := isTerminalMakerStatus(status)
 		if !isTerminal && age < timeout {
 			// Still within timeout window after restart: leave resting until filled or timed out.
 			continue
@@ -1345,11 +1548,14 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 
 		at.orderMu.Lock()
 		if !isTerminal {
+			var cancelErr error
 			if canceller, ok := at.trader.(PostOnlyEntryTrader); ok {
 				logger.Infof("⏱️ [P47 Reconcile] Cancelling expired resting maker order %s for %s (age=%s >= %s)",
 					lc.EntryOrderID, lc.Symbol, age.Round(time.Second), timeout)
-				_ = canceller.CancelOrder(lc.Symbol, lc.EntryOrderID)
+				cancelErr = canceller.CancelOrder(lc.Symbol, lc.EntryOrderID)
 				at.invalidateAccountCaches()
+			} else {
+				cancelErr = fmt.Errorf("trader %T does not support PostOnlyEntryTrader.CancelOrder", at.trader)
 			}
 			if stAfter, err2 := at.trader.GetOrderStatus(lc.Symbol, lc.EntryOrderID); err2 == nil && stAfter != nil {
 				status = strings.ToUpper(strings.TrimSpace(fmt.Sprint(stAfter["status"])))
@@ -1360,6 +1566,48 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 					avgPrice = na
 				}
 			}
+			if !isTerminalMakerStatus(status) && cancelErr == nil {
+				status = "CANCELED"
+			}
+			isTerminal = isTerminalMakerStatus(status)
+		}
+
+		if !isTerminal {
+			// CancelOrder failed again: retain State = "intent" so the next 1m
+			// tick retries cancellation, while ensuring any partial fill is SL-covered.
+			if execQty > 0 {
+				fillPrice := avgPrice
+				if fillPrice <= 0 {
+					fillPrice = lc.PlannedEntryPrice
+				}
+				sideLower := strings.ToLower(lc.Side)
+				action := "open_long"
+				if sideLower == "short" {
+					action = "open_short"
+				}
+				acceptedQty := at.quantizeP47FilledQty(lc.Symbol, execQty)
+				stopDist := resolveP47StopDist(action, lc.PlannedEntryPrice, lc.StopLoss, 0)
+				slPrice := computeP47FillAnchoredStop(action, fillPrice, stopDist, lc.StopLoss)
+				if acceptedQty > 0 && slPrice > 0 {
+					if openOrders, oErr := at.trader.GetOpenOrders(lc.Symbol); oErr == nil {
+						matches := matchingP47StopOrders(openOrders, lc.Side)
+						if len(matches) == 0 {
+							if lc.ExitMode == store.LifecycleExitModeP47 || at.p47ExitModeEnabled() {
+								if placedID, pErr := at.placeP47SizedStopLoss(lc.Symbol, lc.Side, acceptedQty, slPrice); pErr == nil {
+									_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, 0, placedID, slPrice)
+									_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+								}
+							} else if sErr := at.trader.SetStopLoss(lc.Symbol, lc.Side, acceptedQty, slPrice); sErr == nil {
+								_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+							}
+						}
+					}
+				}
+			}
+			at.orderMu.Unlock()
+			logger.Warnf("⚠️ [P47 Reconcile] Expired maker order %s for %s still non-terminal (%s, executedQty=%.6f); keeping intent %d for next tick cancel retry",
+				lc.EntryOrderID, lc.Symbol, status, execQty, lc.ID)
+			continue
 		}
 
 		if execQty <= 0 {
@@ -1393,24 +1641,46 @@ func (at *AutoTrader) reconcileP47RestingMakerIntents() {
 			continue
 		}
 
+		p47Exit := lc.ExitMode == store.LifecycleExitModeP47 || at.p47ExitModeEnabled()
 		stopDist := resolveP47StopDist(action, lc.PlannedEntryPrice, lc.StopLoss, 0)
 		slPrice := computeP47FillAnchoredStop(action, fillPrice, stopDist, lc.StopLoss)
 		fillTimeMs := lc.CreatedAt.UTC().UnixMilli()
-		timeExitAtMs := fillTimeMs + at.p47TimeExitDuration().Milliseconds()
+		timeExitAtMs := fillTimeMs + at.p47TimeExitDurationForLifecycle(lc).Milliseconds()
 
-		// Check if an exchange SL already exists before placing one.
+		// Check if an exchange SL already exists before placing one (re-sizing if partial fill grew).
 		slOrderID := lc.SLOrderID
+		slConfirmed := false
 		if openOrders, oErr := at.trader.GetOpenOrders(lc.Symbol); oErr == nil {
-			if matches := matchingP47StopOrders(openOrders, lc.Side); len(matches) > 0 {
+			matches := matchingP47StopOrders(openOrders, lc.Side)
+			if len(matches) > 0 && (matches[0].Quantity <= 0 || math.Abs(matches[0].Quantity-acceptedQty) <= 1e-6) {
 				slOrderID = matches[0].OrderID
-			} else if slPrice > 0 {
-				if placedID, pErr := at.placeP47SizedStopLoss(lc.Symbol, lc.Side, acceptedQty, slPrice); pErr == nil {
-					slOrderID = placedID
+				slConfirmed = true
+			} else {
+				if len(matches) > 0 {
+					_ = at.cancelP47StopOrdersForSide(lc.Symbol, lc.Side)
+				}
+				if slPrice > 0 {
+					if p47Exit {
+						if placedID, pErr := at.placeP47SizedStopLoss(lc.Symbol, lc.Side, acceptedQty, slPrice); pErr == nil {
+							slOrderID = placedID
+							slConfirmed = true
+						}
+					} else if sErr := at.trader.SetStopLoss(lc.Symbol, lc.Side, acceptedQty, slPrice); sErr == nil {
+						slConfirmed = true
+					}
 				}
 			}
 		}
+		if !p47Exit && lc.TakeProfit > 0 {
+			_ = at.trader.SetTakeProfit(lc.Symbol, lc.Side, acceptedQty, lc.TakeProfit)
+		}
 		_ = at.store.Lifecycle().MarkFilled(lc.ID, 0, fillPrice, acceptedQty, fillTimeMs, lc.EntryOrderID)
-		_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, timeExitAtMs, slOrderID, slPrice)
+		if p47Exit {
+			_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, timeExitAtMs, slOrderID, slPrice)
+		}
+		if slConfirmed {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+		}
 		at.orderMu.Unlock()
 
 		notify.Emit(notify.Event{

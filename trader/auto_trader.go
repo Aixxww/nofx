@@ -222,6 +222,11 @@ type AutoTrader struct {
 	// eliminating the 30s OrderSync blind window for discretionary 4h re-entry cooldowns.
 	lastClosedAtMu sync.RWMutex
 	lastClosedAt   map[string]time.Time
+
+	// Deduplicates [CRITICAL][NAKED-ADOPTED-POSITION] monitor alerts per live
+	// adopted/unplanned position slot so logs/Telegram are not spammed every 1m.
+	nakedAdoptedAlertMu   sync.Mutex
+	nakedAdoptedAlertSeen map[string]bool
 }
 
 // NewAutoTrader creates an automatic trader

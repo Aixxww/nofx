@@ -146,3 +146,71 @@ func TestPlacePostOnlyOrderReject5022AndImmediateExpire(t *testing.T) {
 		t.Fatalf("orderHits = %d, want 2", orderHits)
 	}
 }
+
+func TestClientOrderIDPropagationAndGetOrderByClientID(t *testing.T) {
+	var postClientIDs []string
+	var getOrigClientID string
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/fapi/v1/exchangeInfo":
+			fmt.Fprint(w, testExchangeInfoSOL)
+		case "/fapi/v1/leverage":
+			fmt.Fprint(w, `{"leverage":5,"maxNotionalValue":"1000000","symbol":"SOLUSDT"}`)
+		case "/fapi/v1/allOpenOrders":
+			fmt.Fprint(w, `{"code":200,"msg":"The operation of cancel all open order is done."}`)
+		case "/fapi/v1/algoOpenOrders":
+			fmt.Fprint(w, `{"code":200,"msg":"success"}`)
+		case "/fapi/v2/positionRisk":
+			fmt.Fprint(w, `[]`)
+		case "/fapi/v1/ticker/price":
+			fmt.Fprint(w, `{"symbol":"SOLUSDT","price":"150.00","time":1700000000000}`)
+		case "/fapi/v1/order":
+			if r.Method == http.MethodGet {
+				getOrigClientID = r.URL.Query().Get("origClientOrderId")
+				if getOrigClientID == "" {
+					getOrigClientID = r.Form.Get("origClientOrderId")
+				}
+				fmt.Fprintf(w, `{"orderId":9301,"clientOrderId":%q,"symbol":"SOLUSDT","price":"150.00","origQty":"1.5","executedQty":"1.5","avgPrice":"149.95","status":"FILLED","type":"MARKET","side":"BUY","positionSide":"LONG"}`, getOrigClientID)
+				return
+			}
+			cid := r.Form.Get("newClientOrderId")
+			postClientIDs = append(postClientIDs, cid)
+			fmt.Fprintf(w, `{"orderId":9301,"clientOrderId":%q,"symbol":"SOLUSDT","price":"150.00","origQty":"1.5","executedQty":"1.5","avgPrice":"149.95","status":"FILLED","type":%q,"side":%q,"positionSide":%q}`,
+				cid, r.Form.Get("type"), r.Form.Get("side"), r.Form.Get("positionSide"))
+		default:
+			t.Errorf("unexpected endpoint %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer s.Close()
+
+	b := NewExecutionTrader("test-key", "test-secret", "")
+	b.client.BaseURL = s.URL
+	b.client.HTTPClient = s.Client()
+
+	wantMktCID := "nflc42_1797334800000"
+	if _, err := b.OpenLongWithClientID("SOLUSDT", 1.5, 5, wantMktCID); err != nil {
+		t.Fatalf("OpenLongWithClientID: %v", err)
+	}
+	wantMakerCID := "nflc43_1797334801000"
+	if _, err := b.PlacePostOnlyOrderWithClientID("SOLUSDT", "BUY", "LONG", 150.00, 1.5, 5, wantMakerCID); err != nil {
+		t.Fatalf("PlacePostOnlyOrderWithClientID: %v", err)
+	}
+	// Fallback when unset uses getBrOrderID() ("nf...")
+	if _, err := b.OpenShort("SOLUSDT", 1.5, 5); err != nil {
+		t.Fatalf("OpenShort fallback: %v", err)
+	}
+	if len(postClientIDs) != 3 || postClientIDs[0] != wantMktCID || postClientIDs[1] != wantMakerCID || len(postClientIDs[2]) == 0 || postClientIDs[2] == wantMktCID {
+		t.Fatalf("unexpected posted newClientOrderId sequence: %v", postClientIDs)
+	}
+
+	got, err := b.GetOrderByClientID("SOLUSDT", wantMktCID)
+	if err != nil {
+		t.Fatalf("GetOrderByClientID: %v", err)
+	}
+	if getOrigClientID != wantMktCID || got["orderId"] != int64(9301) || got["status"] != "FILLED" || got["executedQty"] != 1.5 {
+		t.Fatalf("unexpected GetOrderByClientID response: origCID=%q got=%+v", getOrigClientID, got)
+	}
+}

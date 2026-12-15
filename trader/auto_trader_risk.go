@@ -70,7 +70,11 @@ func (at *AutoTrader) checkPositionDrawdown() {
 	// newly filled intents are open before peak persistence and any
 	// closed row clears its stale peakPnLCache entry first.
 	at.syncLifecycles(positions)
-	at.reconcileP47RestingMakerIntents()
+	if at.store != nil {
+		at.reconcileP47RestingMakerIntents()
+	}
+
+	at.pruneNakedAdoptedAlerts(positions)
 
 	// P44/P45 shadow and partial-guard housekeeping (audit F-11, D-09):
 	// prune whenever any tracked map has entries/exceeds bounds, even
@@ -142,6 +146,15 @@ func (at *AutoTrader) checkPositionDrawdown() {
 		// underwater markPrice.
 		if peakImproved && currentPnLPct > 0 {
 			at.persistLifecyclePeak(symbol, side, currentPnLPct, pricePnLPct, markPrice)
+		}
+
+		// Universal 1-minute StopConfirmed SL watchdog (C-F01 / P1-T8):
+		// heals naked Stage==0 / unconfirmed intent positions (restoring SL or
+		// emergency-closing if mark already breached activeStop) and emits a
+		// deduplicated [CRITICAL][NAKED-ADOPTED-POSITION] alert for manual/adopted
+		// positions missing an exchange stop without auto-closing them.
+		if at.enforcePositionProtectionWatchdog(symbol, side, markPrice) {
+			continue
 		}
 
 		// P47 right-tail exit mode: no +1R partial, no P44 protector, no P45
@@ -273,6 +286,194 @@ func (at *AutoTrader) emergencyClosePosition(symbol, side string) error {
 	at.invalidateAccountCaches()
 	at.recordFullClose(symbol, side, at.p47Now())
 	return nil
+}
+
+func (at *AutoTrader) resolveWatchdogLifecycle(symbol, side string) (lc *store.PositionLifecycle, activeRestingMaker bool) {
+	if at == nil || at.store == nil {
+		return nil, false
+	}
+	normSym := market.Normalize(symbol)
+	posSide := strings.ToUpper(strings.TrimSpace(side))
+	lc, _ = at.store.Lifecycle().OpenBySymbolSide(at.id, normSym, posSide)
+	if lc != nil {
+		return lc, false
+	}
+	intent, _ := at.store.Lifecycle().OldestOpenIntent(at.id, normSym, posSide)
+	if intent != nil {
+		if at.isActiveRestingMakerLifecycle(intent) {
+			return nil, true
+		}
+		return intent, false
+	}
+	return nil, false
+}
+
+func (at *AutoTrader) pruneNakedAdoptedAlerts(positions []map[string]interface{}) {
+	if at == nil {
+		return
+	}
+	at.nakedAdoptedAlertMu.Lock()
+	defer at.nakedAdoptedAlertMu.Unlock()
+	if len(at.nakedAdoptedAlertSeen) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(positions))
+	for _, pos := range positions {
+		sym, _ := pos["symbol"].(string)
+		sd, _ := pos["side"].(string)
+		if sym != "" && sd != "" {
+			live[market.Normalize(sym)+"|"+strings.ToUpper(strings.TrimSpace(sd))] = true
+		}
+	}
+	for k := range at.nakedAdoptedAlertSeen {
+		if !live[k] {
+			delete(at.nakedAdoptedAlertSeen, k)
+		}
+	}
+}
+
+// enforcePositionProtectionWatchdog verifies exchange SL coverage on the 1m
+// monitor tick before P47/P44/P45/drawdown branches. Returns true when the
+// position was emergency-closed (or found already flat) so callers skip the
+// remaining per-position checks on this tick.
+func (at *AutoTrader) enforcePositionProtectionWatchdog(symbol, side string, markPrice float64) bool {
+	if at == nil || at.trader == nil {
+		return false
+	}
+	sideLower := strings.ToLower(strings.TrimSpace(side))
+	posSide := strings.ToUpper(sideLower)
+	isLong := sideLower == "long"
+
+	lc, activeRestingMaker := at.resolveWatchdogLifecycle(symbol, side)
+	if activeRestingMaker {
+		return false
+	}
+
+	if lc != nil && lc.Origin == store.LifecycleOriginIntent && lc.StopLoss > 0 {
+		if lc.StopConfirmed {
+			return false
+		}
+
+		at.orderMu.Lock()
+		defer at.orderMu.Unlock()
+
+		_, fMark, fQty, found, ferr := at.findFreshPosition(symbol, sideLower)
+		if ferr != nil {
+			logger.Infof("⚠️ [SL Watchdog] %s %s fresh position check failed: %v (will retry next tick)", symbol, posSide, ferr)
+			return false
+		}
+		if !found || fQty <= 0 {
+			at.ClearPeakPnLCache(symbol, sideLower)
+			return true
+		}
+
+		lcFresh, restingNow := at.resolveWatchdogLifecycle(symbol, side)
+		if restingNow {
+			return false
+		}
+		if lcFresh != nil {
+			lc = lcFresh
+		}
+		if lc == nil || lc.Origin != store.LifecycleOriginIntent || lc.StopLoss <= 0 || lc.StopConfirmed {
+			return false
+		}
+
+		openOrders, oErr := at.trader.GetOpenOrders(symbol)
+		if oErr != nil {
+			logger.Infof("⚠️ [SL Watchdog] %s %s open-order check failed: %v (keeping StopConfirmed=false)", symbol, posSide, oErr)
+			return false
+		}
+		matches := matchingP47StopOrders(openOrders, posSide)
+		if len(matches) > 0 {
+			if at.store != nil {
+				_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+			}
+			lc.StopConfirmed = true
+			return false
+		}
+
+		activeStop := lc.StopLoss
+		if lc.ProtectorStopPrice > 0 {
+			activeStop = lc.ProtectorStopPrice
+		}
+		refMark := markPrice
+		if fMark > 0 {
+			refMark = fMark
+		}
+		breached := (isLong && refMark > 0 && refMark <= activeStop) || (!isLong && refMark > 0 && refMark >= activeStop)
+		if breached {
+			logger.Infof("🚨 [SL Watchdog] %s %s unconfirmed stop missing on exchange and mark %.6f breached activeStop %.6f — emergency closing",
+				symbol, posSide, refMark, activeStop)
+			if cerr := at.emergencyClosePositionAndVerify(symbol, sideLower, 0); cerr != nil {
+				logger.Infof("❌ [SL Watchdog] %s %s emergency close failed: %v (will retry next tick)", symbol, posSide, cerr)
+				return false
+			}
+			at.recordFullClose(symbol, sideLower, at.p47Now())
+			if at.store != nil {
+				_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+			}
+			return true
+		}
+
+		p47Active := lc.ExitMode == store.LifecycleExitModeP47 || at.p47ExitModeEnabled()
+		if p47Active {
+			slID, slErr := at.placeP47SizedStopLoss(symbol, posSide, fQty, activeStop)
+			if slErr != nil {
+				logger.Infof("⚠️ [SL Watchdog] %s %s failed to restore P47 sized SL @ %.6f: %v", symbol, posSide, activeStop, slErr)
+				return false
+			}
+			if at.store != nil {
+				_ = at.store.Lifecycle().UpdateP47State(lc.ID, store.LifecycleExitModeP47, lc.TimeExitAt, slID, lc.StopLoss)
+				_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+			}
+			lc.StopConfirmed = true
+			logger.Infof("🛡️ [SL Watchdog] Restored missing P47 sized SL (id=%s) for %s %s qty=%.6f @ %.6f",
+				slID, symbol, posSide, fQty, activeStop)
+			return false
+		}
+
+		if slErr := at.trader.SetStopLoss(symbol, posSide, fQty, activeStop); slErr != nil {
+			logger.Infof("⚠️ [SL Watchdog] %s %s failed to restore SL @ %.6f: %v", symbol, posSide, activeStop, slErr)
+			return false
+		}
+		if at.store != nil {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
+		}
+		lc.StopConfirmed = true
+		logger.Infof("🛡️ [SL Watchdog] Restored missing exchange SL for %s %s qty=%.6f @ %.6f (stage=%d)",
+			symbol, posSide, fQty, activeStop, lc.ProtectorStage)
+		return false
+	}
+
+	// lc == nil || lc.Origin == "adopted" || lc.StopLoss <= 0:
+	// Verify exchange stop-loss and emit a deduplicated critical log alert when missing
+	// (hooked to Telegram in P1-T10; never auto-close manual/adopted trades by default).
+	_, hasStop, oErr := at.hasExchangeStopLoss(symbol, side)
+	if oErr != nil {
+		return false
+	}
+	dedupKey := market.Normalize(symbol) + "|" + posSide
+	at.nakedAdoptedAlertMu.Lock()
+	defer at.nakedAdoptedAlertMu.Unlock()
+	if hasStop {
+		delete(at.nakedAdoptedAlertSeen, dedupKey)
+		return false
+	}
+	if at.nakedAdoptedAlertSeen == nil {
+		at.nakedAdoptedAlertSeen = make(map[string]bool)
+	}
+	if !at.nakedAdoptedAlertSeen[dedupKey] {
+		at.nakedAdoptedAlertSeen[dedupKey] = true
+		origin := "none"
+		var lcID int64
+		if lc != nil {
+			origin = lc.Origin
+			lcID = lc.ID
+		}
+		at.logErrorf("[CRITICAL][NAKED-ADOPTED-POSITION] %s %s (origin=%s lifecycle_id=%d mark=%.6f) has NO working exchange stop-loss order (alert-only; manual/adopted trades are not auto-closed)",
+			symbol, posSide, origin, lcID, markPrice)
+	}
+	return false
 }
 
 // GetPeakPnLCache gets peak profit cache

@@ -15,9 +15,12 @@ type (
 	LimitOrderRequest   = types.LimitOrderRequest
 	LimitOrderResult    = types.LimitOrderResult
 	GridTrader          = types.GridTrader
-	PostOnlyOrderResult = types.PostOnlyOrderResult
-	PostOnlyEntryTrader = types.PostOnlyEntryTrader
-	SizedStopLossTrader = types.SizedStopLossTrader
+	PostOnlyOrderResult       = types.PostOnlyOrderResult
+	PostOnlyEntryTrader       = types.PostOnlyEntryTrader
+	SizedStopLossTrader       = types.SizedStopLossTrader
+	EntryClientOrderTrader    = types.EntryClientOrderTrader
+	PostOnlyClientOrderTrader = types.PostOnlyClientOrderTrader
+	ClientIDOrderLookupTrader = types.ClientIDOrderLookupTrader
 )
 
 var ErrPostOnlyRejected = types.ErrPostOnlyRejected

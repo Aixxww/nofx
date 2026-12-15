@@ -1,12 +1,15 @@
 package trader
 
 import (
+	"errors"
 	"fmt"
 	"nofx/kernel"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/notify"
 	"nofx/store"
+	"nofx/trader/binance"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +31,77 @@ const (
 // fetchOrderMarketDataFunc is indirection for execution-path unit tests;
 // defaults to market.GetWithExchange.
 var fetchOrderMarketDataFunc = market.GetWithExchange
+
+// formatLifecycleEntryClientID builds a deterministic <=32-char clientOrderId
+// bound to a persisted lifecycle intent.
+func formatLifecycleEntryClientID(intentID, nowMs int64) string {
+	clientID := fmt.Sprintf("nflc%d_%d", intentID, nowMs)
+	if len(clientID) > 32 {
+		clientID = clientID[:32]
+	}
+	return clientID
+}
+
+// prepareLifecycleEntryClientID generates and persists EntryClientID on the
+// lifecycle intent BEFORE submitting the entry order to the exchange.
+func (at *AutoTrader) prepareLifecycleEntryClientID(intentID int64) string {
+	nowMs := at.p47Now().UnixMilli()
+	clientID := formatLifecycleEntryClientID(intentID, nowMs)
+	if intentID > 0 && at.store != nil {
+		if err := at.store.Lifecycle().UpdateEntryClientID(intentID, clientID); err != nil {
+			at.logWarnf("⚠ Failed to persist entry_client_id %s on lifecycle %d: %v", clientID, intentID, err)
+		}
+	}
+	return clientID
+}
+
+// recoverEntryOrderByClientID queries GetOrderByClientID when an entry order
+// submission fails with a non-business transport/timeout error. Returns the
+// recovered order map and true if the exchange accepted the order.
+func (at *AutoTrader) recoverEntryOrderByClientID(symbol, clientID string, submitErr error) (map[string]interface{}, bool) {
+	if at == nil || at.trader == nil || strings.TrimSpace(clientID) == "" || submitErr == nil {
+		return nil, false
+	}
+	if binance.IsDeterministicEntryRejectError(submitErr) || errors.Is(submitErr, ErrPostOnlyRejected) {
+		return nil, false
+	}
+	lookupTrader, ok := at.trader.(ClientIDOrderLookupTrader)
+	if !ok {
+		return nil, false
+	}
+	recovered, lookupErr := lookupTrader.GetOrderByClientID(symbol, clientID)
+	if lookupErr != nil || recovered == nil {
+		return nil, false
+	}
+	status := strings.ToUpper(strings.TrimSpace(fmt.Sprint(recovered["status"])))
+	switch status {
+	case "NEW", "PARTIALLY_FILLED", "FILLED":
+		logger.Warnf("🔄 [Entry Recovery] %s submit returned ambiguous error (%v), but clientOrderId=%s was accepted on exchange (orderId=%v status=%s executedQty=%v) — continuing open flow",
+			symbol, submitErr, clientID, recovered["orderId"], status, recovered["executedQty"])
+		return recovered, true
+	default:
+		if eq, ok := recovered["executedQty"].(float64); ok && eq > 0 {
+			logger.Warnf("🔄 [Entry Recovery] %s submit returned ambiguous error (%v), and clientOrderId=%s partially filled before %s (orderId=%v executedQty=%.6f) — continuing open flow",
+				symbol, submitErr, clientID, status, recovered["orderId"], eq)
+			return recovered, true
+		}
+		return nil, false
+	}
+}
+
+func parseActionOrderID(raw interface{}) (int64, bool) {
+	switch v := raw.(type) {
+	case int64:
+		return v, v > 0
+	case int:
+		return int64(v), v > 0
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && parsed > 0 {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
 
 // executeDecisionWithRecord executes AI decision and records detailed information
 func (at *AutoTrader) executeDecisionWithRecord(decision *kernel.Decision, actionRecord *store.DecisionAction) error {
@@ -167,8 +241,8 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		return err
 	}
 
-	// [CODE ENFORCED] Check max positions limit
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	// [CODE ENFORCED] Check max positions limit (including active resting maker intents)
+	if err := at.enforceMaxPositions(len(positions) + at.activeRestingMakerCount(decision.Symbol, positions)); err != nil {
 		return err
 	}
 
@@ -271,27 +345,46 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 		}
 	}
 
+	clientID := at.prepareLifecycleEntryClientID(intentID)
+
 	// Open position
-	order, err := at.trader.OpenLong(decision.Symbol, quantity, decision.Leverage)
+	var order map[string]interface{}
+	if cidTrader, ok := at.trader.(EntryClientOrderTrader); ok {
+		order, err = cidTrader.OpenLongWithClientID(decision.Symbol, quantity, decision.Leverage, clientID)
+	} else {
+		order, err = at.trader.OpenLong(decision.Symbol, quantity, decision.Leverage)
+	}
 	if err != nil {
-		at.failLifecycleIntent(intentID, err.Error())
-		return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
+		if recovered, ok := at.recoverEntryOrderByClientID(decision.Symbol, clientID, err); ok {
+			order = recovered
+			err = nil
+			if eq, ok := order["executedQty"].(float64); ok && eq > 0 {
+				quantity = eq
+				actionRecord.Quantity = eq
+			}
+			if ap, ok := order["avgPrice"].(float64); ok && ap > 0 {
+				actionRecord.Price = ap
+			}
+		} else {
+			at.failLifecycleIntent(intentID, err.Error())
+			return fmt.Errorf("failed to open long position for %s: %w", decision.Symbol, err)
+		}
 	}
 	at.invalidateAccountCaches()
 
 	// Record order ID
-	if orderID, ok := order["orderId"].(int64); ok {
+	if orderID, ok := parseActionOrderID(order["orderId"]); ok {
 		actionRecord.OrderID = orderID
 	}
 
 	logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
 
 	// Record order to database and poll for confirmation
-	at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+	at.recordAndConfirmOrder(order, decision.Symbol, "open_long", quantity, actionRecord.Price, decision.Leverage, 0)
 	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
 	if p47Exit {
-		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "long", quantity, marketData.CurrentPrice)
+		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "long", quantity, actionRecord.Price)
 		actionRecord.Quantity = filledQty
 		actionRecord.Price = fillPrice
 		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
@@ -304,6 +397,9 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 	// Keep a protective stop and take-profit on the exchange.
 	if err := at.trader.SetStopLoss(decision.Symbol, "LONG", quantity, decision.StopLoss); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "long", quantity, fmt.Errorf("failed to set mandatory stop loss: %w", err))
+	}
+	if intentID > 0 && at.store != nil {
+		_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 	}
 	if err := at.trader.SetTakeProfit(decision.Symbol, "LONG", quantity, decision.TakeProfit); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "long", quantity, fmt.Errorf("failed to set mandatory take profit: %w", err))
@@ -327,8 +423,8 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		return err
 	}
 
-	// [CODE ENFORCED] Check max positions limit
-	if err := at.enforceMaxPositions(len(positions)); err != nil {
+	// [CODE ENFORCED] Check max positions limit (including active resting maker intents)
+	if err := at.enforceMaxPositions(len(positions) + at.activeRestingMakerCount(decision.Symbol, positions)); err != nil {
 		return err
 	}
 
@@ -431,27 +527,46 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 		}
 	}
 
+	clientID := at.prepareLifecycleEntryClientID(intentID)
+
 	// Open position
-	order, err := at.trader.OpenShort(decision.Symbol, quantity, decision.Leverage)
+	var order map[string]interface{}
+	if cidTrader, ok := at.trader.(EntryClientOrderTrader); ok {
+		order, err = cidTrader.OpenShortWithClientID(decision.Symbol, quantity, decision.Leverage, clientID)
+	} else {
+		order, err = at.trader.OpenShort(decision.Symbol, quantity, decision.Leverage)
+	}
 	if err != nil {
-		at.failLifecycleIntent(intentID, err.Error())
-		return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
+		if recovered, ok := at.recoverEntryOrderByClientID(decision.Symbol, clientID, err); ok {
+			order = recovered
+			err = nil
+			if eq, ok := order["executedQty"].(float64); ok && eq > 0 {
+				quantity = eq
+				actionRecord.Quantity = eq
+			}
+			if ap, ok := order["avgPrice"].(float64); ok && ap > 0 {
+				actionRecord.Price = ap
+			}
+		} else {
+			at.failLifecycleIntent(intentID, err.Error())
+			return fmt.Errorf("failed to open short position for %s: %w", decision.Symbol, err)
+		}
 	}
 	at.invalidateAccountCaches()
 
 	// Record order ID
-	if orderID, ok := order["orderId"].(int64); ok {
+	if orderID, ok := parseActionOrderID(order["orderId"]); ok {
 		actionRecord.OrderID = orderID
 	}
 
 	logger.Infof("  ✓ Position opened successfully, order ID: %v, quantity: %.4f", order["orderId"], quantity)
 
 	// Record order to database and poll for confirmation
-	at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, marketData.CurrentPrice, decision.Leverage, 0)
+	at.recordAndConfirmOrder(order, decision.Symbol, "open_short", quantity, actionRecord.Price, decision.Leverage, 0)
 	at.commitOpenCooldownAndQuota(decision, at.p47Now())
 
 	if p47Exit {
-		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "short", quantity, marketData.CurrentPrice)
+		filledQty, fillPrice, orderIDStr := at.confirmMarketFill(order, decision.Symbol, "short", quantity, actionRecord.Price)
 		actionRecord.Quantity = filledQty
 		actionRecord.Price = fillPrice
 		return at.finalizeP47OpenAfterFill(intentID, orderIDStr, decision, fillPrice, filledQty, at.p47Now())
@@ -464,6 +579,9 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 	// Keep a protective stop and take-profit on the exchange.
 	if err := at.trader.SetStopLoss(decision.Symbol, "SHORT", quantity, decision.StopLoss); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "short", quantity, fmt.Errorf("failed to set mandatory stop loss: %w", err))
+	}
+	if intentID > 0 && at.store != nil {
+		_ = at.store.Lifecycle().UpdateStopConfirmed(intentID, true)
 	}
 	if err := at.trader.SetTakeProfit(decision.Symbol, "SHORT", quantity, decision.TakeProfit); err != nil {
 		return at.closeUnprotectedPosition(decision.Symbol, "short", quantity, fmt.Errorf("failed to set mandatory take profit: %w", err))

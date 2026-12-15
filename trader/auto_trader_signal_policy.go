@@ -39,7 +39,7 @@ func validateProtectionPrices(action string, marketPrice, stopLoss, takeProfit f
 
 func (at *AutoTrader) closeUnprotectedPosition(symbol, side string, quantity float64, protectionErr error) error {
 	logger.Infof("  🚨 %v; emergency-closing %s %s", protectionErr, symbol, side)
-	if closeErr := at.emergencyClosePositionAndVerify(symbol, side, quantity); closeErr != nil {
+	if closeErr := at.emergencyClosePositionAndVerify(symbol, side, 0); closeErr != nil {
 		return fmt.Errorf("%w; emergency close failed: %v", protectionErr, closeErr)
 	}
 	return fmt.Errorf("%w; opened position was emergency-closed", protectionErr)
@@ -74,13 +74,17 @@ func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quant
 		} else {
 			return fmt.Errorf("unknown position direction: %s", side)
 		}
-		if err != nil {
+		alreadyFlatErr := err != nil && quantity == 0 &&
+			strings.Contains(strings.ToLower(err.Error()), "no "+strings.ToLower(side)+" position found")
+		if err != nil && !alreadyFlatErr {
 			lastErr = err
 		} else {
-			at.registerSystemCloseOrderResult(order, symbol, closeAction)
-			positions, err := getFreshPositions(at.trader)
-			if err != nil {
-				lastErr = fmt.Errorf("verify flat position: %w", err)
+			if err == nil {
+				at.registerSystemCloseOrderResult(order, symbol, closeAction)
+			}
+			positions, posErr := getFreshPositions(at.trader)
+			if posErr != nil {
+				lastErr = fmt.Errorf("verify flat position: %w", posErr)
 			} else {
 				residual := false
 				for _, pos := range positions {
@@ -104,7 +108,11 @@ func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quant
 					at.ClearPeakPnLCache(symbol, strings.ToLower(side))
 					return nil
 				}
-				lastErr = fmt.Errorf("residual %s position remains after close attempt %d", side, attempt)
+				if err != nil {
+					lastErr = err
+				} else {
+					lastErr = fmt.Errorf("residual %s position remains after close attempt %d", side, attempt)
+				}
 			}
 		}
 	}

@@ -19,8 +19,25 @@ import (
 // cancelling anything (D-04: the prior working stop is still intact).
 var ErrStopListFailed = errors.New("failed to list open stop orders")
 
+func resolveEntryClientOrderID(clientID string) string {
+	cid := strings.TrimSpace(clientID)
+	if cid == "" {
+		return getBrOrderID()
+	}
+	if len(cid) > 32 {
+		cid = cid[:32]
+	}
+	return cid
+}
+
 // OpenLong opens a long position
 func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) (map[string]interface{}, error) {
+	return t.OpenLongWithClientID(symbol, quantity, leverage, "")
+}
+
+// OpenLongWithClientID opens a long position using a caller-supplied deterministic
+// clientOrderId (falling back to getBrOrderID() only when clientID is empty).
+func (t *FuturesTrader) OpenLongWithClientID(symbol string, quantity float64, leverage int, clientID string) (map[string]interface{}, error) {
 	// First cancel all pending orders for this symbol (clean up old stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
 		logger.Infof("  ⚠ Failed to cancel old pending orders (may not have any): %v", err)
@@ -50,14 +67,15 @@ func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) 
 		return nil, err
 	}
 
-	// Create market buy order (using br ID)
+	// Create market buy order (deterministic lifecycle clientOrderId when provided)
+	effectiveClientID := resolveEntryClientOrderID(clientID)
 	order, err := t.client.NewCreateOrderService().
 		Symbol(symbol).
 		Side(futures.SideTypeBuy).
 		PositionSide(futures.PositionSideTypeLong).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
-		NewClientOrderID(getBrOrderID()).
+		NewClientOrderID(effectiveClientID).
 		Do(context.Background())
 
 	if err != nil {
@@ -71,6 +89,7 @@ func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) 
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
+	result["clientOrderId"] = order.ClientOrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
 	return result, nil
@@ -78,6 +97,12 @@ func (t *FuturesTrader) OpenLong(symbol string, quantity float64, leverage int) 
 
 // OpenShort opens a short position
 func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int) (map[string]interface{}, error) {
+	return t.OpenShortWithClientID(symbol, quantity, leverage, "")
+}
+
+// OpenShortWithClientID opens a short position using a caller-supplied deterministic
+// clientOrderId (falling back to getBrOrderID() only when clientID is empty).
+func (t *FuturesTrader) OpenShortWithClientID(symbol string, quantity float64, leverage int, clientID string) (map[string]interface{}, error) {
 	// First cancel all pending orders for this symbol (clean up old stop-loss and take-profit orders)
 	if err := t.CancelAllOrders(symbol); err != nil {
 		logger.Infof("  ⚠ Failed to cancel old pending orders (may not have any): %v", err)
@@ -107,14 +132,15 @@ func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int)
 		return nil, err
 	}
 
-	// Create market sell order (using br ID)
+	// Create market sell order (deterministic lifecycle clientOrderId when provided)
+	effectiveClientID := resolveEntryClientOrderID(clientID)
 	order, err := t.client.NewCreateOrderService().
 		Symbol(symbol).
 		Side(futures.SideTypeSell).
 		PositionSide(futures.PositionSideTypeShort).
 		Type(futures.OrderTypeMarket).
 		Quantity(quantityStr).
-		NewClientOrderID(getBrOrderID()).
+		NewClientOrderID(effectiveClientID).
 		Do(context.Background())
 
 	if err != nil {
@@ -128,6 +154,7 @@ func (t *FuturesTrader) OpenShort(symbol string, quantity float64, leverage int)
 
 	result := make(map[string]interface{})
 	result["orderId"] = order.OrderID
+	result["clientOrderId"] = order.ClientOrderID
 	result["symbol"] = order.Symbol
 	result["status"] = order.Status
 	return result, nil
@@ -822,4 +849,43 @@ func (t *FuturesTrader) GetOrderStatus(symbol string, orderID string) (map[strin
 	result["commission"] = 0.0
 
 	return result, nil
+}
+
+// GetOrderByClientID queries an order by its OrigClientOrderID so callers can
+// recover accepted orders after ambiguous HTTP timeouts or transport errors.
+func (t *FuturesTrader) GetOrderByClientID(symbol, clientID string) (map[string]interface{}, error) {
+	cid := strings.TrimSpace(clientID)
+	if cid == "" {
+		return nil, fmt.Errorf("empty client order ID")
+	}
+
+	order, err := t.client.NewGetOrderService().
+		Symbol(symbol).
+		OrigClientOrderID(cid).
+		Do(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("failed to get order by clientOrderId %s: %w", cid, err)
+	}
+
+	avgPrice, _ := strconv.ParseFloat(order.AvgPrice, 64)
+	executedQty, _ := strconv.ParseFloat(order.ExecutedQuantity, 64)
+	price, _ := strconv.ParseFloat(order.Price, 64)
+	origQty, _ := strconv.ParseFloat(order.OrigQuantity, 64)
+
+	return map[string]interface{}{
+		"orderId":       order.OrderID,
+		"clientOrderId": order.ClientOrderID,
+		"symbol":        order.Symbol,
+		"status":        string(order.Status),
+		"avgPrice":      avgPrice,
+		"executedQty":   executedQty,
+		"price":         price,
+		"origQty":       origQty,
+		"side":          string(order.Side),
+		"positionSide":  string(order.PositionSide),
+		"type":          string(order.Type),
+		"time":          order.Time,
+		"updateTime":    order.UpdateTime,
+		"commission":    0.0,
+	}, nil
 }

@@ -340,15 +340,17 @@ func (at *AutoTrader) checkStagnation(pos map[string]interface{}, p stagnationPa
 		}
 		return
 	}
-	stopRemoved, err := at.replaceProtectorStop(symbol, side, quantity, dec.FloorStop, false)
+	stopRemoved, err := at.replaceProtectorStop(lc.ID, symbol, side, quantity, dec.FloorStop, false)
 	if err != nil {
 		if !stopRemoved {
 			logger.Infof("⚠️ [P45] stagnation stop list failed for %s %s: %v (existing stop intact, skipping)", symbol, side, err)
 			return
 		}
+		_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
 		logger.Infof("🚨 [P45] stagnation stop placement failed for %s %s: %v — emergency closing", symbol, side, err)
 		if cerr := at.emergencyClosePositionAndVerify(symbol, strings.ToLower(side), 0); cerr != nil {
 			logger.Infof("❌ [P45] stagnation emergency close ALSO failed for %s %s: %v", symbol, side, cerr)
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
 			if lc.ProtectorStopPrice > 0 {
 				_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, 0, lc.ProtectorPeakR)
 			}

@@ -34,6 +34,40 @@ func IsPostOnlyRejectError(err error) bool {
 		(strings.Contains(msg, "post only") && strings.Contains(msg, "taker"))
 }
 
+// IsDeterministicEntryRejectError reports whether err is a known deterministic
+// business/validation rejection from Binance (or pre-submit local validation)
+// where the exchange definitely rejected the order rather than an ambiguous
+// transport/timeout error (-1007, context deadline, EOF, 5xx) where the order
+// may have been accepted and must be reconciled via OrigClientOrderID.
+func IsDeterministicEntryRejectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if IsPostOnlyRejectError(err) {
+		return true
+	}
+	var apiErr *common.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Code {
+		case -2019, -4164, -1111, -2021, -5022, -4014, -4003, -1102, -1121, -2010, -4131:
+			return true
+		case -1007, -1001, -1008, -1000:
+			return false
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "-2019") ||
+		strings.Contains(msg, "margin is insufficient") ||
+		strings.Contains(msg, "-4164") ||
+		strings.Contains(msg, "notional must be no smaller") ||
+		strings.Contains(msg, "below minimum") ||
+		strings.Contains(msg, "-1111") ||
+		strings.Contains(msg, "precision is over the maximum") ||
+		strings.Contains(msg, "rounded to 0") ||
+		strings.Contains(msg, "-2021") ||
+		strings.Contains(msg, "order would immediately trigger")
+}
+
 // isImmediatePostOnlyExpire reports whether a GTX response status indicates the
 // order was immediately expired/rejected by the matching engine without filling.
 func isImmediatePostOnlyExpire(status string, executedQty float64) bool {
@@ -101,6 +135,13 @@ func (t *FuturesTrader) quantizeLimitPrice(symbol string, price float64) (string
 // order in Hedge Mode. It never falls back to market/GTC and wraps -5022 or
 // immediate GTX expiry in types.ErrPostOnlyRejected.
 func (t *FuturesTrader) PlacePostOnlyOrder(symbol, side, positionSide string, price, quantity float64, leverage int) (*types.PostOnlyOrderResult, error) {
+	return t.PlacePostOnlyOrderWithClientID(symbol, side, positionSide, price, quantity, leverage, "")
+}
+
+// PlacePostOnlyOrderWithClientID submits a Post-Only (GTX) limit entry order
+// with a caller-supplied deterministic clientOrderId (falling back to
+// getBrOrderID() only when clientID is empty).
+func (t *FuturesTrader) PlacePostOnlyOrderWithClientID(symbol, side, positionSide string, price, quantity float64, leverage int, clientID string) (*types.PostOnlyOrderResult, error) {
 	if leverage > 0 {
 		if err := t.SetLeverage(symbol, leverage); err != nil {
 			return nil, err
@@ -140,6 +181,7 @@ func (t *FuturesTrader) PlacePostOnlyOrder(symbol, side, positionSide string, pr
 		return nil, fmt.Errorf("invalid post-only positionSide %q", positionSide)
 	}
 
+	effectiveClientID := resolveEntryClientOrderID(clientID)
 	order, err := t.client.NewCreateOrderService().
 		Symbol(symbol).
 		Side(fSide).
@@ -149,7 +191,7 @@ func (t *FuturesTrader) PlacePostOnlyOrder(symbol, side, positionSide string, pr
 		Quantity(qtyStr).
 		Price(priceStr).
 		NewOrderResponseType(futures.NewOrderRespTypeRESULT).
-		NewClientOrderID(getBrOrderID()).
+		NewClientOrderID(effectiveClientID).
 		Do(context.Background())
 	if err != nil {
 		if IsPostOnlyRejectError(err) {

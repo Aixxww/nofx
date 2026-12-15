@@ -48,6 +48,8 @@ type PositionLifecycle struct {
 	StopLoss          float64 `gorm:"column:stop_loss;default:0" json:"stop_loss"`
 	TakeProfit        float64 `gorm:"column:take_profit;default:0" json:"take_profit"`
 	EntryOrderID      string  `gorm:"column:entry_order_id;default:''" json:"entry_order_id"`
+	EntryClientID     string  `gorm:"column:entry_client_id;default:''" json:"entry_client_id"`
+	StopConfirmed     bool    `gorm:"column:stop_confirmed;default:false" json:"stop_confirmed"`
 
 	// Fill, backfilled by reconciliation from trader_positions.
 	PositionID int64   `gorm:"column:position_id;default:0;index" json:"position_id"` // trader_positions.id, 0 until matched
@@ -127,7 +129,9 @@ func (s *PositionLifecycleStore) initTables() error {
 				ADD COLUMN IF NOT EXISTS time_exit_at BIGINT NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS sl_order_id TEXT NOT NULL DEFAULT '',
 				ADD COLUMN IF NOT EXISTS bucket_id TEXT NOT NULL DEFAULT '',
-				ADD COLUMN IF NOT EXISTS shadow_signal_id BIGINT NOT NULL DEFAULT 0`).Error
+				ADD COLUMN IF NOT EXISTS shadow_signal_id BIGINT NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS entry_client_id TEXT NOT NULL DEFAULT '',
+				ADD COLUMN IF NOT EXISTS stop_confirmed BOOLEAN NOT NULL DEFAULT FALSE`).Error
 			if err != nil {
 				return err
 			}
@@ -325,6 +329,23 @@ func (s *PositionLifecycleStore) UpdatePeak(id int64, peakPnLPct, peakPricePnLPc
 func (s *PositionLifecycleStore) UpdateEntryOrderID(id int64, entryOrderID string) error {
 	return s.update(id, map[string]interface{}{
 		"entry_order_id": entryOrderID,
+	})
+}
+
+// UpdateEntryClientID persists the deterministic clientOrderId on an intent row
+// BEFORE submitting the entry order so an ambiguous HTTP timeout can look up
+// whether the exchange accepted the order via OrigClientOrderID.
+func (s *PositionLifecycleStore) UpdateEntryClientID(id int64, entryClientID string) error {
+	return s.update(id, map[string]interface{}{
+		"entry_client_id": entryClientID,
+	})
+}
+
+// UpdateStopConfirmed records whether a protective stop-loss order is currently
+// confirmed live on the exchange for this lifecycle row.
+func (s *PositionLifecycleStore) UpdateStopConfirmed(id int64, confirmed bool) error {
+	return s.update(id, map[string]interface{}{
+		"stop_confirmed": confirmed,
 	})
 }
 

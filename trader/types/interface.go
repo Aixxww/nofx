@@ -262,3 +262,25 @@ type PostOnlyEntryTrader interface {
 type SizedStopLossTrader interface {
 	SetSizedStopLoss(symbol, positionSide string, quantity, stopPrice float64) (orderID string, err error)
 }
+
+// EntryClientOrderTrader is an optional capability interface implemented by
+// exchanges that accept a caller-supplied deterministic clientOrderId on market
+// entry submissions so ambiguous transport timeouts can be reconciled safely.
+type EntryClientOrderTrader interface {
+	OpenLongWithClientID(symbol string, quantity float64, leverage int, clientID string) (map[string]interface{}, error)
+	OpenShortWithClientID(symbol string, quantity float64, leverage int, clientID string) (map[string]interface{}, error)
+}
+
+// PostOnlyClientOrderTrader is an optional capability interface implemented by
+// exchanges that accept a caller-supplied deterministic clientOrderId on
+// Post-Only (GTX) limit entry submissions.
+type PostOnlyClientOrderTrader interface {
+	PlacePostOnlyOrderWithClientID(symbol, side, positionSide string, price, quantity float64, leverage int, clientID string) (*PostOnlyOrderResult, error)
+}
+
+// ClientIDOrderLookupTrader is an optional capability interface implemented by
+// exchanges that can look up an order by its OrigClientOrderID after an
+// ambiguous submission timeout or transport error.
+type ClientIDOrderLookupTrader interface {
+	GetOrderByClientID(symbol, clientID string) (map[string]interface{}, error)
+}

@@ -691,3 +691,258 @@ func TestSyncLifecyclesClassifiesStopLossCloseReasonFor6hPostStopCooldown(t *tes
 		t.Fatalf("expected EDENUSDT id=20 CLOSED with close_reason='reconcile', got %+v", edenRow)
 	}
 }
+
+func TestMultiRouteRestartedRestingMakerIntentCountsTowardSlotsAndCancelsOnTimeout(t *testing.T) {
+	origDispatcher := notify.Default
+	testDispatcher := notify.NewDispatcher(128)
+	notify.Default = testDispatcher
+	t.Cleanup(func() {
+		testDispatcher.Shutdown(5 * time.Second)
+		notify.Default = origDispatcher
+	})
+
+	origFetch := fetchOrderMarketDataFunc
+	t.Cleanup(func() { fetchOrderMarketDataFunc = origFetch })
+	fetchOrderMarketDataFunc = func(symbol, exchange string) (*market.Data, error) {
+		return &market.Data{Symbol: symbol, CurrentPrice: 100.0}, nil
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "multi_route_restart_maker.db")
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer st.Close()
+
+	// Canonical Multi-Route configuration: MultiRouteEnabled=true with legacy
+	// P47ExitMode=false and P47MakerEntry=false (and P47H1Enabled=false).
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.MultiRouteEnabled = true
+	cfg.CoinSource.P47H1Enabled = false
+	cfg.RiskControl.P47ExitMode = false
+	cfg.RiskControl.P47MakerEntry = false
+	cfg.RiskControl.MaxPositions = 2
+	cfg.RiskControl.MinPositionSize = 12
+	cfg.RiskControl.P47MakerTimeoutMinutes = 10
+	cfg.RiskControl.P47TimeExitHours = 12 // global fallback 12h vs per-route 8h
+	makerTrue := true
+	makerFalse := false
+	cfg.CoinSource.Routes = map[string]store.RouteBucketConfig{
+		store.BucketIDP47H1: {
+			Mode:          store.RouteModeLiveProbation,
+			VetoMode:      store.RouteVetoModeNone,
+			MakerEntry:    &makerTrue,
+			TimeExitHours: 8,
+		},
+		store.BucketIDB5OIFlush: {
+			Mode:          store.RouteModeLiveFull,
+			VetoMode:      store.RouteVetoModeNone,
+			MakerEntry:    &makerFalse,
+			TimeExitHours: 8,
+		},
+	}
+
+	if cfg.RiskControl.P47ExitMode || cfg.RiskControl.P47MakerEntry {
+		t.Fatal("test must specifically exercise MultiRouteEnabled=true, P47ExitMode=false, P47MakerEntry=false")
+	}
+
+	t0 := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	now := t0
+
+	// Slot 1: Live filled BTCUSDT LONG position (BucketID=B5, ExitMode="p47", TimeExitHours=8h).
+	openLC := &store.PositionLifecycle{
+		TraderID: "trader-mr", ExchangeID: "ex-mr", ExchangeType: "binance",
+		Symbol: "BTCUSDT", Side: "LONG",
+		PlannedEntryPrice: 100.0, PlannedQuantity: 1.0, Leverage: 5, StopLoss: 95.0,
+	}
+	if err := st.Lifecycle().CreateIntent(openLC); err != nil {
+		t.Fatalf("CreateIntent BTCUSDT: %v", err)
+	}
+	_ = st.Lifecycle().UpdateRouteAttribution(openLC.ID, store.BucketIDB5OIFlush, 101)
+	_ = st.Lifecycle().MarkFilled(openLC.ID, 1, 100.0, 1.0, t0.UnixMilli(), "ord-btc-1")
+	_ = st.Lifecycle().UpdateP47State(openLC.ID, store.LifecycleExitModeP47, 0, "5001", 95.0)
+	_ = st.Lifecycle().UpdateStopConfirmed(openLC.ID, true)
+
+	// Slot 2: Persisted resting Post-Only GTX Maker intent on SOLUSDT (EntryOrderID="7777", submitted at t0).
+	restingLC := &store.PositionLifecycle{
+		TraderID: "trader-mr", ExchangeID: "ex-mr", ExchangeType: "binance",
+		Symbol: "SOLUSDT", Side: "LONG",
+		PlannedEntryPrice: 100.0, PlannedQuantity: 2.0, Leverage: 5, StopLoss: 95.0,
+		ExitMode: store.LifecycleExitModeP47, EntryOrderID: "7777",
+	}
+	if err := st.Lifecycle().CreateIntent(restingLC); err != nil {
+		t.Fatalf("CreateIntent SOLUSDT: %v", err)
+	}
+	_ = st.Lifecycle().UpdateRouteAttribution(restingLC.ID, store.BucketIDP47H1, 102)
+	if err := st.GormDB().Model(&store.PositionLifecycle{}).Where("id = ?", restingLC.ID).Update("created_at", t0).Error; err != nil {
+		t.Fatalf("stamp created_at: %v", err)
+	}
+
+	// Simulate backend restart at t0 + 2m (in-memory inFlightP47Maker* maps are empty!).
+	now = t0.Add(2 * time.Minute)
+	ex := newP47MockExchange()
+	ex.positions = []map[string]interface{}{
+		{
+			"symbol":      "BTCUSDT",
+			"side":        "long",
+			"entryPrice":  100.0,
+			"markPrice":   101.0,
+			"positionAmt": 1.0,
+			"leverage":    5.0,
+		},
+	}
+	ex.openOrders = []OpenOrder{
+		{
+			OrderID:      "5001",
+			Symbol:       "BTCUSDT",
+			PositionSide: "LONG",
+			Type:         "STOP_MARKET",
+			StopPrice:    95.0,
+			Quantity:     1.0,
+			Status:       "NEW",
+		},
+	}
+	ex.postCancelStatus = map[string]interface{}{
+		"orderId": "7777", "symbol": "SOLUSDT", "status": "CANCELED", "executedQty": 0.0, "avgPrice": 0.0,
+	}
+
+	eng := kernel.NewStrategyEngine(&cfg)
+	eng.ConfigureMultiRouteRuntime(func() time.Time { return now }, false, st, "trader-mr")
+	at := &AutoTrader{
+		id:                    "trader-mr",
+		name:                  "MultiRoute Restart Trader",
+		exchangeID:            "ex-mr",
+		exchange:              "binance",
+		config:                AutoTraderConfig{ID: "trader-mr", Name: "MultiRoute Restart Trader", StrategyConfig: &cfg},
+		trader:                ex,
+		store:                 st,
+		strategyEngine:        eng,
+		positionFirstSeenTime: make(map[string]int64),
+		peakPnLCache:          make(map[string]float64),
+		lastClosedAt:          make(map[string]time.Time),
+		p47NowFunc:            func() time.Time { return now },
+	}
+	if at.p47ExitModeEnabled() || at.p47MakerEntryEnabled() {
+		t.Fatal("expected legacy p47ExitModeEnabled and p47MakerEntryEnabled to be false")
+	}
+
+	// 1. At t0 + 2m (< 10m timeout): startLifecycleSync keeps order 7777 resting AND derives 8h per-route TimeExitAt on BTCUSDT!
+	at.startLifecycleSync()
+	if ex.cancelOrderCalls != 0 {
+		t.Fatalf("expected 0 cancelOrderCalls at age 2m (< 10m timeout), got %d", ex.cancelOrderCalls)
+	}
+	btcHealed, _ := st.Lifecycle().OpenBySymbolSide("trader-mr", "BTCUSDT", "LONG")
+	wantBTCDeadline := t0.Add(8 * time.Hour).UnixMilli()
+	if btcHealed == nil || btcHealed.TimeExitAt != wantBTCDeadline {
+		t.Fatalf("expected per-route B5 8h TimeExitAt=%d (not global 12h), got %+v", wantBTCDeadline, btcHealed)
+	}
+
+	// Verify 2m fill-grace isP47Position fallback & per-lifecycle wide-trailing check under P47ExitMode=false.
+	graceIntent := &store.PositionLifecycle{
+		TraderID: "trader-mr", ExchangeID: "ex-mr", ExchangeType: "binance",
+		Symbol: "SUIUSDT", Side: "LONG", StopLoss: 95.0, ExitMode: store.LifecycleExitModeP47,
+	}
+	_ = st.Lifecycle().CreateIntent(graceIntent)
+	if lcGrace, p47OK := at.isP47Position("SUIUSDT", "long"); !p47OK || lcGrace == nil || lcGrace.ID != graceIntent.ID {
+		t.Fatalf("expected isP47Position to fall back to OldestOpenIntent during 2m fill-grace window, got ok=%v lc=%+v", p47OK, lcGrace)
+	}
+	cfg.RiskControl.P47WideTrailingEnabled = true
+	if !at.p47WideTrailingEnabledForLifecycle(btcHealed) {
+		t.Fatal("expected p47WideTrailingEnabledForLifecycle=true when lc.ExitMode=='p47' and P47WideTrailingEnabled=true under P47ExitMode=false")
+	}
+	cfg.RiskControl.P47WideTrailingEnabled = false
+	_ = st.Lifecycle().MarkFailed(graceIntent.ID, "cleanup_grace_test")
+
+	// 2. Verify syncMultiRouteBookContext counts the restarted resting maker intent toward MaxPositions=2!
+	at.syncMultiRouteBookContext([]kernel.PositionInfo{
+		{Symbol: "BTCUSDT", Side: "long", EntryPrice: 100.0, MarkPrice: 101.0, Quantity: 1.0},
+	})
+	evalH := now.Truncate(time.Hour)
+	bars := make([]market.KlineBar, 0, 70)
+	for i := 70; i >= 1; i-- {
+		ot := evalH.Add(-time.Duration(i) * time.Hour).UnixMilli()
+		bars = append(bars, market.KlineBar{Time: ot, Open: 100, High: 101, Low: 99, Close: 100, Volume: 100})
+	}
+	ctx := &kernel.Context{
+		CurrentTime: evalH.Format(time.RFC3339),
+		Account:     kernel.AccountInfo{TotalEquity: 1000, AvailableBalance: 900},
+		CandidateCoins: []kernel.CandidateCoin{
+			{
+				Symbol:    "AVAXUSDT",
+				Sources:   []string{store.BucketIDB5OIFlush},
+				BoardSide: "long",
+				Route: &kernel.RouteSignal{
+					BucketID: store.BucketIDB5OIFlush, RuleHash: "b5", EvalHour: evalH, TriggerTime: evalH,
+					Symbol: "AVAXUSDT", Direction: "long", EntryRefPrice: 100, MarkPrice: 100, FundingKnown: true,
+					GovernanceMode: store.RouteModeLiveFull, ExitMode: store.RouteExitModeP47TimeSL,
+					VetoMode: store.RouteVetoModeNone, TimeExitHours: 8,
+					Features: []kernel.RouteFeatureKV{{Key: "price_4h_ago", Value: 112}},
+				},
+			},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"AVAXUSDT": {Symbol: "AVAXUSDT", CurrentPrice: 100, TimeframeData: map[string]*market.TimeframeSeriesData{"1h": {Timeframe: "1h", Klines: bars, FullKlines: bars, ATR14: 2}}},
+		},
+	}
+	decOut, err := kernel.GetFullDecisionWithStrategy(ctx, nil, eng, "balanced")
+	if err != nil {
+		t.Fatalf("GetFullDecisionWithStrategy: %v", err)
+	}
+	if len(decOut.Decisions) != 0 || ctx.CandidateDrops["AVAXUSDT"] != kernel.RouteDispositionCappedMaxPositions {
+		t.Fatalf("expected AVAXUSDT capped_max_positions (1 live + 1 restarted resting maker == 2/2), got dec=%+v drops=%v",
+			decOut.Decisions, ctx.CandidateDrops)
+	}
+
+	// 3. Verify hard execution gate enforceMaxPositions ALSO counts the restarted resting maker intent!
+	errExec := at.executeDecisionWithRecord(&kernel.Decision{
+		Symbol:           "AVAXUSDT",
+		Action:           "open_long",
+		Leverage:         5,
+		PositionSizeUSD:  150.0,
+		StopLoss:         95.0,
+		TakeProfit:       112.0,
+		DecisionRefPrice: 100.0,
+		DecisionStopDist: 5.0,
+		Route:            &kernel.RouteSignal{BucketID: store.BucketIDB5OIFlush, ExitMode: store.RouteExitModeP47TimeSL, MakerEntry: false, TimeExitHours: 8},
+	}, &store.DecisionAction{})
+	if errExec == nil || !strings.Contains(errExec.Error(), "max positions") {
+		t.Fatalf("expected enforceMaxPositions hard gate (2/2) to block AVAXUSDT while SOLUSDT maker rests, got: %v", errExec)
+	}
+
+	// 4. Advance clock to t0 + 11m (>= 10m timeout) and run 1-minute monitor tick checkPositionDrawdown():
+	// With P47ExitMode=false and P47MakerEntry=false, reconcileP47RestingMakerIntents MUST still run,
+	// cancel resting order 7777 on the exchange, and mark the intent failed!
+	now = t0.Add(11 * time.Minute)
+	at.checkPositionDrawdown()
+
+	if ex.cancelOrderCalls != 1 || len(ex.canceledOrderIDs) != 1 || ex.canceledOrderIDs[0] != "7777" {
+		t.Fatalf("expected checkPositionDrawdown at t0+11m to cancel resting order 7777 under Multi-Route, got calls=%d ids=%v",
+			ex.cancelOrderCalls, ex.canceledOrderIDs)
+	}
+	rows, _ := st.Lifecycle().ListByTrader("trader-mr", 10)
+	var reconciledMaker *store.PositionLifecycle
+	for _, r := range rows {
+		if r.ID == restingLC.ID {
+			reconciledMaker = r
+			break
+		}
+	}
+	if reconciledMaker == nil || reconciledMaker.State != store.LifecycleStateFailed {
+		t.Fatalf("expected expired resting maker intent marked failed after exchange cancel, got %+v", reconciledMaker)
+	}
+
+	// 5. Slot 2 is now free: AVAXUSDT B5 open succeeds and arms 8h per-route TimeExitAt!
+	errAfter := at.executeDecisionWithRecord(&kernel.Decision{
+		Symbol:           "AVAXUSDT",
+		Action:           "open_long",
+		Leverage:         5,
+		PositionSizeUSD:  150.0,
+		StopLoss:         95.0,
+		DecisionRefPrice: 100.0,
+		DecisionStopDist: 5.0,
+		Route:            &kernel.RouteSignal{BucketID: store.BucketIDB5OIFlush, ExitMode: store.RouteExitModeP47TimeSL, MakerEntry: false, TimeExitHours: 8},
+	}, &store.DecisionAction{})
+	if errAfter != nil {
+		t.Fatalf("expected AVAXUSDT open to succeed once expired resting maker slot cleared, got: %v", errAfter)
+	}
+}

@@ -32,7 +32,7 @@ func (at *AutoTrader) syncMultiRouteBookContext(positions []kernel.PositionInfo)
 				case store.LifecycleStateOpen:
 					openLCByKey[key] = lc
 				case store.LifecycleStateIntent:
-					if at.isInFlightP47MakerIntent(lc.ID) {
+					if at.isActiveRestingMakerLifecycle(lc) {
 						inFlightLCs = append(inFlightLCs, lc)
 					}
 				}

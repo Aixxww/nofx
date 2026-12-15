@@ -390,6 +390,7 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 			if foundStop > 0 {
 				_ = at.store.Lifecycle().UpdateProtector(lc.ID, lc.ProtectorStage, foundStop, math.Max(dec.PeakR, lc.ProtectorPeakR))
 			}
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, true)
 			logger.Infof("🛡️ [P44] %s %s recovered unconfirmed stage-%d stop from exchange (%.8f)", symbol, side, lc.ProtectorStage, foundStop)
 			return false, quantity
 		}
@@ -454,6 +455,7 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		}
 		at.protectorPartialDone[lc.ID] = true
 		_ = at.store.Lifecycle().UpdateProtector(lc.ID, dec.NewStage, 0, dec.PeakR)
+		_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
 		var err error
 		if strings.EqualFold(side, "long") {
 			_, err = at.trader.CloseLong(symbol, dec.PartialQty)
@@ -518,12 +520,13 @@ func (at *AutoTrader) checkProtector(pos map[string]interface{}, p protectorPara
 		// When a partial close just ran, CancelAllOrders already
 		// cleared the symbol, so the first attempt can skip the
 		// cancel round-trip entirely.
-		stopRemoved, err := at.replaceProtectorStop(symbol, side, remaining, dec.NewStop, partialFilled)
+		stopRemoved, err := at.replaceProtectorStop(lc.ID, symbol, side, remaining, dec.NewStop, partialFilled)
 		if err != nil {
 			if !stopRemoved && !needsRecovery {
 				logger.Infof("⚠️ [P44] stop list failed for %s %s: %v (existing stop intact, skipping)", symbol, side, err)
 				return false, remaining
 			}
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lc.ID, false)
 			// A live position without a working stop is the one
 			// outcome worse than closing early: fail safe. Persist
 			// stopPrice=0 (never stale lc.ProtectorStopPrice — D-02)
@@ -777,9 +780,18 @@ func (at *AutoTrader) stopSafeAgainstPrices(symbol, side string, stopPrice, mark
 // the first attempt places directly, skipping the cancel round-trip
 // (audit F-07). Returns (stopRemoved, err) so callers never emergency
 // close when only pre-cancel listing failed (D-04).
-func (at *AutoTrader) replaceProtectorStop(symbol, side string, quantity, stopPrice float64, skipCancelFirst bool) (bool, error) {
+func (at *AutoTrader) replaceProtectorStop(lcID int64, symbol, side string, quantity, stopPrice float64, skipCancelFirst bool) (bool, error) {
 	var lastErr error
 	stopRemoved := skipCancelFirst
+	markStopRemoved := func() {
+		stopRemoved = true
+		if at.store != nil && lcID > 0 {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lcID, false)
+		}
+	}
+	if skipCancelFirst {
+		markStopRemoved()
+	}
 	cancelSL := func() error {
 		if sideCanceler, ok := at.trader.(interface {
 			CancelStopLossOrdersForSide(symbol, positionSide string) error
@@ -796,15 +808,18 @@ func (at *AutoTrader) replaceProtectorStop(symbol, side string, quantity, stopPr
 			if err := cancelSL(); err != nil {
 				lastErr = err
 				if !errors.Is(err, binance.ErrStopListFailed) {
-					stopRemoved = true
+					markStopRemoved()
 				}
 				continue
 			}
-			stopRemoved = true
+			markStopRemoved()
 		}
 		if err := at.trader.SetStopLoss(symbol, strings.ToUpper(side), quantity, stopPrice); err != nil {
 			lastErr = err
 			continue
+		}
+		if at.store != nil && lcID > 0 {
+			_ = at.store.Lifecycle().UpdateStopConfirmed(lcID, true)
 		}
 		return true, nil
 	}

@@ -36,6 +36,8 @@ type p47MockExchange struct {
 	pollResponses     []map[string]interface{}
 	pollIdx           int
 	postCancelStatus  map[string]interface{}
+	cancelOrderErr    error
+	cancelSucceeded   bool
 
 	placePostOnlyCalls int
 	marketOpenCalls    int
@@ -176,7 +178,11 @@ func (m *p47MockExchange) PlacePostOnlyOrder(symbol, side, positionSide string, 
 func (m *p47MockExchange) GetOrderStatus(symbol string, orderID string) (map[string]interface{}, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cancelOrderCalls > 0 && m.postCancelStatus != nil {
+	// The post-cancel status is only authoritative once a CancelOrder call has
+	// actually succeeded. Failed (e.g. 502) cancel attempts leave the order
+	// resting, and resetting cancelOrderCalls re-arms the poll branch for a
+	// freshly placed order (matching the original mock semantics).
+	if m.cancelSucceeded && m.cancelOrderCalls > 0 && m.postCancelStatus != nil {
 		m.record("get_status_post_cancel")
 		return m.postCancelStatus, nil
 	}
@@ -218,6 +224,10 @@ func (m *p47MockExchange) CancelOrder(symbol, orderID string) error {
 	m.cancelOrderCalls++
 	m.canceledOrderIDs = append(m.canceledOrderIDs, orderID)
 	m.record("cancel_order:" + orderID)
+	if m.cancelOrderErr != nil {
+		return m.cancelOrderErr
+	}
+	m.cancelSucceeded = true
 	return nil
 }
 
@@ -752,4 +762,130 @@ func TestP47ExitModeRestartReconciliationAndOptionalWideTrailing(t *testing.T) {
 	if math.Abs(ex.sizedSLPrices[len(ex.sizedSLPrices)-1]-107.5) > 1e-9 {
 		t.Fatalf("expected wide-trailed SL at 107.5 (peak 112.5 - 1R 5.0), got %.6f", ex.sizedSLPrices[len(ex.sizedSLPrices)-1])
 	}
+}
+
+func TestMakerTimeoutCancelFailureKeepsIntentAliveForNextTickCancel(t *testing.T) {
+	t.Run("unfilled_cancel_failure_preserves_intent_until_next_tick_cancel_succeeds", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+		now := t0
+		ex := newP47MockExchange()
+		ex.cancelOrderErr = errors.New("502 Bad Gateway during CancelOrder")
+		ex.postCancelStatus = map[string]interface{}{
+			"orderId": "7001", "symbol": "SOLUSDT", "status": "CANCELED", "executedQty": 0.0, "avgPrice": 0.0,
+		}
+
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.CoinSource.P47H1Enabled = true
+		cfg.RiskControl.P47ExitMode = true
+		cfg.RiskControl.P47MakerEntry = true
+		cfg.RiskControl.P47MakerTimeoutMinutes = 10
+		cfg.RiskControl.MaxPositions = 1
+
+		at := newP47TestAutoTrader(t, nil, ex, cfg, &now)
+		dec := kernel.Decision{
+			Symbol:           "SOLUSDT",
+			Action:           "open_long",
+			Leverage:         5,
+			PositionSizeUSD:  200.0,
+			StopLoss:         95.0,
+			Confidence:       85,
+			DecisionRefPrice: 100.0,
+			DecisionStopDist: 5.0,
+		}
+		err := at.executeDecisionWithRecord(&dec, &store.DecisionAction{})
+		if err == nil {
+			t.Fatal("expected non-nil error when both timeout CancelOrder attempts failed")
+		}
+		if ex.cancelOrderCalls != 2 {
+			t.Fatalf("expected initial CancelOrder + 1 retry (2 calls), got %d", ex.cancelOrderCalls)
+		}
+
+		// Lifecycle MUST stay State="intent" with EntryOrderID="7001" (NOT failed)!
+		intent, err := at.store.Lifecycle().OldestOpenIntent(at.id, "SOLUSDT", "LONG")
+		if err != nil || intent == nil || intent.State != store.LifecycleStateIntent || intent.EntryOrderID != "7001" {
+			t.Fatalf("expected intent retained in State=intent with EntryOrderID=7001 for reconciler retry, got %+v (err=%v)", intent, err)
+		}
+		if at.activeRestingMakerCount("") != 1 {
+			t.Fatalf("expected uncancelled resting maker order to continue occupying 1 slot, got %d", at.activeRestingMakerCount(""))
+		}
+
+		// Advance past 15m lifecycleIntentTTL (t0 + 16m), heal exchange CancelOrder, and run 1m monitor tick:
+		// syncLifecycles must NOT orphan it before reconcileP47RestingMakerIntents cancels order 7001!
+		now = t0.Add(16 * time.Minute)
+		ex.cancelOrderErr = nil
+		at.checkPositionDrawdown()
+
+		if ex.cancelOrderCalls != 3 {
+			t.Fatalf("expected 1m reconciler to retry CancelOrder (call #3), got %d", ex.cancelOrderCalls)
+		}
+		rows, _ := at.store.Lifecycle().ListByTrader(at.id, 10)
+		if len(rows) != 1 || rows[0].State != store.LifecycleStateFailed {
+			t.Fatalf("expected intent marked failed only AFTER exchange cancel succeeded on next tick, got %+v", rows)
+		}
+		if at.activeRestingMakerCount("") != 0 {
+			t.Fatalf("expected 0 active resting maker slots after successful next-tick cancel, got %d", at.activeRestingMakerCount(""))
+		}
+	})
+
+	t.Run("partial_fill_cancel_failure_arms_immediate_sized_sl_and_keeps_intent_until_cancelled", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+		now := t0
+		ex := newP47MockExchange()
+		ex.pollResponses = []map[string]interface{}{
+			{"orderId": "7001", "symbol": "SOLUSDT", "status": "PARTIALLY_FILLED", "executedQty": 0.8, "avgPrice": 100.0},
+		}
+		ex.cancelOrderErr = errors.New("502 Bad Gateway during CancelOrder")
+		ex.postCancelStatus = map[string]interface{}{
+			"orderId": "7001", "symbol": "SOLUSDT", "status": "CANCELED", "executedQty": 0.8, "avgPrice": 100.0,
+		}
+
+		cfg := store.GetDefaultStrategyConfig("en")
+		cfg.CoinSource.P47H1Enabled = true
+		cfg.RiskControl.P47ExitMode = true
+		cfg.RiskControl.P47MakerEntry = true
+		cfg.RiskControl.P47MakerTimeoutMinutes = 10
+
+		at := newP47TestAutoTrader(t, nil, ex, cfg, &now)
+		dec := kernel.Decision{
+			Symbol:           "SOLUSDT",
+			Action:           "open_long",
+			Leverage:         5,
+			PositionSizeUSD:  300.0, // target 3.0 SOL; 0.8 SOL filled
+			StopLoss:         95.0,
+			Confidence:       85,
+			DecisionRefPrice: 100.0,
+			DecisionStopDist: 5.0,
+		}
+		err := at.executeDecisionWithRecord(&dec, &store.DecisionAction{})
+		if err == nil {
+			t.Fatal("expected non-nil error when partial-fill remainder cancel failed")
+		}
+		if ex.cancelOrderCalls != 2 {
+			t.Fatalf("expected 2 failed cancel attempts, got %d", ex.cancelOrderCalls)
+		}
+		// Partial fill MUST immediately receive a protective sized SL for 0.8 SOL while cancel retry stays active!
+		if ex.sizedSLCalls != 1 || math.Abs(ex.sizedSLQtys[0]-0.8) > 1e-9 {
+			t.Fatalf("expected immediate protective sized SL for 0.8 SOL on cancel failure, got calls=%d qtys=%v", ex.sizedSLCalls, ex.sizedSLQtys)
+		}
+		intent, _ := at.store.Lifecycle().OldestOpenIntent(at.id, "SOLUSDT", "LONG")
+		if intent == nil || intent.State != store.LifecycleStateIntent || intent.EntryOrderID != "7001" || !intent.StopConfirmed {
+			t.Fatalf("expected State=intent with EntryOrderID=7001 and StopConfirmed=true, got %+v", intent)
+		}
+
+		// Next 1m monitor tick: exchange CancelOrder succeeds -> reconciler cancels remainder without duplicating the 0.8 SL and marks lifecycle open!
+		now = now.Add(time.Minute)
+		ex.cancelOrderErr = nil
+		at.checkPositionDrawdown()
+
+		if ex.cancelOrderCalls != 3 {
+			t.Fatalf("expected reconciler retry CancelOrder (call #3), got %d", ex.cancelOrderCalls)
+		}
+		if ex.sizedSLCalls != 1 {
+			t.Fatalf("expected reconciler to reuse existing 0.8-sized SL without duplicating, got sizedSLCalls=%d", ex.sizedSLCalls)
+		}
+		lcOpen, _ := at.store.Lifecycle().OpenBySymbolSide(at.id, "SOLUSDT", "LONG")
+		if lcOpen == nil || lcOpen.State != store.LifecycleStateOpen || math.Abs(lcOpen.Quantity-0.8) > 1e-9 || !lcOpen.StopConfirmed {
+			t.Fatalf("expected finalized open lifecycle (qty=0.8, StopConfirmed=true) after next-tick cancel, got %+v", lcOpen)
+		}
+	})
 }
