@@ -96,8 +96,11 @@ type RouteSignal struct {
 	EntryRefPrice float64 `json:"entry_ref_price"`
 	MarkPrice     float64 `json:"mark_price,omitempty"`
 	ATR14_1h      float64 `json:"atr14_1h"`
-	StopDistance  float64 `json:"stop_distance"` // 1R = 2.0 * ATR14(1h)
+	StopDistance  float64 `json:"stop_distance"` // 1R = 2.0 * ATR14(1h) (or structural/ATR stop for TP1 bucket)
 	StopLoss      float64 `json:"stop_loss"`
+	TakeProfit    float64 `json:"take_profit,omitempty"`
+	TargetR       float64 `json:"target_r,omitempty"`
+	BTCRegime     string  `json:"btc_regime,omitempty"`
 
 	// Universe & telemetry context
 	QuoteVolume24h       float64  `json:"quote_volume_24h"`
@@ -198,6 +201,13 @@ type RouteSymbolInput struct {
 	ATR14_1h        float64
 	ATR56_1h        float64
 	Completed1hBars int
+
+	// Optional closed multi-timeframe & raw 1h kline inputs (for buckets such as
+	// tp1_aligned_continuation requiring closed 4h BTC regime / HTF fractals,
+	// closed 15m EMA20/ATR14 pullback corridors, and closed 1h TakerBuyQuote/QuoteVolume).
+	Bars4h   []market.KlineBar
+	Bars15m  []market.KlineBar
+	Klines1h []market.Kline
 }
 
 // RouteSuppression records why a symbol (or cycle) did not emit a RouteSignal.
@@ -702,14 +712,16 @@ func FinalizeBucketCoverageTelemetry(
 	}
 }
 
-// DefaultBucketEvaluators returns the 4 registered pure bucket evaluators
-// (B1=p47_h1, B3=b3_overhang_short, B2=p47_h5, B5=b5_oi_flush).
+// DefaultBucketEvaluators returns the registered pure bucket evaluators
+// (B1=p47_h1, B3=b3_overhang_short, B2=p47_h5, B5=b5_oi_flush, plus shadow
+// candidate tp1_aligned_continuation). All ship 100% default-off.
 func DefaultBucketEvaluators() []BucketEvaluator {
 	return []BucketEvaluator{
 		NewB1H1Evaluator(),
 		NewB3OverhangShortEvaluator(),
 		NewB2H5Evaluator(),
 		NewB5OIFlushEvaluator(),
+		NewTP1AlignedContinuationEvaluator(),
 	}
 }
 

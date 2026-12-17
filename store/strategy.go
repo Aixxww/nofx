@@ -54,10 +54,11 @@ const DefaultAI500FunnelPromptLimit = 6
 // Multi-route bucket IDs and per-bucket governance / veto mode enums
 // (MULTI-ROUTE-DESIGN.md §2.2, §5.1, §5.5). All buckets ship default-off ("off").
 const (
-	BucketIDP47H1           = "p47_h1"            // B1: Locked P47 H1 Retail-vs-Whale Positioning Crowding
-	BucketIDP47H5           = "p47_h5"            // B2: Locked P47 H5 Volatility-Compressed Stealth Contract-OI Build
-	BucketIDB3OverhangShort = "b3_overhang_short" // B3: Candidate Underwater Long Overhang Short (unvalidated proposal)
-	BucketIDB5OIFlush       = "b5_oi_flush"       // B5: Candidate Contract-OI Capitulation Flush Reversal (unvalidated proposal)
+	BucketIDP47H1                  = "p47_h1"                   // B1: Locked P47 H1 Retail-vs-Whale Positioning Crowding
+	BucketIDP47H5                  = "p47_h5"                   // B2: Locked P47 H5 Volatility-Compressed Stealth Contract-OI Build
+	BucketIDB3OverhangShort        = "b3_overhang_short"        // B3: Candidate Underwater Long Overhang Short (unvalidated proposal)
+	BucketIDB5OIFlush              = "b5_oi_flush"              // B5: Candidate Contract-OI Capitulation Flush Reversal (unvalidated proposal)
+	BucketIDTP1AlignedContinuation = "tp1_aligned_continuation" // Candidate TP1-Aligned Continuation (shadow-only unvalidated proposal)
 
 	RouteModeOff           = "off"
 	RouteModeShadow        = "shadow"
@@ -81,6 +82,7 @@ var AllKnownRouteBucketIDs = []string{
 	BucketIDB3OverhangShort,
 	BucketIDP47H5,
 	BucketIDB5OIFlush,
+	BucketIDTP1AlignedContinuation,
 }
 
 // DefaultBucketMakerEntry returns the design-specified default Post-Only (GTX)

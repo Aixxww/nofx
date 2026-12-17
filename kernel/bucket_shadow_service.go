@@ -45,7 +45,10 @@ const (
 	DefaultShadowMakerWindowMinutes = 10
 	DefaultShadow1hKlineLimit       = 180 // covers >=168 short maturity + ATR56 + ATR14 (Binance weight 1)
 	DefaultShadow1hIncrementalLimit = 3   // covers [evalHour-2h, evalHour-1h, evalHour(forming)]
-	DefaultShadow1hFetchConcurrency = 4   // bounded N=4 parallel 1h kline worker semaphore (B1-OPT02)
+	DefaultShadow4hKlineLimit       = 120 // covers >=51 closed 4h bars for BTC EMA50_4h & prev EMA20_4h (weight 1)
+	DefaultShadow4hIncrementalLimit = 3   // incremental closed 4h bar refresh for BTCUSDT
+	DefaultShadow15mKlineLimit      = 60  // covers >=20 closed 15m bars for Pass-1 survivor EMA20/ATR14 (weight 1)
+	DefaultShadow1hFetchConcurrency = 4   // bounded N=4 parallel kline worker semaphore (B1-OPT02)
 	DefaultMaxShadow1hCacheSymbols  = 220 // caps startup 1h bar warm-up < 250 Binance weight
 	DefaultShadow1mKlineLimit       = 745 // covers 12h (720m) + 10m maker fill delay + slack
 )
@@ -79,6 +82,8 @@ type BucketShadowConfig struct {
 	// Injectable hooks for deterministic offline / SQLite tests (nil = live defaults).
 	NowFunc             func() time.Time
 	Fetch1hKlines       func(symbol string, limit int) ([]market.Kline, error)
+	Fetch4hKlines       func(symbol string, limit int) ([]market.Kline, error)
+	Fetch15mKlines      func(symbol string, limit int) ([]market.Kline, error)
 	Fetch1mKlines       func(symbol string, startMs, endMs int64, limit int) ([]market.Kline, error)
 	CycleSyncFunc       func(evalTime, evalHour, latestSnapAt time.Time) (ready bool, reason string)
 	FundingIntervalFunc func(symbol string) int // optional per-symbol funding interval hours (default 8h)
@@ -115,6 +120,8 @@ type BucketShadowService struct {
 	lastMissedAlertHour time.Time
 	bucketCooldowns     map[string]map[string]time.Time // bucketID -> "SYM|dir" -> triggerTime
 	bars1hCache         map[string][]market.KlineBar    // normalized symbol -> rolling <=180 strictly closed 1h bars
+	klines1hCache       map[string][]market.Kline       // normalized symbol -> rolling <=180 strictly closed raw 1h klines (for TakerBuyQuote/QuoteVolume)
+	bars4hCache         map[string][]market.KlineBar    // normalized symbol -> rolling <=120 strictly closed 4h bars (BTCUSDT)
 	bars1hLastSeen      map[string]time.Time            // normalized symbol -> last evalHour seen in $10M+ universe
 	stateLoaded         bool
 }
@@ -147,6 +154,16 @@ func NewBucketShadowService(st *store.Store, board *localdata.Provider, cfg Buck
 			return market.GetKlinesFromBinance(symbol, "1h", limit)
 		}
 	}
+	if cfg.Fetch4hKlines == nil {
+		cfg.Fetch4hKlines = func(symbol string, limit int) ([]market.Kline, error) {
+			return market.GetKlinesFromBinance(symbol, "4h", limit)
+		}
+	}
+	if cfg.Fetch15mKlines == nil {
+		cfg.Fetch15mKlines = func(symbol string, limit int) ([]market.Kline, error) {
+			return market.GetKlinesFromBinance(symbol, "15m", limit)
+		}
+	}
 	if cfg.Fetch1mKlines == nil {
 		cfg.Fetch1mKlines = func(symbol string, startMs, endMs int64, limit int) ([]market.Kline, error) {
 			return market.NewAPIClient().GetKlinesRange(market.Normalize(symbol), "1m", startMs, endMs, limit)
@@ -159,6 +176,8 @@ func NewBucketShadowService(st *store.Store, board *localdata.Provider, cfg Buck
 		evaluators:      DefaultBucketEvaluators(),
 		bucketCooldowns: make(map[string]map[string]time.Time),
 		bars1hCache:     make(map[string][]market.KlineBar),
+		klines1hCache:   make(map[string][]market.Kline),
+		bars4hCache:     make(map[string][]market.KlineBar),
 		bars1hLastSeen:  make(map[string]time.Time),
 	}
 }
@@ -451,20 +470,23 @@ func SynthesizeClosed1hBarFrom5mKlines(klines5m []market.Kline, evalHour time.Ti
 	return out, true
 }
 
-// mergeClosed1hKlines merges existing cached closed 1h bars with newly fetched
-// klines, keeping strictly closed bars (`OpenTime + 3600_000 <= evalHourMs`),
+// mergeClosedIntervalKlines merges existing cached closed bars with newly fetched
+// klines of duration interval, keeping strictly closed bars (`OpenTime + intervalMs <= evalHourMs`),
 // sorted & deduplicated ascending by Time, trimmed to the newest maxBars.
-func mergeClosed1hKlines(existing []market.KlineBar, incoming []market.Kline, evalHour time.Time, maxBars int) []market.KlineBar {
-	const hourMs int64 = 3600 * 1000
+func mergeClosedIntervalKlines(existing []market.KlineBar, incoming []market.Kline, interval time.Duration, evalHour time.Time, maxBars int) []market.KlineBar {
+	periodMs := interval.Milliseconds()
+	if periodMs <= 0 {
+		return nil
+	}
 	cutoffMs := evalHour.UTC().Truncate(time.Hour).UnixMilli()
 	combined := make([]market.KlineBar, 0, len(existing)+len(incoming))
 	for _, b := range existing {
-		if b.Time > 0 && b.Time+hourMs <= cutoffMs && b.Open > 0 && b.High > 0 && b.Low > 0 && b.Close > 0 && b.High >= b.Low {
+		if b.Time > 0 && b.Time+periodMs <= cutoffMs && b.Open > 0 && b.High > 0 && b.Low > 0 && b.Close > 0 && b.High >= b.Low {
 			combined = append(combined, b)
 		}
 	}
 	for _, k := range incoming {
-		if k.OpenTime <= 0 || k.OpenTime+hourMs > cutoffMs {
+		if k.OpenTime <= 0 || k.OpenTime+periodMs > cutoffMs {
 			continue
 		}
 		if k.Open <= 0 || k.High <= 0 || k.Low <= 0 || k.Close <= 0 || k.High < k.Low {
@@ -503,6 +525,60 @@ func mergeClosed1hKlines(existing []market.KlineBar, incoming []market.Kline, ev
 	return out
 }
 
+// mergeClosed1hKlines merges existing cached closed 1h bars with newly fetched
+// klines, keeping strictly closed bars (`OpenTime + 3600_000 <= evalHourMs`),
+// sorted & deduplicated ascending by Time, trimmed to the newest maxBars.
+func mergeClosed1hKlines(existing []market.KlineBar, incoming []market.Kline, evalHour time.Time, maxBars int) []market.KlineBar {
+	return mergeClosedIntervalKlines(existing, incoming, time.Hour, evalHour, maxBars)
+}
+
+// mergeClosedRawKlines merges existing cached raw market.Kline rows (preserving
+// QuoteVolume and TakerBuyQuoteVolume) with newly fetched klines, keeping strictly
+// closed bars (`OpenTime + intervalMs <= evalHourMs`), sorted & deduplicated by OpenTime.
+func mergeClosedRawKlines(existing, incoming []market.Kline, interval time.Duration, evalHour time.Time, maxBars int) []market.Kline {
+	periodMs := interval.Milliseconds()
+	if periodMs <= 0 {
+		return nil
+	}
+	cutoffMs := evalHour.UTC().Truncate(time.Hour).UnixMilli()
+	combined := make([]market.Kline, 0, len(existing)+len(incoming))
+	appendValid := func(src []market.Kline) {
+		for _, k := range src {
+			if k.OpenTime <= 0 || k.OpenTime+periodMs > cutoffMs {
+				continue
+			}
+			if k.Open <= 0 || k.High <= 0 || k.Low <= 0 || k.Close <= 0 || k.High < k.Low {
+				continue
+			}
+			if math.IsNaN(k.Open) || math.IsNaN(k.High) || math.IsNaN(k.Low) || math.IsNaN(k.Close) ||
+				math.IsInf(k.Open, 0) || math.IsInf(k.High, 0) || math.IsInf(k.Low, 0) || math.IsInf(k.Close, 0) {
+				continue
+			}
+			combined = append(combined, k)
+		}
+	}
+	appendValid(existing)
+	appendValid(incoming)
+	if len(combined) == 0 {
+		return nil
+	}
+	sort.SliceStable(combined, func(i, j int) bool { return combined[i].OpenTime < combined[j].OpenTime })
+	dedup := combined[:1]
+	for i := 1; i < len(combined); i++ {
+		if combined[i].OpenTime != dedup[len(dedup)-1].OpenTime {
+			dedup = append(dedup, combined[i])
+		} else {
+			dedup[len(dedup)-1] = combined[i]
+		}
+	}
+	if maxBars > 0 && len(dedup) > maxBars {
+		dedup = dedup[len(dedup)-maxBars:]
+	}
+	out := make([]market.Kline, len(dedup))
+	copy(out, dedup)
+	return out
+}
+
 func (s *BucketShadowService) warm1hCacheOnStartup(now time.Time) {
 	if s == nil || s.board == nil || s.cfg.Fetch1hKlines == nil {
 		return
@@ -514,7 +590,134 @@ func (s *BucketShadowService) warm1hCacheOnStartup(now time.Time) {
 		return
 	}
 	symInputs := BuildRouteSymbolInputs(uData)
-	_ = s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, nil)
+	var mustInclude map[string]bool
+	if s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] {
+		mustInclude = map[string]bool{"BTCUSDT": true}
+	}
+	_ = s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, mustInclude)
+	if s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] {
+		symIdx := make(map[string]int, len(symInputs))
+		for i := range symInputs {
+			symIdx[market.Normalize(symInputs[i].Symbol)] = i
+		}
+		_ = s.populateBTC4hBars(evalHour, symInputs, symIdx)
+	}
+}
+
+// populateBTC4hBars populates BTCUSDT's strictly closed 4h bars (`Bars4h`) from
+// s.bars4hCache, warming cold misses with limit=120 and refreshing incrementally
+// with limit=3 on new 4h boundaries. Invoked ONLY when tp1_aligned_continuation is enabled.
+func (s *BucketShadowService) populateBTC4hBars(
+	evalHour time.Time,
+	symInputs []RouteSymbolInput,
+	symIdxByNorm map[string]int,
+) error {
+	if s == nil {
+		return nil
+	}
+	btcIdx, hasBTC := symIdxByNorm["BTCUSDT"]
+	if !hasBTC || len(symInputs[btcIdx].Bars4h) > 0 {
+		return nil
+	}
+	const fourHourMs int64 = 4 * 3600 * 1000
+	evalHour = evalHour.UTC().Truncate(time.Hour)
+	evalHourMs := evalHour.UnixMilli()
+	wantLatest4hMs := evalHour.Truncate(4 * time.Hour).Add(-4 * time.Hour).UnixMilli()
+
+	s.cacheMu.Lock()
+	if s.bars4hCache == nil {
+		s.bars4hCache = make(map[string][]market.KlineBar)
+	}
+	cached := s.bars4hCache["BTCUSDT"]
+	var latestBefore int64 = -1
+	closedCount := 0
+	for k := range cached {
+		if cached[k].Time+fourHourMs <= evalHourMs {
+			closedCount++
+			if cached[k].Time > latestBefore {
+				latestBefore = cached[k].Time
+			}
+		}
+	}
+	if latestBefore == wantLatest4hMs && closedCount >= TP1MinBTC4hBars {
+		symInputs[btcIdx].Bars4h = mergeClosedIntervalKlines(cached, nil, 4*time.Hour, evalHour, DefaultShadow4hKlineLimit)
+		s.cacheMu.Unlock()
+		return nil
+	}
+	reqLimit := DefaultShadow4hKlineLimit
+	if closedCount >= TP1MinBTC4hBars && latestBefore >= wantLatest4hMs-2*fourHourMs && latestBefore < wantLatest4hMs {
+		reqLimit = DefaultShadow4hIncrementalLimit
+	}
+	s.cacheMu.Unlock()
+
+	if s.cfg.Fetch4hKlines == nil {
+		return nil
+	}
+	kl, err := s.cfg.Fetch4hKlines("BTCUSDT", reqLimit)
+	if err != nil {
+		logger.Warnf("⚠️ [BucketShadow] 4h kline fetch failed for BTCUSDT (limit=%d): %v", reqLimit, err)
+		return err
+	}
+	s.cacheMu.Lock()
+	merged := mergeClosedIntervalKlines(s.bars4hCache["BTCUSDT"], kl, 4*time.Hour, evalHour, DefaultShadow4hKlineLimit)
+	s.bars4hCache["BTCUSDT"] = merged
+	s.cacheMu.Unlock()
+	symInputs[btcIdx].Bars4h = merged
+	return nil
+}
+
+// populate15mBarsForSurvivors fetches strictly closed 15m klines (`OpenTime + 15m <= evalHour`)
+// ONLY for Pass-1 surviving symbols of tp1_aligned_continuation (bounded N=4 concurrency).
+func (s *BucketShadowService) populate15mBarsForSurvivors(
+	evalHour time.Time,
+	symInputs []RouteSymbolInput,
+	symIdxByNorm map[string]int,
+	survivors map[string]bool,
+) map[string]error {
+	failed := make(map[string]error)
+	if s == nil || len(survivors) == 0 || s.cfg.Fetch15mKlines == nil {
+		return failed
+	}
+	targets := make([]string, 0, len(survivors))
+	for sym := range survivors {
+		idx, ok := symIdxByNorm[sym]
+		if !ok || len(symInputs[idx].Bars15m) > 0 || (len(symInputs[idx].Bars1h) == 0 && len(symInputs[idx].Klines1h) == 0) {
+			continue
+		}
+		targets = append(targets, sym)
+	}
+	if len(targets) == 0 {
+		return failed
+	}
+	sort.Strings(targets)
+
+	results := make([]fetch1hJobResult, len(targets))
+	sem := make(chan struct{}, DefaultShadow1hFetchConcurrency)
+	var wg sync.WaitGroup
+	for i, sym := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(slot int, normSym string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			kl, err := s.cfg.Fetch15mKlines(normSym, DefaultShadow15mKlineLimit)
+			results[slot] = fetch1hJobResult{klines: kl, err: err}
+		}(i, sym)
+	}
+	wg.Wait()
+
+	for i, sym := range targets {
+		res := results[i]
+		if res.err != nil {
+			logger.Warnf("⚠️ [BucketShadow] 15m kline fetch failed for Pass-1 survivor %s: %v", sym, res.err)
+			failed[sym] = res.err
+			continue
+		}
+		if idx, ok := symIdxByNorm[sym]; ok {
+			symInputs[idx].Bars15m = mergeClosedIntervalKlines(nil, res.klines, 15*time.Minute, evalHour, DefaultShadow15mKlineLimit)
+		}
+	}
+	return failed
 }
 
 // populate1hBarsFromRollingCache populates symInputs[i].Bars1h across all $10M+
@@ -599,6 +802,9 @@ func (s *BucketShadowService) populate1hBarsFromRollingCache(
 	if s.bars1hCache == nil {
 		s.bars1hCache = make(map[string][]market.KlineBar)
 	}
+	if s.klines1hCache == nil {
+		s.klines1hCache = make(map[string][]market.Kline)
+	}
 	if s.bars1hLastSeen == nil {
 		s.bars1hLastSeen = make(map[string]time.Time)
 	}
@@ -615,6 +821,9 @@ func (s *BucketShadowService) populate1hBarsFromRollingCache(
 		if latestBefore == prevHourMs {
 			// Cache already contains completed bars up through [evalHour-1h, evalHour).
 			symInputs[c.idx].Bars1h = mergeClosed1hKlines(cached, nil, evalHour, DefaultShadow1hKlineLimit)
+			if rawCached := s.klines1hCache[c.normSym]; len(rawCached) > 0 {
+				symInputs[c.idx].Klines1h = mergeClosedRawKlines(rawCached, nil, time.Hour, evalHour, DefaultShadow1hKlineLimit)
+			}
 			continue
 		}
 		if s.cfg.Fetch1hKlines == nil {
@@ -631,6 +840,7 @@ func (s *BucketShadowService) populate1hBarsFromRollingCache(
 		if evalHour.Sub(lastSeen) > 48*time.Hour {
 			delete(s.bars1hLastSeen, sym)
 			delete(s.bars1hCache, sym)
+			delete(s.klines1hCache, sym)
 		}
 	}
 	s.cacheMu.Unlock()
@@ -664,9 +874,12 @@ func (s *BucketShadowService) populate1hBarsFromRollingCache(
 			continue
 		}
 		merged := mergeClosed1hKlines(s.bars1hCache[jb.sym], res.klines, evalHour, DefaultShadow1hKlineLimit)
+		mergedRaw := mergeClosedRawKlines(s.klines1hCache[jb.sym], res.klines, time.Hour, evalHour, DefaultShadow1hKlineLimit)
 		s.bars1hCache[jb.sym] = merged
+		s.klines1hCache[jb.sym] = mergedRaw
 		if idx, ok := idxBySym[jb.sym]; ok {
 			symInputs[idx].Bars1h = merged
+			symInputs[idx].Klines1h = mergedRaw
 		}
 	}
 	return failed
@@ -722,7 +935,12 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	for bID, m := range s.bucketCooldowns {
 		cp := make(map[string]time.Time, len(m))
 		for k, v := range m {
-			cp[k] = v
+			if !v.IsZero() {
+				// Anchor cooldown expiry comparison to UTC top-of-hour so sub-minute
+				// execution jitter (e.g. T0=10:00:28Z -> T1=22:00:16Z = 43188s) never
+				// falsely suppresses a legitimate +12h whole-hour trigger (Audit §4.5 #2).
+				cp[k] = v.UTC().Truncate(time.Hour)
+			}
 		}
 		cdSnapshot[bID] = cp
 	}
@@ -762,19 +980,46 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		symIdxByNorm[market.Normalize(symInputs[i].Symbol)] = i
 	}
 
+	tp1Enabled := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation]
+	retryDeadline := evalHour.Add(4*time.Minute + 30*time.Second)
+
 	// Warm / incrementally refresh rolling 180-bar closed-1h cache across all
 	// $10M+ eligible symbols (bounded N=4 workers) so B2 and B5 evaluate their
 	// exact locked ATR14/ATR56 target-cohort definitions across 100% of coils
-	// and 4h movers (MF-03).
-	failed1hBySym := s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, nil)
+	// and 4h movers (MF-03), and always retain BTCUSDT when tp1 bucket is active.
+	var mustInclude1h map[string]bool
+	if tp1Enabled {
+		mustInclude1h = map[string]bool{"BTCUSDT": true}
+	}
+	failed1hBySym := s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, mustInclude1h)
 
-	// Pass 1: Pre-ATR DB screening across enabled buckets to identify Pass-1
+	if tp1Enabled {
+		if btc4hErr := s.populateBTC4hBars(evalHour, symInputs, symIdxByNorm); btc4hErr != nil && evalTime.Before(retryDeadline) {
+			report.Deferred = true
+			report.DeferReason = fmt.Sprintf("4h kline fetch failed for BTCUSDT: %v", btc4hErr)
+			s.recordDeferral(report)
+			return report, nil
+		}
+		if btc1hErr, failedBTC1h := failed1hBySym["BTCUSDT"]; failedBTC1h && evalTime.Before(retryDeadline) {
+			report.Deferred = true
+			report.DeferReason = fmt.Sprintf("1h kline fetch failed for BTCUSDT: %v", btc1hErr)
+			s.recordDeferral(report)
+			return report, nil
+		}
+	}
+
+	// Pass 1: Pre-ATR / coarse screening across enabled buckets to identify Pass-1
 	// candidates (including any symbol outside top-220 or whose 1h fetch failed).
 	pass1Candidates := make(map[string]bool)
+	tp1Pass1Candidates := make(map[string]bool)
 	extraToFetch := make(map[string]bool)
+	var tp1Evaluator BucketEvaluator
 	for _, ev := range s.evaluators {
 		if !s.cfg.EnabledBuckets[ev.BucketID()] {
 			continue
+		}
+		if ev.BucketID() == store.BucketIDTP1AlignedContinuation {
+			tp1Evaluator = ev
 		}
 		preOut := ev.Evaluate(RouteEvalInput{
 			EvalTime:  evalTime,
@@ -785,6 +1030,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		for _, sig := range preOut.Signals {
 			normSym := market.Normalize(sig.Symbol)
 			pass1Candidates[normSym] = true
+			if ev.BucketID() == store.BucketIDTP1AlignedContinuation {
+				tp1Pass1Candidates[normSym] = true
+			}
 			if idx, ok := symIdxByNorm[normSym]; ok && len(symInputs[idx].Bars1h) == 0 && symInputs[idx].ATR14_1h <= 0 {
 				if _, alreadyFailed := failed1hBySym[normSym]; !alreadyFailed {
 					extraToFetch[normSym] = true
@@ -796,6 +1044,20 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		for sym, kErr := range s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, extraToFetch) {
 			failed1hBySym[sym] = kErr
 		}
+		// Re-run TP1 Pass-1 with newly fetched 1h bars so 15m fetches remain strictly
+		// restricted to true closed-1h Pass-1 survivors.
+		if tp1Evaluator != nil {
+			tp1Pass1Candidates = make(map[string]bool)
+			preOut := tp1Evaluator.Evaluate(RouteEvalInput{
+				EvalTime:  evalTime,
+				Symbols:   symInputs,
+				Cooldowns: cdSnapshot[tp1Evaluator.BucketID()],
+				DeferATR:  true,
+			})
+			for _, sig := range preOut.Signals {
+				tp1Pass1Candidates[market.Normalize(sig.Symbol)] = true
+			}
+		}
 	}
 
 	if len(failed1hBySym) > 0 {
@@ -806,11 +1068,28 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			}
 		}
 		sort.Strings(failedPass1)
-		retryDeadline := evalHour.Add(4*time.Minute + 30*time.Second)
 		if len(failedPass1) > 0 && evalTime.Before(retryDeadline) {
 			report.Deferred = true
 			report.DeferReason = fmt.Sprintf("1h kline fetch failed for pass-1 candidate(s) [%s]: %v",
 				strings.Join(failedPass1, ","), failed1hBySym[failedPass1[0]])
+			s.recordDeferral(report)
+			return report, nil
+		}
+	}
+
+	// Stage 1.5 (Audit M3): Fetch strictly closed 15m klines ONLY for surviving
+	// Pass-1 symbols of tp1_aligned_continuation.
+	if tp1Enabled && len(tp1Pass1Candidates) > 0 {
+		failed15mBySym := s.populate15mBarsForSurvivors(evalHour, symInputs, symIdxByNorm, tp1Pass1Candidates)
+		if len(failed15mBySym) > 0 && evalTime.Before(retryDeadline) {
+			failed15mSyms := make([]string, 0, len(failed15mBySym))
+			for sym := range failed15mBySym {
+				failed15mSyms = append(failed15mSyms, sym)
+			}
+			sort.Strings(failed15mSyms)
+			report.Deferred = true
+			report.DeferReason = fmt.Sprintf("15m kline fetch failed for tp1 pass-1 survivor(s) [%s]: %v",
+				strings.Join(failed15mSyms, ","), failed15mBySym[failed15mSyms[0]])
 			s.recordDeferral(report)
 			return report, nil
 		}
@@ -971,6 +1250,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			ATR14_1h:             sig.ATR14_1h,
 			StopDistance:         sig.StopDistance,
 			StopLoss:             sig.StopLoss,
+			TakeProfit:           sig.TakeProfit,
+			TargetR:              sig.TargetR,
+			BTCRegime:            sig.BTCRegime,
 			TimeExitHours:        sig.TimeExitHours,
 			MakerEntryConfigured: sig.MakerEntry,
 			QuoteVolume24h:       sig.QuoteVolume24h,
@@ -1335,22 +1617,29 @@ func gradeShadowSignal1mWithInterval(
 	}
 
 	// 1. Score Taker Track anchored to takerBars[0].Open (HH:00:00 1m open).
+	useTP1 := sig.TargetR > 0 && !math.IsNaN(sig.TargetR) && !math.IsInf(sig.TargetR, 0)
 	takerEntryPrice := takerBars[0].Open
-	var takerStopLoss float64
+	var takerStopLoss, takerTakeProfit float64
 	if isLong {
 		takerStopLoss = takerEntryPrice - sig.StopDistance
+		if useTP1 {
+			takerTakeProfit = takerEntryPrice + sig.TargetR*sig.StopDistance
+		}
 	} else {
 		takerStopLoss = takerEntryPrice + sig.StopDistance
+		if useTP1 {
+			takerTakeProfit = takerEntryPrice - sig.TargetR*sig.StopDistance
+		}
 	}
 	takerStopPct := sig.StopDistance / takerEntryPrice
-	if takerStopLoss <= 0 || takerStopPct <= 0 {
+	if takerStopLoss <= 0 || takerStopPct <= 0 || (useTP1 && takerTakeProfit <= 0) {
 		return zero, false
 	}
 
 	takerReason := "time_exit"
 	takerExitPrice := takerBars[len(takerBars)-1].Close
 	takerExitUnix := (takerBars[len(takerBars)-1].OpenTime + oneMinMs) / 1000
-	takerSLIdx := -1
+	takerExitIdx := -1
 	var takerGrossR float64
 	maxMFE := 0.0
 	minMAE := 0.0
@@ -1370,25 +1659,42 @@ func gradeShadowSignal1mWithInterval(
 		if idx == 0 || favR > maxMFE {
 			maxMFE = favR
 		}
-		if idx == 0 || advR < minMAE {
-			minMAE = advR
-		}
-		if hitSL {
-			// Conservative same-bar ambiguity rule: SL touch = -1.00R gross.
-			takerReason = "stop_loss"
-			takerSLIdx = idx
-			takerExitPrice = takerStopLoss
-			takerExitUnix = (b.OpenTime + oneMinMs) / 1000
-			takerGrossR = -1.0
-			if minMAE > -1.0 {
-				minMAE = -1.0
+		if takerReason == "time_exit" {
+			if idx == 0 || advR < minMAE {
+				minMAE = advR
 			}
-			break
+			if hitSL {
+				// Conservative same-bar ambiguity rule: check SL FIRST; same-bar SL+TP1 = stop_loss (-1.00R gross).
+				takerReason = "stop_loss"
+				takerExitIdx = idx
+				takerExitPrice = takerStopLoss
+				takerExitUnix = (b.OpenTime + oneMinMs) / 1000
+				takerGrossR = -1.0
+				if minMAE > -1.0 {
+					minMAE = -1.0
+				}
+				break
+			}
+			if useTP1 {
+				hitTP1 := (isLong && b.High >= takerTakeProfit) || (!isLong && b.Low <= takerTakeProfit)
+				if hitTP1 {
+					takerReason = "tp1_hit"
+					takerExitIdx = idx
+					takerExitPrice = takerTakeProfit
+					takerExitUnix = (b.OpenTime + oneMinMs) / 1000
+					takerGrossR = sig.TargetR
+					if maxMFE < sig.TargetR {
+						maxMFE = sig.TargetR
+					}
+					// Continue scanning remaining bars solely for 12h right-tail MFE observation (Audit §3.3 #2)
+					// while locking exit reason/price/time/grossR/MAE at the exact TP1 touch candle.
+				}
+			}
 		}
 	}
 
-	if takerReason == "stop_loss" {
-		if len(takerBars) < minRequiredBars && !isContiguous1mPrefix(takerBars[:takerSLIdx+1], t0Ms, oneMinMs) {
+	if takerReason == "stop_loss" || takerReason == "tp1_hit" {
+		if len(takerBars) < minRequiredBars && !isContiguous1mPrefix(takerBars[:takerExitIdx+1], t0Ms, oneMinMs) {
 			return zero, false
 		}
 	} else {
@@ -1408,13 +1714,19 @@ func gradeShadowSignal1mWithInterval(
 
 	// 2. Score Simulated Post-Only (GTX) Maker Track against resting limit sig.EntryRefPrice.
 	makerStopPct := sig.StopDistance / sig.EntryRefPrice
-	var makerStopLoss float64
+	var makerStopLoss, makerTakeProfit float64
 	if isLong {
 		makerStopLoss = sig.EntryRefPrice - sig.StopDistance
+		if useTP1 {
+			makerTakeProfit = sig.EntryRefPrice + sig.TargetR*sig.StopDistance
+		}
 	} else {
 		makerStopLoss = sig.EntryRefPrice + sig.StopDistance
+		if useTP1 {
+			makerTakeProfit = sig.EntryRefPrice - sig.TargetR*sig.StopDistance
+		}
 	}
-	if makerStopPct <= 0 || makerStopLoss <= 0 {
+	if makerStopPct <= 0 || makerStopLoss <= 0 || (useTP1 && makerTakeProfit <= 0) {
 		return zero, false
 	}
 
@@ -1478,22 +1790,33 @@ func gradeShadowSignal1mWithInterval(
 		makerExitReason = "time_exit"
 		makerExitPrice = makerBars[len(makerBars)-1].Close
 		makerExitUnix := (makerBars[len(makerBars)-1].OpenTime + oneMinMs) / 1000
-		makerSLIdx := -1
+		makerExitIdx := -1
 		var mGross float64
 		for idx, b := range makerBars {
 			hitSL := (isLong && b.Low <= makerStopLoss) || (!isLong && b.High >= makerStopLoss)
 			if hitSL {
 				makerExitReason = "stop_loss"
-				makerSLIdx = idx
+				makerExitIdx = idx
 				makerExitPrice = makerStopLoss
 				makerExitUnix = (b.OpenTime + oneMinMs) / 1000
 				mGross = -1.0
 				break
 			}
+			if useTP1 {
+				hitTP1 := (isLong && b.High >= makerTakeProfit) || (!isLong && b.Low <= makerTakeProfit)
+				if hitTP1 {
+					makerExitReason = "tp1_hit"
+					makerExitIdx = idx
+					makerExitPrice = makerTakeProfit
+					makerExitUnix = (b.OpenTime + oneMinMs) / 1000
+					mGross = sig.TargetR
+					break
+				}
+			}
 		}
 
-		if makerExitReason == "stop_loss" {
-			if len(makerBars) < minRequiredBars && !isContiguous1mPrefix(makerBars[:makerSLIdx+1], makerFillOpenMs, oneMinMs) {
+		if makerExitReason == "stop_loss" || makerExitReason == "tp1_hit" {
+			if len(makerBars) < minRequiredBars && !isContiguous1mPrefix(makerBars[:makerExitIdx+1], makerFillOpenMs, oneMinMs) {
 				return zero, false
 			}
 		} else {

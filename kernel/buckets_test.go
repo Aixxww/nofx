@@ -437,6 +437,9 @@ func TestAllBucketsPoisonRowZeroLookaheadAndConservation(t *testing.T) {
 				FlowBuckets: makeClosedRouteFlowBuckets(evalHour, 44, 5_000, 1.10, 1.10, nil),
 				Bars1h:      makeCustomCompleted1hBars(evalHour, 170, 100.0, 2.0, 2.0),
 			},
+			// BTC closed 4h/1h clock + TP1SYM firing tp1_aligned_continuation long
+			buildTP1BTCFixture(evalHour, TP1BTCRegimeUp),
+			buildTP1CandidateFixture(evalHour, defaultValidLongSpec("TP1SYM")),
 		}
 	}
 
@@ -456,8 +459,34 @@ func TestAllBucketsPoisonRowZeroLookaheadAndConservation(t *testing.T) {
 			TopLSPosition:     rf64p(99.0),
 			NetFlowQuote:      &poisonFlow,
 		})
-		// 2. Poison forming 1h bar at OpenTime = 12:00:00 with High = 1e9!
+		// 2. Poison forming 4h / 1h / raw-1h / 15m bars at OpenTime = 12:00:00!
+		poisonSyms[i].Bars4h = append(poisonSyms[i].Bars4h, market.KlineBar{
+			Time:   evalHour.UnixMilli(),
+			Open:   52000.0,
+			High:   1e9,
+			Low:    1.0,
+			Close:  1.0,
+			Volume: 1e12,
+		})
 		poisonSyms[i].Bars1h = append(poisonSyms[i].Bars1h, market.KlineBar{
+			Time:   evalHour.UnixMilli(),
+			Open:   100.0,
+			High:   1e9,
+			Low:    0.0001,
+			Close:  5e8,
+			Volume: 1e12,
+		})
+		poisonSyms[i].Klines1h = append(poisonSyms[i].Klines1h, market.Kline{
+			OpenTime:            evalHour.UnixMilli(),
+			Open:                100.0,
+			High:                1e9,
+			Low:                 0.0001,
+			Close:               1.0,
+			Volume:              1e9,
+			QuoteVolume:         1e12,
+			TakerBuyQuoteVolume: 0.01 * 1e12,
+		})
+		poisonSyms[i].Bars15m = append(poisonSyms[i].Bars15m, market.KlineBar{
 			Time:   evalHour.UnixMilli(),
 			Open:   100.0,
 			High:   1e9,

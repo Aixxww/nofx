@@ -51,6 +51,9 @@ type BucketShadowSignal struct {
 	ATR14_1h             float64  `gorm:"column:atr14_1h;not null;default:0" json:"atr14_1h"`
 	StopDistance         float64  `gorm:"column:stop_distance;not null;default:0" json:"stop_distance"`
 	StopLoss             float64  `gorm:"column:stop_loss;not null;default:0" json:"stop_loss"`
+	TakeProfit           float64  `gorm:"column:take_profit;not null;default:0" json:"take_profit,omitempty"`
+	TargetR              float64  `gorm:"column:target_r;not null;default:0" json:"target_r,omitempty"`
+	BTCRegime            string   `gorm:"column:btc_regime;not null;default:''" json:"btc_regime,omitempty"`
 	TimeExitHours        float64  `gorm:"column:time_exit_hours;not null;default:12" json:"time_exit_hours"`
 	MakerEntryConfigured bool     `gorm:"column:maker_entry_configured;not null;default:false" json:"maker_entry_configured"`
 	QuoteVolume24h       float64  `gorm:"column:quote_volume_24h;not null;default:0" json:"quote_volume_24h"`
@@ -229,7 +232,8 @@ func (s *BucketShadowStore) UpsertSignal(sig *BucketShadowSignal) error {
 		{Name: "eval_hour_unix"},
 	}
 	updateCols := []string{
-		"rule_hash", "route_disposition", "co_buckets_json", "is_breadth_storm",
+		"rule_hash", "take_profit", "target_r", "btc_regime",
+		"route_disposition", "co_buckets_json", "is_breadth_storm",
 		"veto_status", "features_json", "updated_at",
 	}
 	if err := s.db.Clauses(clause.OnConflict{
