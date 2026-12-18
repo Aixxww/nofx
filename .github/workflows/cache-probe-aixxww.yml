@@ -1,0 +1,184 @@
+name: cache-probe-aixxww
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure zstd
+        run: command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+      - name: Probe buildkit caches
+        uses: actions/github-script@v9
+        env:
+          CACHE_VERSION: 693bb7016429d80366022f036f84856888c9f13e00145f5f6f4dce303a38d6f2
+          CACHE_KEYS: |
+            buildkit-blob-1-sha256:350517c3be7d98583bf8add1014f6abb38dbc851e5ff8d53b7e4995414bdedfb
+            buildkit-blob-1-sha256:d995c3e0ebbaa0bf5e92d76f03b7d64632ebab56929df0ce07cc772e2ca2817d
+            buildkit-blob-1-sha256:75e756a4d28f62d26d60e0ca1725166220ada759232c45a433881ff0fd6cc1d9
+            buildkit-blob-1-sha256:f218c12ce92ad6cf10146814e40ce7afd204084a71d36a966bcf05ac3cbdb35b
+            buildkit-blob-1-sha256:23c03e1f45eecbc55190f52d4ce6f31fffa8a647127f2bb3a5c557c54c47724f
+            buildkit-blob-1-sha256:bb80d3605f2076423280155bbbaaa6c99a2239e8c2f6fb915f42ef741bc10905
+            buildkit-blob-1-sha256:0ef82becf83a4599ed9d80724ee1a0038b5ccb32d5211028554cfaf9bc3c07b8
+            buildkit-blob-1-sha256:78b4ad6679446dd691cfa7e09fd141ec3b7b4f85a2fdfdf51541d2adb38b06b2
+            buildkit-blob-1-sha256:8532692ce7d92a283343e53ed6964664bbd77b1577929d5e5d3a6ee7963ed08f
+            buildkit-blob-1-sha256:d8b1b244a801664c83de7982d6ee0fde0eb2deaee3c068c81514456c0bb813a3
+            buildkit-blob-1-sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17
+            buildkit-blob-1-sha256:916b0eb93fdee80c2fba4dbe91e5d1bec47c7d8424a3a15ad7f7526b3032a30b
+            buildkit-blob-1-sha256:b90627b8f4292fd3cb63f0f27f0b11c37f04ba88ef3b78d4948ea0ace18c85e9
+            buildkit-blob-1-sha256:9da433b04da59ef99c04cb4adb18de4b272fa6f5116efa4eb779876d95e50f39
+            buildkit-blob-1-sha256:272cbe758287982b2c7b62a27569df2d74716fdea812b4b3573dab2658c8ddbe
+            buildkit-blob-1-sha256:6d14a3e596f278fbe99f7c3e405390684e93451e9cf35c816e52c210191f622c
+            buildkit-blob-1-sha256:d80d2cc86abafd8631df89fc4be3bcf58050258554c728a970ad35d0f6dea0aa
+            buildkit-blob-1-sha256:0f896c99c430c76bbb606ef67cfee56de4227ee042b6d8aa724a62fab80825d9
+            buildkit-blob-1-sha256:39ac7b52c25582f350880b091ac660cd69819d59bec076f0a54719b8cf4a6d5c
+            buildkit-blob-1-sha256:caf2d67c5f38f56c529605ebdbdf518567e0f925bd9742faf0f3a6266e621c13
+            buildkit-blob-1-sha256:06c8e54092ab667b55f171124b7c47f930ed039fec92fe78953081287cd3cafa
+            buildkit-blob-1-sha256:9619e6a687ac518e01964979fe83292772c367ee6f930f69129504e9ec96fbca
+            buildkit-blob-1-sha256:6ac70d3d680f5db79876b38cf802ea538bb62af68ff1eff84c144d9bab2faa17
+            buildkit-blob-1-sha256:4a013677ccbb69d1862bc31c1bb752887115d33a3d8695efefb8c9cf99f3b14c
+            buildkit-blob-1-sha256:d7379a17f7616f1efb14853d2cb73cbafaca389da7e1ac541dbe887cf0f905d9
+            buildkit-blob-1-sha256:45d2e3aa0ab8c3677bff29754f627f2c70bcf745c8bac2c1493ca9957a260403
+            buildkit-blob-1-sha256:68d9bb1445fbdfc9a11db9992794bc3fb67439cf02f375528a97dd2e61776dee
+            buildkit-blob-1-sha256:0bdbc7c5e6436d2b6370528c821e952a07936777538a2376f78a736ccd4c7902
+            buildkit-blob-1-sha256:c6d36cf9ad4ffddf61578516e0cdf7aa40fde3df82044e4dbf76fda2cd6c6907
+            buildkit-blob-1-sha256:fe459c057b2c35b0151f0858cbbc1dfa0eb3533564882031ac6030c91a80524e
+            buildkit-blob-1-sha256:2339675d4b73883f6b9000e0fef2bdde1d4845a0eb388806d2d6a23409152997
+            buildkit-blob-1-sha256:0b1608e603e7d5c2ad66e0043ef2c7f1e9b37dffa06a5eafc18f54a9b0fb2b74
+            buildkit-blob-1-sha256:71a14873630d26031c595ad4242b1a63a1f26c67a979af115657a528a2b25883
+            buildkit-blob-1-sha256:6206ef086b3529e5e5f93459228b856c2d06a3c012a19f93f72ce909df5a40ba
+            buildkit-blob-1-sha256:e6de17dac9f0fae7d35e8742b13ab20a4ced7216c5f66bd88c14b9c1452c69cb
+            buildkit-blob-1-sha256:982500b8c70127b1d4b7b56b5088fc56c0b629e36a5568c8f3da5b8364b76257
+            buildkit-blob-1-sha256:c48217615a72a4cb1e3b9f5c9c204c6fb6f5b007ef3ceb098c29358a2bcadc10
+            buildkit-blob-1-sha256:2ab2e48dc36738c85a15634da06c6037320cacfaa9800ad63c82610c4037525f
+            buildkit-blob-1-sha256:97ee03759484c8ca6b3f04b3ce613f021bbd61ef8c84be0d04009f35a8f29488
+            buildkit-blob-1-sha256:da4ca08701309de9d6f2a2aaad62c3059a1326fdaaeae82af03211568dcb1171
+            buildkit-blob-1-sha256:063fe874862855e5a4d7663033928380d4e0526259d702e898d6327ce1fdd771
+            buildkit-blob-1-sha256:f2ee7b176d93f9ef833a5138221dab32d62afd6af3d2334ea6692080a78877fc
+            buildkit-blob-1-sha256:f2e07add76b83b7edebc2711fa565e7f546d393c5941b969d30f686c45b7e7f0
+            buildkit-blob-1-sha256:292e8d10cc2c0e053a36820cb0d21aa2e21545d2630a4550e5635d77b89ba42d
+            buildkit-blob-1-sha256:f5b52badba8e8680747a46f7d78a87559f9cd9785a3260fd01a303221e9062ed
+            buildkit-blob-1-sha256:5a5b06442f31f8aab13919d65c1ac03f7efc0eb1f14a791bd3919b17b8003f53
+            buildkit-blob-1-sha256:0a266d5165678e530fd183d8a15850418b7e3fabfdc5d19c810c00f21a2fcb9a
+            buildkit-blob-1-sha256:b76237c077a4f185679d898fb5be68243c255067d185e5aaf60ea37e84ccafed
+            buildkit-blob-1-sha256:58582242f828132084a8dbca836312a4170ca1dac4449f000f1e8f049acb955a
+            buildkit-blob-1-sha256:014028d28ec7577e09c46855e3cf24ffbfa001c19bddc027603d27a2e54ce449
+            buildkit-blob-1-sha256:4d8a76e1c56f38c5e091510e6b0d4e66c147c4c9450803368827d623f6467189
+            buildkit-blob-1-sha256:ad554a353a25a5f82c2486a3f7b6d5112e1f372d9874bea85e204e07ff8d2a2c
+            buildkit-blob-1-sha256:69227bea86c1f8c5a60d81556ca5d1349117197efe57f9b02e5834b1b3fb2fba
+            buildkit-blob-1-sha256:dcf482412c551aca16fddc27dcaf6814057c22d330e52c1daca6d9afe8377ea9
+            buildkit-blob-1-sha256:6bc4216e521f75d3eb205619ece603cd76aebf1221c7422388b91240bf39b77f
+            buildkit-blob-1-sha256:d56e9946dfc6ce89486d28eb84bb092946c4011a09f2d6f5d07f5e94958f296d
+            buildkit-blob-1-sha256:721cfa868eab279ace51795e713ffb99989594714df8a66d5502e8110be19776
+            buildkit-blob-1-sha256:2cf2775d268d1d81dcedb30faae524d4335d0618c6458b3c2472575b1d5e356c
+            buildkit-blob-1-sha256:fc217ae0a622022056e335fda9f685f58b3c4d98e2fa10c59d44d1f5fa5392cf
+            buildkit-blob-1-sha256:392563a8e467434c95cd7838eb0877303c2c971a45ceae96ec65aa6358994ed9
+            buildkit-blob-1-sha256:6c0c12737b0acb4309444f6583fa36cc1c5041d458da81717cfc6bb5faa288a7
+            buildkit-blob-1-sha256:03dc8aa87d1ef107b853b8233734a1de8a707595baf356bb3a4cfa4dad296cb2
+            buildkit-blob-1-sha256:cef96ddd9935e5c3c23c2edf3ec0ae8e925d562af2a7744e046bb59375c5cdcd
+            buildkit-blob-1-sha256:2b07da0e5f08f41e8779aaab7e6dc04d43a008e80bd1e0f721889a4ccc2cc31d
+            buildkit-blob-1-sha256:ffff701fead12fa566400b318dffde247d03b6cbcce1a63b1f8af9d5c6b27cdb
+            buildkit-blob-1-sha256:3a653fb557ac72ab965196618b209a54615182bba603d3e56e6a8061dd1fa97b
+            buildkit-blob-1-sha256:087bd4985caec214c59a3138e5d22afdd3203b85a461e6118b183eef7c44da75
+            buildkit-blob-1-sha256:e311d01c0a8bbf8b82fae0c8dfd293bdd87873aa14c750e0f7e137a8b1fc7e49
+            buildkit-blob-1-sha256:4a326910c227ba8e41284aaf8f8f09aa5311b822dd2512b53d32b6d1de046403
+            buildkit-blob-1-sha256:a27594e486d3a79ef0426de7429bfe7f05d6de8f2abd1f6c98248f9efcb37d49
+            buildkit-blob-1-sha256:3a52211d47dea3229329cd58995c111939e9c0053602682206589aafe95eeb63
+            buildkit-blob-1-sha256:c5804ef2516a927c001da1ffa0e557ea04ac63341be6c10e5ef2ad3b47a18fdf
+            buildkit-blob-1-sha256:6ce0cdf82680eb5de5a60a0a22d8ae8802defe29b5936e564b823704e2766084
+            buildkit-blob-1-sha256:db4b7f11ba543d1e24212b14b23b2efe0c165254bf4b0a734a6fa8cf79cd3366
+            buildkit-blob-1-sha256:c997d3c2efc0edc67e1d27a19c43733d0deaa89f2bce588c54c9a6bb7e7cfaf5
+            buildkit-blob-1-sha256:aa9083c4a58d8a95d1601fe0256e95f6d668de60979be221d050500bfc498b71
+            buildkit-blob-1-sha256:1fb443b47c99480af28ee53b619a5b4c3df63438ccbb593b5b88208354ec6a1e
+            buildkit-blob-1-sha256:6ecd816f3ca76e1a54b340a39978717df9f6724b46a20bf7c9ee918a52a8399d
+            buildkit-blob-1-sha256:bb97712971e86fa935b1df54a15f638d73955230d794bde2557a3d93978a02d3
+            buildkit-blob-1-sha256:2d4df222648d63ab30abdb675d1898a693abfdbfda8fc36aa5ef59e3d687daa3
+            buildkit-blob-1-sha256:0fd751d52a5306b7f23b114bc99d4a5a643a694bcf91fbce4c08ed81aca73d70
+            buildkit-blob-1-sha256:17a0bd39ec25b7a8259ba3cc7df67944e10b2716cc98fa81d02bf9d1cfe33a71
+            buildkit-blob-1-sha256:c56d7dee90ac79e60216ee638021d6c1546b4e257787d058d7cdcd4b6fea9b4c
+            buildkit-blob-1-sha256:4a79bd8944afdde6275c8d2979939694589cd01f30732ecac71a12b0506da2cb
+            buildkit-blob-1-sha256:ae8ba315148b5ae5245d0f5a79ae5cb16b64b66b972605b01808123219d19338
+            buildkit-blob-1-sha256:9ab8b90556fd85bdb6cb347f39e84326e60ba358734b4941dddf70803e3eaf34
+            buildkit-blob-1-sha256:f104d0f8bafb5ce872db3e0c2d6fd0ba9981c21f782fbb1bca1fb2ccbd1e09e4
+            buildkit-blob-1-sha256:545e308cfd26669b6828059f76f9322c28710f89bdc18ad25530648afe18de54
+            buildkit-blob-1-sha256:a5c0fa312b6e82e29947b502f540ba9dfa258f570b65abb211a76da9ed6e4bc5
+            buildkit-blob-1-sha256:096d79ae1ef8fadfb2bfad9e5836f11e63c9947436a6e3998707673f0dd34458
+            buildkit-blob-1-sha256:5257df900d17cb49daf795126d02012f77a7d21b6bd4a45445d7d01e501b9aac
+            buildkit-blob-1-sha256:5194d529c3773acc9163d077b114af3203d10ab1bb7b82ba8f7aab786e01e213
+            buildkit-blob-1-sha256:1c906a8a7390c206e95a2c7ea5691cc423f95477c589615639bd5dfb42d882f1
+            buildkit-blob-1-sha256:edccad625a7e9f586932316cbefea1034be37da3694523adde6c28b25dee6f40
+            buildkit-blob-1-sha256:e4a73fb79e3f7ae4e5ee67ab1e90b4b663dead0a8ec1e6fe7c66ad813e382b62
+            buildkit-blob-1-sha256:2b3cc3012896551e3a59d05beabbbb339600a4dcb9915287012428055088624c
+            buildkit-blob-1-sha256:698e5afd13e5838c9e58e3a4f71aa67d6978a33f1def72ad227b0724f0c688eb
+            buildkit-blob-1-sha256:8068534f0e7d77490e16d4e55965f7d05a3779b2b75d046f7057a9b433c1dcc9
+            buildkit-blob-1-sha256:0c07cf9bfc74eba9f4f4323149c2ce31e4f9871c2f341a933247d06980d16d64
+            buildkit-blob-1-sha256:b4d60acd8e5ae3167daee1fad1ffe2855009322839f8dcbe0388559454a42d7e
+            buildkit-blob-1-sha256:ee7627f14b2c2ef6221f4c9e75407f6e2f81dc67808415f3a99b12c46dd26381
+            buildkit-blob-1-sha256:01f6869763edeece891f242b721db7870b86eea9bbfd993b2f8c1a9fb418d1ab
+            buildkit-blob-1-sha256:4896d7ceee8754475149c2b055d7a672f95c662197b147df7a526ea2eb91ffe1
+            buildkit-blob-1-sha256:5ad08fff4c7dd21b202970c27319445f65caa77e807705c012750ac402e3dc9e
+            buildkit-blob-1-sha256:a74864e3feceb9da108155f948435cc1bb7ff3044ac4d4bff3d9055ccab04c06
+            buildkit-blob-1-sha256:c0398a1d8cc971f20e2255aa230f8a41d656a99f6b5c7c0bbe93cdf148488ce8
+            buildkit-blob-1-sha256:d19e0e8ff281e6802c85256e99643e32624b4b1a123df4c4eb81c3428186e0b3
+            buildkit-blob-1-sha256:8251b6e5167fbc5c6882e76dc98f53108acb4ada8634ee2b2d20f51a9e7b61bb
+            buildkit-blob-1-sha256:e7533dd34d2926c8c02afccc28dad1ab3a9d6a1a21ff6c642d3f92af40f8f1a0
+            buildkit-blob-1-sha256:e9ead1610320f7ad090a6a4f59cd5633881da7e689e8cf6547530a678b82ff25
+            buildkit-blob-1-sha256:d70294d0eb31803ef49b2368999d08f6cb006c12c4e32622766356341b72728f
+            buildkit-blob-1-sha256:d075e9434b5b126cce67308ef4c31f1de5e4ef411f8e992da7718fcaaf72cb9b
+            buildkit-blob-1-sha256:01640a297264131346f88b3b357994861a4667ce9d48000e0548a6db2a116435
+            buildkit-blob-1-sha256:07cd83f583d53518227261e009cd5ec8f974800518fe93a7f63274ea37d91d5f
+            buildkit-blob-1-sha256:bbafeec41f96c994d0421c3f4d1a73697e0ba9f2b1ee72d2bf54f0c41e530404
+            buildkit-blob-1-sha256:e5f8fe67c1e12b44e2c94d2a3d28ab9dc50d18231a774cb5809f9a00f1f13c7e
+            buildkit-blob-1-sha256:7f29afbe96d14d32c879a6fa77c9215b94939a37c709995bc82c93411037d479
+            buildkit-blob-1-sha256:7c28ba7ea0ce9af90fcfd86629592f3929ec1139a5f26d3108f85db4e53a9d4c
+            buildkit-blob-1-sha256:b2cfc367cb90bd1944554d9dcbd0ba1ae2c992ad35a1659813c2e139a81d0e48
+            buildkit-blob-1-sha256:f64d732997a02e45cca29ef334d56f89f7599c8937c2617b6467edd19bc037d6
+            buildkit-blob-1-sha256:a94c83531ba7576359e03e46d0d016e4229090ed910e64a7990f6edc9cedf8fb
+            buildkit-blob-1-sha256:b7d2740e0c4540e718f47ee30a823a5c8384abd3d3ad615f657688ef4d1a4e00
+            buildkit-blob-1-sha256:5c33e2ed3ab4a218249be1336aa9cfe6baa7f9fdd896a606c92998ce66b10a45
+            buildkit-blob-1-sha256:df242b57d8a6f5ee0130e5b8b92f65efab7cb75d1d29ec42b10081cc91a450e6
+            buildkit-blob-1-sha256:ac964472cfd34cd88520d50b39e4495bac26fbe83f698c8afdf517a1b9b718b4
+            buildkit-blob-1-sha256:13a3e13f6600dc3d9a84030e849fc027aea6407899122359e88c2b351cc86fcb
+            buildkit-blob-1-sha256:fb242fb5f7f9e09c352075422e1060724b98cb0862d662bea4d50d2b18028a0f
+            buildkit-blob-1-sha256:d3f81f0d165d2e03c53fe4a4400ebfd6aab662696cfd351d4f477b3f5c67ba17
+            buildkit-blob-1-sha256:517e0b12322c10d722fbc17a75df8c012c95e703db178e2bf3985db92bb71fae
+            buildkit-blob-1-sha256:977ec500f1530e975e888e782d04b4b2cbfb03cbd1bb2c13ac632c4957a20e39
+            buildkit-blob-1-sha256:f3d82275fe394e86979f30664b233cbddc125d4ea4bdccaaef9f4a19eb23a727
+            buildkit-blob-1-sha256:35be0a578f87d31b6f81523d0f84bbf1fec288b083a42113ad82c4e1a4071b79
+            buildkit-blob-1-sha256:b77d34c73456239e755f7f924264a6e7348f82250a241645e4c29140217b9fae
+            buildkit-blob-1-sha256:aabe2e2b98297ac7e2b310e81d9003466f06d7009fcaa8f9a077928d90132982
+            buildkit-blob-1-sha256:dab90454d06ecdf0a0f084272eaed8a3b44fb3def759d58b8f8fc4b2a48811fe
+            buildkit-blob-1-sha256:3c06164d4dc0a351746d35b80d4526237c30c19551f593239a4f70997d4f3a48
+            buildkit-blob-1-sha256:b6177e1f18a5a3505b56920ffc7ec96b5f38d730f248b06d6847accec6d3e566
+            buildkit-blob-1-sha256:a5a3634d74f0789944d48a9124bcc4cb2a44f792f9bc59d9080ab677670d4e54
+            buildkit-blob-1-sha256:0ddce0c732862e38da40c649f8a9910373d04bc8b3e45194b5678740cc42ab41
+            buildkit-blob-1-sha256:e8dc29a8e19447165a99bad4486f59c92a7ee75200cdc166ea77eb3d483e4574
+            buildkit-blob-1-sha256:dcf9a8eccb2c449f28631943f7bcdee755864a7b8c18e2e1520efeb2f3e33970
+            buildkit-blob-1-sha256:3da9bb54b79566a1c71fd0592b6e3531cb0ff0c6ec57311cf1fd068b6bbecea9
+            buildkit-blob-1-sha256:f1f2cbf5b51058c88d4e6c830bb26881f8e215310d7e1d5f2b1da3562fdf7bf5
+            buildkit-blob-1-sha256:7d629fa16ebded67fdeccaf8cc3208efd56e49cae4bb45d6426f04af54f461b2
+            buildkit-blob-1-sha256:df8d622edfd2d48720e5a4097ce3098fc505370558208528c04b1c216fa195d8
+            buildkit-blob-1-sha256:920ca180e9da4d95941bfad4f464d014ff7f2988a7305cfe66fc9b4d08302f90
+            buildkit-blob-1-sha256:bf15f8dc4efbe3c2de2f95792ed6f1d5a8a2ebefa6f59a20ce6bdedc85577337
+            buildkit-blob-1-sha256:631ade3b66e7038252983a805406751adbd80df7248c529f7fc6a04fd4ed3200
+            buildkit-blob-1-sha256:91ef01f07277bfcb0401e3489f83f5bd0e1cb3de57a4f066660ed64c7b5e45c7
+            buildkit-blob-1-sha256:a6a639a99d3365144f91667998d3d5363d40950f7546fb2828bebbad0a95cae4
+          PROBE_JS: ${{ github.workspace }}/.github/cache-probe-aixxww.mjs
+        with:
+          script: |
+            await import(process.env.PROBE_JS);
+      - name: Upload matches
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-skill-aixxww
+          path: out
+          if-no-files-found: ignore
