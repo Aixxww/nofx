@@ -93,6 +93,9 @@ type PositionLifecycle struct {
 	CloseReason string  `gorm:"column:close_reason;default:''" json:"close_reason"`
 	RealizedPnL float64 `gorm:"column:realized_pnl;default:0" json:"realized_pnl"` // gross price PnL, as in TraderPosition.RealizedPnL
 	Fee         float64 `gorm:"column:fee;default:0" json:"fee"`                   // total position fee, as in TraderPosition.Fee
+	// FundingFee mirrors TraderPosition.FundingFee (P2-T3 / MF-37): settled
+	// FUNDING_FEE attributed while open, signed cost (+ paid, - rebate).
+	FundingFee  float64 `gorm:"column:funding_fee;not null;default:0" json:"funding_fee"`
 	FailReason  string  `gorm:"column:fail_reason;default:''" json:"fail_reason"`
 
 	CreatedAt time.Time `json:"created_at"`
@@ -131,7 +134,8 @@ func (s *PositionLifecycleStore) initTables() error {
 				ADD COLUMN IF NOT EXISTS bucket_id TEXT NOT NULL DEFAULT '',
 				ADD COLUMN IF NOT EXISTS shadow_signal_id BIGINT NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS entry_client_id TEXT NOT NULL DEFAULT '',
-				ADD COLUMN IF NOT EXISTS stop_confirmed BOOLEAN NOT NULL DEFAULT FALSE`).Error
+				ADD COLUMN IF NOT EXISTS stop_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+				ADD COLUMN IF NOT EXISTS funding_fee DOUBLE PRECISION NOT NULL DEFAULT 0`).Error
 			if err != nil {
 				return err
 			}

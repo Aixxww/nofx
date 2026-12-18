@@ -15,6 +15,35 @@ import (
 // - Time-ordered processing
 type PositionBuilder struct {
 	positionStore *PositionStore
+	// liveLeverage optionally resolves the exchange's current leverage
+	// for a symbol (P2-T3): the fallback when the opening order is not a
+	// registered system order carrying its configured leverage. Returns
+	// 0 when unknown.
+	liveLeverage func(symbol string) int
+}
+
+// SetLiveLeverageResolver installs the live symbol-leverage fallback used
+// when a synced open is not in the system-order registry (P2-T3).
+func (pb *PositionBuilder) SetLiveLeverageResolver(fn func(symbol string) int) {
+	pb.liveLeverage = fn
+}
+
+// resolveLeverage returns the real leverage for an opening fill: the
+// configured leverage recorded with the system order, else the live
+// exchange leverage for the symbol, else 0 (unknown — never a fabricated
+// 1x, which would mislabel unlevered PnL% as ROE).
+func (pb *PositionBuilder) resolveLeverage(traderID, symbol, orderID string) int {
+	if lev, err := pb.positionStore.SystemOrderLeverage(traderID, orderID); err != nil {
+		logger.Infof("  ⚠️  Failed to read system order leverage for %s: %v", orderID, err)
+	} else if lev > 0 {
+		return lev
+	}
+	if pb.liveLeverage != nil {
+		if lev := pb.liveLeverage(symbol); lev > 0 {
+			return lev
+		}
+	}
+	return 0
 }
 
 // NewPositionBuilder creates a new PositionBuilder
@@ -81,7 +110,7 @@ func (pb *PositionBuilder) handleOpen(
 			EntryPrice:         price,
 			EntryOrderID:       orderID,
 			EntryTime:          tradeTimeMs,
-			Leverage:           1,
+			Leverage:           pb.resolveLeverage(traderID, symbol, orderID),
 			Status:             "OPEN",
 			Source:             source,
 			Fee:                fee,
@@ -99,6 +128,16 @@ func (pb *PositionBuilder) handleOpen(
 	if existing.ExchangeID == "" || existing.ExchangeType == "" {
 		if err := pb.positionStore.UpdatePositionExchangeInfo(existing.ID, exchangeID, exchangeType); err != nil {
 			logger.Infof("  ⚠️  Failed to update exchange info: %v", err)
+		}
+	}
+
+	// P2-T3: heal an unknown (0) or legacy fabricated 1x leverage once a
+	// real leverage becomes resolvable from an averaging fill.
+	if existing.Leverage <= 1 {
+		if lev := pb.resolveLeverage(traderID, symbol, orderID); lev > 1 || (lev == 1 && existing.Leverage == 0) {
+			if err := pb.positionStore.SetPositionLeverage(existing.ID, lev); err != nil {
+				logger.Infof("  ⚠️  Failed to update position leverage: %v", err)
+			}
 		}
 	}
 

@@ -16,6 +16,10 @@ type TraderStats struct {
 	SharpeRatio    float64 `json:"sharpe_ratio"`
 	TotalPnL       float64 `json:"total_pnl"`
 	TotalFee       float64 `json:"total_fee"`
+	// TotalFundingFee is the summed settled FUNDING_FEE cost (P2-T3):
+	// positive = paid, negative = net rebate. Informational; TotalPnL
+	// stays gross price PnL as before.
+	TotalFundingFee float64 `json:"total_funding_fee"`
 	AvgWin         float64 `json:"avg_win"`
 	AvgLoss        float64 `json:"avg_loss"`
 	MaxDrawdownPct float64 `json:"max_drawdown_pct"`
@@ -30,11 +34,13 @@ func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{
 		Wins     int     `gorm:"column:wins"`
 		TotalPnL float64 `gorm:"column:total_pnl"`
 		TotalFee float64 `gorm:"column:total_fee"`
+		// P2-T3: settled FUNDING_FEE cost (+ paid, - rebate).
+		TotalFundingFee float64 `gorm:"column:total_funding_fee"`
 	}
 	var r result
 
 	err := s.db.Model(&TraderPosition{}).
-		Select("COUNT(*) as total, SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END) as wins, COALESCE(SUM(realized_pnl), 0) as total_pnl, COALESCE(SUM(fee), 0) as total_fee").
+		Select("COUNT(*) as total, SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END) as wins, COALESCE(SUM(realized_pnl), 0) as total_pnl, COALESCE(SUM(fee), 0) as total_fee, COALESCE(SUM(funding_fee), 0) as total_funding_fee").
 		Where("trader_id = ? AND status = ?", traderID, "CLOSED").
 		Scan(&r).Error
 	if err != nil {
@@ -45,6 +51,7 @@ func (s *PositionStore) GetPositionStats(traderID string) (map[string]interface{
 	stats["win_trades"] = r.Wins
 	stats["total_pnl"] = r.TotalPnL
 	stats["total_fee"] = r.TotalFee
+	stats["total_funding_fee"] = r.TotalFundingFee
 	if r.Total > 0 {
 		stats["win_rate"] = float64(r.Wins) / float64(r.Total) * 100
 	} else {
@@ -105,6 +112,7 @@ func computeFullStats(positions []TraderPosition, startingEquity float64) *Trade
 		stats.TotalTrades++
 		stats.TotalPnL += pos.RealizedPnL
 		stats.TotalFee += pos.Fee
+		stats.TotalFundingFee += pos.FundingFee
 		pnls = append(pnls, pos.RealizedPnL)
 
 		if pos.RealizedPnL > 0 {
@@ -145,7 +153,15 @@ type RecentTrade struct {
 	EntryPrice   float64 `json:"entry_price"`
 	ExitPrice    float64 `json:"exit_price"`
 	RealizedPnL  float64 `json:"realized_pnl"`
-	PnLPct       float64 `json:"pnl_pct"`
+	// PnLPct is the leveraged return on margin when the position's real
+	// leverage is known (> 1); otherwise it equals UnleveredPnLPct so a
+	// historical leverage <= 1 row is never presented as a 10x ROE.
+	PnLPct float64 `json:"pnl_pct"`
+	// UnleveredPnLPct is the raw price move in the trade's direction (P2-T3).
+	UnleveredPnLPct float64 `json:"unlevered_pnl_pct"`
+	// Leverage is the real recorded leverage (0 = unknown).
+	Leverage     int     `json:"leverage"`
+	FundingFee   float64 `json:"funding_fee"`
 	EntryTime    int64   `json:"entry_time"`
 	ExitTime     int64   `json:"exit_time"`
 	HoldDuration string  `json:"hold_duration"`
@@ -187,6 +203,8 @@ func (s *PositionStore) getRecentTrades(traderID string, limit int, systemOnly b
 			EntryPrice:  pos.EntryPrice,
 			ExitPrice:   pos.ExitPrice,
 			RealizedPnL: pos.RealizedPnL,
+			Leverage:    pos.Leverage,
+			FundingFee:  pos.FundingFee,
 			EntryTime:   pos.EntryTime / 1000, // Convert ms to seconds for API compatibility
 		}
 
@@ -198,9 +216,13 @@ func (s *PositionStore) getRecentTrades(traderID string, limit int, systemOnly b
 
 		if pos.EntryPrice > 0 {
 			if t.Side == "long" {
-				t.PnLPct = (pos.ExitPrice - pos.EntryPrice) / pos.EntryPrice * 100 * float64(pos.Leverage)
+				t.UnleveredPnLPct = (pos.ExitPrice - pos.EntryPrice) / pos.EntryPrice * 100
 			} else {
-				t.PnLPct = (pos.EntryPrice - pos.ExitPrice) / pos.EntryPrice * 100 * float64(pos.Leverage)
+				t.UnleveredPnLPct = (pos.EntryPrice - pos.ExitPrice) / pos.EntryPrice * 100
+			}
+			t.PnLPct = t.UnleveredPnLPct
+			if pos.Leverage > 1 {
+				t.PnLPct = t.UnleveredPnLPct * float64(pos.Leverage)
 			}
 		}
 
@@ -283,7 +305,11 @@ type SymbolStats struct {
 	// TotalFee is the summed commission accumulated on the symbol's
 	// closed positions (quote-currency terms, as recorded).
 	TotalFee float64 `json:"total_fee"`
-	// NetPnL is TotalPnL after fees: NetPnL = TotalPnL - TotalFee.
+	// TotalFundingFee is the summed settled FUNDING_FEE cost on the
+	// symbol's closed positions (P2-T3): + paid, - rebate.
+	TotalFundingFee float64 `json:"total_funding_fee"`
+	// NetPnL is TotalPnL after fees and funding:
+	// NetPnL = TotalPnL - TotalFee - TotalFundingFee.
 	NetPnL      float64 `json:"net_pnl"`
 	AvgPnL      float64 `json:"avg_pnl"`
 	AvgHoldMins float64 `json:"avg_hold_mins"`
@@ -316,6 +342,7 @@ func (s *PositionStore) GetSymbolStatsByTraderFilters(traderIDs []string, trader
 		s.TotalTrades++
 		s.TotalPnL += pos.RealizedPnL
 		s.TotalFee += pos.Fee
+		s.TotalFundingFee += pos.FundingFee
 		if pos.RealizedPnL > 0 {
 			s.WinTrades++
 		}
@@ -328,7 +355,7 @@ func (s *PositionStore) GetSymbolStatsByTraderFilters(traderIDs []string, trader
 
 	var stats []SymbolStats
 	for symbol, s := range symbolMap {
-		s.NetPnL = s.TotalPnL - s.TotalFee
+		s.NetPnL = s.TotalPnL - s.TotalFee - s.TotalFundingFee
 		if s.TotalTrades > 0 {
 			s.WinRate = float64(s.WinTrades) / float64(s.TotalTrades) * 100
 			s.AvgPnL = s.TotalPnL / float64(s.TotalTrades)

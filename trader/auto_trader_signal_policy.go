@@ -62,7 +62,7 @@ func (at *AutoTrader) registerSystemCloseOrderResult(order map[string]interface{
 	if orderID == "" || orderID == "0" || orderID == "<nil>" {
 		return
 	}
-	_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, closeAction)
+	_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, closeAction, 0)
 }
 
 // emergencyClosePositionAndVerify market-closes a position and verifies it is

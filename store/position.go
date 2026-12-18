@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // adaptivePriceRound rounds a price based on its magnitude to preserve meaningful precision.
@@ -113,6 +114,10 @@ type TraderPosition struct {
 	ExitTime           int64   `gorm:"column:exit_time;index:idx_positions_exit" json:"exit_time"` // Unix milliseconds UTC, 0 means not set
 	RealizedPnL        float64 `gorm:"column:realized_pnl;default:0" json:"realized_pnl"`
 	Fee                float64 `gorm:"column:fee;default:0" json:"fee"`
+	// FundingFee is the settled Binance FUNDING_FEE attributed to this
+	// position (P2-T3 / MF-37), signed COST: positive = fee paid,
+	// negative = rebate received. Net PnL = RealizedPnL - Fee - FundingFee.
+	FundingFee         float64 `gorm:"column:funding_fee;not null;default:0" json:"funding_fee"`
 	Leverage           int     `gorm:"column:leverage;default:1" json:"leverage"`
 	Status             string  `gorm:"column:status;default:OPEN;index:idx_positions_status" json:"status"`
 	CloseReason        string  `gorm:"column:close_reason;default:''" json:"close_reason"`
@@ -162,6 +167,11 @@ func (s *PositionStore) InitTables() error {
 
 			// Just ensure index exists
 			s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_positions_exchange_pos_unique ON trader_positions(exchange_id, exchange_position_id) WHERE exchange_position_id != ''`)
+			// P2-T3: the early return skips AutoMigrate, so add the
+			// funding_fee column idempotently on existing Postgres tables.
+			if err := s.db.Exec(`ALTER TABLE trader_positions ADD COLUMN IF NOT EXISTS funding_fee DOUBLE PRECISION NOT NULL DEFAULT 0`).Error; err != nil {
+				return fmt.Errorf("failed to add trader_positions.funding_fee: %w", err)
+			}
 			return s.ensureSingleOpenPerSideIndex()
 		}
 	}
@@ -383,6 +393,176 @@ func (s *PositionStore) IsSystemOrder(traderID, exchangeOrderID string) (bool, e
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// SystemOrderLeverage returns the configured leverage recorded with a
+// system-placed order (P2-T3 / MF-28); 0 when the order is not in the
+// registry or was registered without leverage.
+func (s *PositionStore) SystemOrderLeverage(traderID, exchangeOrderID string) (int, error) {
+	if exchangeOrderID == "" {
+		return 0, nil
+	}
+	var levs []int
+	err := s.db.Table("system_order_ids").
+		Where("trader_id = ? AND exchange_order_id = ?", traderID, exchangeOrderID).
+		Order("leverage DESC").Limit(1).
+		Pluck("leverage", &levs).Error
+	if err != nil {
+		return 0, err
+	}
+	if len(levs) == 0 || levs[0] < 0 {
+		return 0, nil
+	}
+	return levs[0], nil
+}
+
+// SetPositionLeverage stamps a position's leverage (P2-T3). Non-positive
+// values are ignored so a known leverage is never overwritten by unknown.
+func (s *PositionStore) SetPositionLeverage(id int64, leverage int) error {
+	if id <= 0 || leverage <= 0 {
+		return nil
+	}
+	return s.db.Model(&TraderPosition{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"leverage":   leverage,
+		"updated_at": time.Now().UTC().UnixMilli(),
+	}).Error
+}
+
+// ApplyFundingEvent records one settled FUNDING_FEE income event and
+// attributes it to the position(s) open on (trader_id, symbol) at the
+// event time (P2-T3 / MF-37). It is idempotent on (exchange_id, tran_id):
+// a replayed event returns inserted=false and changes nothing.
+//
+// Attribution: the newest position per side with entry_time <= event time
+// that is still OPEN or exited at/after the event time (so a position
+// closed by the same sync pass, after the settlement, still gets its
+// funding). When both Hedge-Mode sides were open, the fee is split
+// pro-rata by notional (quantity * entry_price). The same share is added
+// to the matching position_lifecycles row (by position_id, else the open
+// lifecycle on trader/symbol/side).
+func (s *PositionStore) ApplyFundingEvent(ev *TraderFundingEvent) (bool, error) {
+	if ev == nil || ev.TranID == 0 {
+		return false, nil
+	}
+	if ev.CreatedAt == 0 {
+		ev.CreatedAt = time.Now().UTC().UnixMilli()
+	}
+	inserted := false
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(ev)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return nil // already applied
+		}
+		inserted = true
+		if ev.FundingFee == 0 || ev.Symbol == "" {
+			return nil
+		}
+
+		var candidates []TraderPosition
+		if err := tx.Where("trader_id = ? AND symbol = ? AND entry_time <= ? AND (status = ? OR exit_time >= ?)",
+			ev.TraderID, ev.Symbol, ev.EventTime, "OPEN", ev.EventTime).
+			Order("entry_time DESC, id DESC").
+			Find(&candidates).Error; err != nil {
+			return err
+		}
+		bySide := make(map[string]TraderPosition, 2)
+		var sides []string
+		for _, p := range candidates {
+			side := strings.ToUpper(p.Side)
+			if _, ok := bySide[side]; ok {
+				continue
+			}
+			bySide[side] = p
+			sides = append(sides, side)
+		}
+		if len(sides) == 0 {
+			return nil
+		}
+
+		shares := make(map[string]float64, len(sides))
+		if len(sides) == 1 {
+			shares[sides[0]] = ev.FundingFee
+		} else {
+			var total float64
+			for _, side := range sides {
+				p := bySide[side]
+				total += math.Abs(positionNotional(p))
+			}
+			for _, side := range sides {
+				p := bySide[side]
+				if total > 0 {
+					shares[side] = ev.FundingFee * math.Abs(positionNotional(p)) / total
+				} else {
+					shares[side] = ev.FundingFee / float64(len(sides))
+				}
+			}
+		}
+
+		nowMs := time.Now().UTC().UnixMilli()
+		for _, side := range sides {
+			p := bySide[side]
+			share := shares[side]
+			if err := tx.Model(&TraderPosition{}).Where("id = ?", p.ID).Updates(map[string]interface{}{
+				"funding_fee": gorm.Expr("funding_fee + ?", share),
+				"updated_at":  nowMs,
+			}).Error; err != nil {
+				return err
+			}
+			lcRes := tx.Model(&PositionLifecycle{}).Where("position_id = ?", p.ID).
+				Update("funding_fee", gorm.Expr("funding_fee + ?", share))
+			if lcRes.Error != nil {
+				return lcRes.Error
+			}
+			if lcRes.RowsAffected == 0 && strings.EqualFold(p.Status, "OPEN") {
+				var lcIDs []int64
+				if err := tx.Model(&PositionLifecycle{}).
+					Where("trader_id = ? AND symbol = ? AND side = ? AND state = ?", p.TraderID, p.Symbol, side, LifecycleStateOpen).
+					Order("created_at DESC, id DESC").Limit(1).
+					Pluck("id", &lcIDs).Error; err != nil {
+					return err
+				}
+				if len(lcIDs) > 0 {
+					if err := tx.Model(&PositionLifecycle{}).Where("id = ?", lcIDs[0]).
+						Update("funding_fee", gorm.Expr("funding_fee + ?", share)).Error; err != nil {
+						return err
+					}
+				}
+			}
+		}
+		ev.AttributedPositions = len(sides)
+		return tx.Model(&TraderFundingEvent{}).Where("id = ?", ev.ID).
+			Update("attributed_positions", len(sides)).Error
+	})
+	if err != nil {
+		return false, fmt.Errorf("apply funding event %d: %w", ev.TranID, err)
+	}
+	return inserted, nil
+}
+
+// positionNotional is the entry notional of a position's remaining size.
+func positionNotional(p TraderPosition) float64 {
+	qty := p.Quantity
+	if qty <= 0 {
+		qty = p.EntryQuantity
+	}
+	return qty * p.EntryPrice
+}
+
+// GetLastFundingEventTime returns the newest recorded FUNDING_FEE event
+// time (Unix ms) for an exchange account, 0 when none.
+func (s *PositionStore) GetLastFundingEventTime(exchangeID string) (int64, error) {
+	var ts []int64
+	err := s.db.Model(&TraderFundingEvent{}).
+		Where("exchange_id = ?", exchangeID).
+		Order("event_time DESC").Limit(1).
+		Pluck("event_time", &ts).Error
+	if err != nil || len(ts) == 0 {
+		return 0, err
+	}
+	return ts[0], nil
 }
 
 // GetPositionByID returns a position row by primary key, any status.
@@ -660,6 +840,12 @@ func (s *PositionStore) CreateOpenPosition(pos *TraderPosition) error {
 	}
 
 	err := s.db.Create(pos).Error
+	if err == nil && pos.Leverage <= 0 && pos.ID > 0 {
+		// P2-T3: GORM skips zero-valued fields carrying a default tag, so
+		// an unknown (0) leverage would silently become the column
+		// default 1 (a fabricated 1x). Persist the honest 0.
+		err = s.db.Model(&TraderPosition{}).Where("id = ?", pos.ID).Update("leverage", 0).Error
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			existingPos, findErr := s.GetOpenPositionByExchangePositionID(pos.ExchangeID, pos.ExchangePositionID)

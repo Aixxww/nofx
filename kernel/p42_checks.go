@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"nofx/market"
+	"nofx/provider/localdata"
 	"nofx/store"
 )
 
@@ -44,8 +45,9 @@ type primaryChecks struct {
 	RSI1h        float64  // tail of the 1h RSI14 series; 0 = unknown
 	OIChange1h   *float64 // percent; nil when OI history unavailable
 	OIChange4h   *float64
-	FundingRate  float64
-	FundingKnown bool
+	FundingRate          float64
+	FundingKnown         bool
+	FundingIntervalHours int
 	// P46-2: unobstructed HTF room in primary-TF ATR14 units (long-side default).
 	// RoomUnbounded=true means sufficient 48x1h/24x4h bars were present and no
 	// opposing swing pivot barrier exists ahead of price.
@@ -140,6 +142,7 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 	}
 	c.FundingRate = data.FundingRate
 	c.FundingKnown = data.FundingRateKnown
+	c.FundingIntervalHours = localdata.FundingIntervalHours(data.Symbol)
 	return c
 }
 

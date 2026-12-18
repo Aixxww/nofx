@@ -19,6 +19,60 @@ import (
 // used here are public market data: no API key is sent and none is needed.
 const DefaultBaseURL = "https://fapi.binance.com"
 
+const (
+	// DefaultFundingIntervalHours is Binance USD-M's standard 8-hour funding cadence.
+	// GET /fapi/v1/fundingInfo omits standard 8h contracts or only lists contracts
+	// with customized caps/intervals, so absent symbols default to 8h.
+	DefaultFundingIntervalHours = 8
+	fundingInfoCacheTTL         = time.Hour
+)
+
+var (
+	fundingIntervalMu       sync.RWMutex
+	fundingIntervalBySymbol = make(map[string]int)
+)
+
+// FundingIntervalHours returns the cached Binance funding settlement interval in
+// hours (e.g. 1, 2, 4, 8) for symbol, defaulting to 8 when unknown or absent from
+// GET /fapi/v1/fundingInfo.
+func FundingIntervalHours(symbol string) int {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		return DefaultFundingIntervalHours
+	}
+	fundingIntervalMu.RLock()
+	h := fundingIntervalBySymbol[sym]
+	if h <= 0 && !strings.HasSuffix(sym, "USDT") {
+		h = fundingIntervalBySymbol[sym+"USDT"]
+	}
+	fundingIntervalMu.RUnlock()
+	if h <= 0 {
+		return DefaultFundingIntervalHours
+	}
+	return h
+}
+
+// SetFundingIntervalsForTest overrides the process-wide funding interval cache
+// and returns a restore callback for test cleanup.
+func SetFundingIntervalsForTest(intervals map[string]int) func() {
+	cp := make(map[string]int, len(intervals))
+	for k, v := range intervals {
+		sym := strings.ToUpper(strings.TrimSpace(k))
+		if sym != "" && v > 0 {
+			cp[sym] = v
+		}
+	}
+	fundingIntervalMu.Lock()
+	prev := fundingIntervalBySymbol
+	fundingIntervalBySymbol = cp
+	fundingIntervalMu.Unlock()
+	return func() {
+		fundingIntervalMu.Lock()
+		fundingIntervalBySymbol = prev
+		fundingIntervalMu.Unlock()
+	}
+}
+
 // SymbolSnapshot is one symbol's locally relevant market state at a moment
 // in time, assembled from Binance public endpoints. It is the unit the
 // refresh service persists (via the store) and the scorer consumes.
@@ -89,10 +143,12 @@ type Fetcher struct {
 	// top N symbols by 24h quote volume get an OI sample each refresh.
 	OICandidateLimit int
 
-	oiMu         sync.RWMutex
-	fapiReqs     atomic.Int64
-	klinesReqs   atomic.Int64
-	officialReqs atomic.Int64
+	oiMu          sync.RWMutex
+	fundingInfoMu sync.Mutex
+	fundingInfoAt time.Time
+	fapiReqs      atomic.Int64
+	klinesReqs    atomic.Int64
+	officialReqs  atomic.Int64
 }
 
 func newPooledHTTPClient(timeout time.Duration, maxIdlePerHost int) *http.Client {
@@ -237,6 +293,70 @@ type openInterestResponse struct {
 	OpenInterest string `json:"openInterest"`
 }
 
+type fundingInfoEntry struct {
+	Symbol               string          `json:"symbol"`
+	FundingIntervalHours json.RawMessage `json:"fundingIntervalHours"`
+}
+
+func parseFundingIntervalHours(raw json.RawMessage) int {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func (f *Fetcher) refreshFundingInfo(ctx context.Context, capturedAt time.Time) error {
+	now := capturedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	f.fundingInfoMu.Lock()
+	lastAt := f.fundingInfoAt
+	f.fundingInfoMu.Unlock()
+	if !lastAt.IsZero() {
+		delta := now.Sub(lastAt)
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta < fundingInfoCacheTTL {
+			return nil
+		}
+	}
+
+	var entries []fundingInfoEntry
+	if err := f.getJSON(ctx, "/fapi/v1/fundingInfo", &entries); err != nil {
+		if binancegate.IsCooldown(err) {
+			return fmt.Errorf("fundingInfo: %w", err)
+		}
+		return nil
+	}
+
+	next := make(map[string]int, len(entries))
+	for _, e := range entries {
+		sym := strings.ToUpper(strings.TrimSpace(e.Symbol))
+		if sym == "" {
+			continue
+		}
+		if h := parseFundingIntervalHours(e.FundingIntervalHours); h > 0 {
+			next[sym] = h
+		}
+	}
+
+	fundingIntervalMu.Lock()
+	fundingIntervalBySymbol = next
+	fundingIntervalMu.Unlock()
+
+	f.fundingInfoMu.Lock()
+	f.fundingInfoAt = now
+	f.fundingInfoMu.Unlock()
+	return nil
+}
+
 func parseFloat(s string) float64 {
 	v, _ := strconv.ParseFloat(s, 64)
 	return v
@@ -275,6 +395,10 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 	premiumBySymbol := make(map[string]premiumIndex, len(premiums))
 	for _, p := range premiums {
 		premiumBySymbol[p.Symbol] = p
+	}
+
+	if err := f.refreshFundingInfo(ctx, capturedAt); err != nil {
+		return nil, err
 	}
 
 	snapshots := make([]SymbolSnapshot, 0, len(tickers))

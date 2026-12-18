@@ -5,6 +5,7 @@ import (
 	"math"
 	"nofx/logger"
 	"nofx/market"
+	"nofx/provider/localdata"
 	"nofx/store"
 	"strings"
 )
@@ -233,18 +234,26 @@ func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 // validateSymmetricFundingGate enforces §5.2 G-S2 universally across open_long
 // and open_short whenever symmetric_short_gates or multi-route mode is active:
 //   - Fail-closed when funding_rate is unknown;
-//   - Reject open_long if funding_rate >= +0.0005;
-//   - Reject open_short if funding_rate <= -0.0005 (unless audited route exemption).
+//   - Normalize sub-8h (1h/2h/4h) settlement rates to 8h-equivalent carry:
+//     equiv8hRate = fundingRate * (8.0 / float64(intervalHours));
+//   - Reject open_long if equiv8hRate >= +0.0005;
+//   - Reject open_short if equiv8hRate <= -0.0005 (unless audited route exemption).
 func validateSymmetricFundingGate(d *Decision, route *RouteSignal, gates decisionGateParams) error {
 	if route != nil && route.ExemptExtremeFunding {
 		return nil
 	}
 	fundingKnown := false
 	fundingRate := 0.0
+	intervalHours := 0
 	if gates.checksOf != nil {
-		if checks := gates.checksOf(d.Symbol); checks != nil && checks.FundingKnown {
-			fundingKnown = true
-			fundingRate = checks.FundingRate
+		if checks := gates.checksOf(d.Symbol); checks != nil {
+			if checks.FundingIntervalHours > 0 {
+				intervalHours = checks.FundingIntervalHours
+			}
+			if checks.FundingKnown {
+				fundingKnown = true
+				fundingRate = checks.FundingRate
+			}
 		}
 	}
 	if !fundingKnown && route != nil && route.FundingKnown && !math.IsNaN(route.FundingRate) && !math.IsInf(route.FundingRate, 0) {
@@ -254,11 +263,20 @@ func validateSymmetricFundingGate(d *Decision, route *RouteSignal, gates decisio
 	if !fundingKnown || math.IsNaN(fundingRate) || math.IsInf(fundingRate, 0) {
 		return fmt.Errorf("cannot verify G-S2 funding safety gate for %s: funding_rate unknown, rejecting %s (fail-closed)", d.Symbol, d.Action)
 	}
-	if d.Action == "open_long" && fundingRate >= RouteExtremeLongFundingMax {
-		return fmt.Errorf("%s funding rate %.4f%% >= +0.05%% extreme adverse carry, rejecting open_long (G-S2 funding gate)", d.Symbol, fundingRate*100)
+	if intervalHours <= 0 {
+		intervalHours = localdata.FundingIntervalHours(d.Symbol)
 	}
-	if d.Action == "open_short" && fundingRate <= RouteExtremeShortFundingMin {
-		return fmt.Errorf("%s funding rate %.4f%% <= -0.05%% extreme short-squeeze hazard, rejecting open_short (G-S2 funding gate)", d.Symbol, fundingRate*100)
+	if intervalHours <= 0 {
+		intervalHours = localdata.DefaultFundingIntervalHours
+	}
+	equiv8hRate := fundingRate * (8.0 / float64(intervalHours))
+	if d.Action == "open_long" && equiv8hRate >= RouteExtremeLongFundingMax {
+		return fmt.Errorf("%s funding rate %.4f%%/%dh (8h-equiv %.4f%%) >= +0.05%% extreme adverse carry, rejecting open_long (G-S2 funding gate)",
+			d.Symbol, fundingRate*100, intervalHours, equiv8hRate*100)
+	}
+	if d.Action == "open_short" && equiv8hRate <= RouteExtremeShortFundingMin {
+		return fmt.Errorf("%s funding rate %.4f%%/%dh (8h-equiv %.4f%%) <= -0.05%% extreme short-squeeze hazard, rejecting open_short (G-S2 funding gate)",
+			d.Symbol, fundingRate*100, intervalHours, equiv8hRate*100)
 	}
 	return nil
 }

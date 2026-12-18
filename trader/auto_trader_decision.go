@@ -411,7 +411,13 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 		// OrderSync can classify the resulting position as a system
 		// position (source) instead of an adopted manual one.
 		// Bookkeeping only — a failure here must never block trading.
-		if err := at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, action); err != nil {
+		// P2-T3: carry the configured leverage for opens so the synced
+		// position records its real leverage instead of a fabricated 1x.
+		sysLeverage := 0
+		if strings.HasPrefix(action, "open_") {
+			sysLeverage = leverage
+		}
+		if err := at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, symbol, action, sysLeverage); err != nil {
 			logger.Infof("  ⚠️ Failed to register system order %s: %v", orderID, err)
 		}
 		logger.Infof("  📝 Order submitted (id: %s), will be synced by OrderSync", orderID)
