@@ -586,7 +586,7 @@ func TestSyncLifecyclesClassifiesStopLossCloseReasonFor6hPostStopCooldown(t *tes
 	_ = st.Position().ClosePositionFully(posShortProtSL.ID, 101.80, "", exitMs, -180.0, 1.0, "reconcile")
 
 	// Case 3: Explicit system time-exit / LLM close at a loss right at SL price (ExitPrice=95.0) -> MUST NOT become "stop_loss"!
-	_ = st.Order().RecordSystemOrderID("trader-bx", "ex-bx", "sys-close-3", "SUIUSDT", "close_long")
+	_ = st.Order().RecordSystemOrderID("trader-bx", "ex-bx", "sys-close-3", "SUIUSDT", "close_long", 0)
 	posSysClose := &store.TraderPosition{
 		TraderID: "trader-bx", ExchangeID: "ex-bx", ExchangeType: "binance",
 		Symbol: "SUIUSDT", Side: "LONG", Quantity: 10, EntryQuantity: 10, EntryPrice: 100.0,

@@ -904,3 +904,90 @@ func TestGS2AndH8FundingGates_FailClosedWhenSnapshotMarkPriceZero(t *testing.T) 
 	unknownLongChecks.FundingRate = 0.0
 	p43WantReject(t, "P43 H8 unknown funding", p43Gates(unknownLongChecks), "H8")
 }
+
+// TestGS2FundingGateNormalizes1hAnd4hIntervalsTo8hEquivalentCarry (P2-T3 /
+// MF-37 part 3) verifies validateSymmetricFundingGate normalizes a
+// per-settlement funding rate on sub-8h (1h/4h) Binance contracts to its
+// 8h-equivalent carry, equiv8hRate = rate * 8/intervalHours, before applying
+// the unchanged ±0.0005 G-S2 limits; 8h contracts behave exactly as before;
+// the interval resolves from primaryChecks first, then the localdata
+// fundingInfo cache, then the 8h default.
+func TestGS2FundingGateNormalizes1hAnd4hIntervalsTo8hEquivalentCarry(t *testing.T) {
+	restore := localdata.SetFundingIntervalsForTest(map[string]int{"CACHED1HUSDT": 1, "CACHED4HUSDT": 4})
+	defer restore()
+
+	gatesFor := func(rate float64, intervalHours int) decisionGateParams {
+		return decisionGateParams{
+			symmetricShortGates: true,
+			routeMode:           true,
+			checksOf: func(string) *primaryChecks {
+				return &primaryChecks{OK: true, FundingKnown: true, FundingRate: rate, FundingIntervalHours: intervalHours}
+			},
+		}
+	}
+
+	cases := []struct {
+		name          string
+		symbol        string
+		action        string
+		rate          float64
+		intervalHours int // on primaryChecks; 0 = resolve via localdata cache/default
+		wantReject    bool
+	}{
+		// 1h: +0.01%/1h = +0.08%/8h carry -> long rejected (raw rate would pass).
+		{"1h long rejected", "ONEHUSDT", "open_long", 0.0001, 1, true},
+		{"1h long passes below limit", "ONEHUSDT", "open_long", 0.00005, 1, false},
+		// 1h: -0.01%/1h = -0.08%/8h -> short rejected (raw rate would pass).
+		{"1h short rejected", "ONEHUSDT", "open_short", -0.0001, 1, true},
+		{"1h short passes below limit", "ONEHUSDT", "open_short", -0.00005, 1, false},
+		// 4h: +0.03%/4h = +0.06%/8h -> long rejected; +0.02%/4h = +0.04%/8h passes.
+		{"4h long rejected", "FOURHUSDT", "open_long", 0.0003, 4, true},
+		{"4h long passes below limit", "FOURHUSDT", "open_long", 0.0002, 4, false},
+		{"4h short rejected", "FOURHUSDT", "open_short", -0.0003, 4, true},
+		{"4h short passes below limit", "FOURHUSDT", "open_short", -0.0002, 4, false},
+		// 8h: unchanged legacy behavior.
+		{"8h long passes at +0.04%", "EIGHTHUSDT", "open_long", 0.0004, 8, false},
+		{"8h long rejected at +0.05%", "EIGHTHUSDT", "open_long", 0.0005, 8, true},
+		{"8h short passes at -0.04%", "EIGHTHUSDT", "open_short", -0.0004, 8, false},
+		{"8h short rejected at -0.05%", "EIGHTHUSDT", "open_short", -0.0005, 8, true},
+		// Interval unresolved on checks: localdata fundingInfo cache, then 8h default.
+		{"cached 1h long rejected", "CACHED1HUSDT", "open_long", 0.0001, 0, true},
+		{"cached 4h short rejected", "CACHED4HUSDT", "open_short", -0.0003, 0, true},
+		{"absent symbol defaults to 8h", "UNLISTEDUSDT", "open_long", 0.0001, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Decision{Symbol: tc.symbol, Action: tc.action, Leverage: 5, PositionSizeUSD: 100}
+			err := validateSymmetricFundingGate(&d, nil, gatesFor(tc.rate, tc.intervalHours))
+			if tc.wantReject {
+				if err == nil || !strings.Contains(err.Error(), "G-S2") || !strings.Contains(err.Error(), "8h-equiv") {
+					t.Fatalf("expected G-S2 8h-equivalent rejection, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("expected G-S2 to pass, got %v", err)
+			}
+		})
+	}
+
+	// Route-snapshot funding fallback is normalized by the same interval.
+	route := makeTestSignal(store.BucketIDP47H1, "ONEHUSDT", "long", time.Now().UTC().Truncate(time.Hour))
+	route.FundingKnown = true
+	route.FundingRate = 0.0001
+	gates := decisionGateParams{
+		symmetricShortGates: true,
+		routeMode:           true,
+		checksOf: func(string) *primaryChecks {
+			return &primaryChecks{OK: true, FundingKnown: false, FundingIntervalHours: 1}
+		},
+	}
+	d := Decision{Symbol: "ONEHUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 100}
+	if err := validateSymmetricFundingGate(&d, &route, gates); err == nil || !strings.Contains(err.Error(), "8h-equiv") {
+		t.Fatalf("expected route-fallback funding normalized to 8h-equivalent and rejected, got %v", err)
+	}
+
+	// Audited exemption still bypasses the gate (route.go/router.go untouched).
+	route.ExemptExtremeFunding = true
+	if err := validateSymmetricFundingGate(&d, &route, gates); err != nil {
+		t.Fatalf("expected ExemptExtremeFunding route to bypass G-S2, got %v", err)
+	}
+}

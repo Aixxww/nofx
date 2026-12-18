@@ -1,16 +1,21 @@
 package binance
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
 	"nofx/trader/syncloop"
 	"nofx/trader/types"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/adshao/go-binance/v2/futures"
 )
 
 // syncState stores the last sync time (Unix ms) for incremental sync
@@ -80,6 +85,19 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 
 	logger.Infof("🔄 Syncing Binance trades from: %s (UTC) [ms: %d, now: %d]",
 		time.UnixMilli(lastSyncTimeMs).UTC().Format("2006-01-02 15:04:05"), lastSyncTimeMs, nowMs)
+
+	// P2-T3 (MF-37): after the trade pass (so positions closed in this
+	// pass are already stamped with their exit time), ingest settled
+	// FUNDING_FEE income and attribute it to the positions open at each
+	// settlement. Skipped when any symbol's trade query failed, so a
+	// position whose opening fill has not landed yet is never starved of
+	// its funding by the (exchange_id, tran_id) dedup.
+	fundingSyncOK := true
+	defer func() {
+		if fundingSyncOK {
+			t.syncFundingFees(traderID, exchangeID, st, lastSyncTimeMs)
+		}
+	}()
 
 	// Step 1: Get max trade IDs from local DB for incremental sync
 	maxTradeIDs, err := orderStore.GetMaxTradeIDsByExchange(exchangeID)
@@ -194,6 +212,9 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 	}
 
 	logger.Infof("📥 Received %d trades from Binance (%d API calls)", len(allTrades), apiCalls)
+	if len(failedSymbols) > 0 {
+		fundingSyncOK = false
+	}
 
 	if len(allTrades) == 0 {
 		// No trades returned, but symbols were detected - might be false positive from
@@ -217,6 +238,9 @@ func (t *FuturesTrader) SyncOrdersFromBinance(traderID string, exchangeID string
 	// Process trades one by one
 	positionStore := st.Position()
 	posBuilder := store.NewPositionBuilder(positionStore)
+	// P2-T3 (MF-28): live leverage fallback for opens that are not
+	// registered system orders (manual/adopted positions).
+	posBuilder.SetLiveLeverageResolver(t.liveSymbolLeverage)
 	syncedCount := 0
 
 	skippedCount := 0
@@ -497,4 +521,147 @@ func (t *FuturesTrader) StartOrderSync(traderID string, exchangeID string, excha
 		close(done)
 	}()
 	return done
+}
+
+// fundingLookbackMaxMs bounds the FUNDING_FEE income window (Binance
+// returns the most recent 7 days when no startTime is sent).
+const fundingLookbackMaxMs = int64(7 * 24 * 60 * 60 * 1000)
+
+// fundingIncomePageLimit is the /fapi/v1/income page size; at most
+// fundingIncomeMaxPages pages are read per sync pass.
+const (
+	fundingIncomePageLimit = 1000
+	fundingIncomeMaxPages  = 5
+)
+
+// liveSymbolLeverage resolves the account's current leverage for symbol
+// (P2-T3 / MF-28): the SetLeverage/account-seeded leverage cache first,
+// then the (cached) positionRisk snapshot. 0 when unknown.
+func (t *FuturesTrader) liveSymbolLeverage(symbol string) int {
+	norm := market.Normalize(symbol)
+	if lev := t.leverageCacheGet(symbol); lev > 0 {
+		return lev
+	}
+	if norm != symbol {
+		if lev := t.leverageCacheGet(norm); lev > 0 {
+			return lev
+		}
+	}
+	if t.client == nil {
+		return 0
+	}
+	positions, err := t.GetPositions()
+	if err != nil {
+		return 0
+	}
+	for _, pos := range positions {
+		sym, _ := pos["symbol"].(string)
+		if sym == "" || market.Normalize(sym) != norm {
+			continue
+		}
+		if lev, ok := pos["leverage"].(float64); ok && lev >= 1 {
+			return int(lev)
+		}
+	}
+	return 0
+}
+
+// syncFundingFees ingests settled FUNDING_FEE income since the last
+// recorded event (P2-T3 / MF-37) and attributes each new event, exactly
+// once per (exchange_id, tran_id), to the position(s) open on
+// (trader_id, symbol) at settlement time. Best-effort: failures are
+// logged and retried on the next pass.
+func (t *FuturesTrader) syncFundingFees(traderID, exchangeID string, st *store.Store, fallbackStartMs int64) {
+	if st == nil || t.client == nil {
+		return
+	}
+	positionStore := st.Position()
+	nowMs := time.Now().UTC().UnixMilli()
+
+	startMs := fallbackStartMs
+	if last, err := positionStore.GetLastFundingEventTime(exchangeID); err != nil {
+		logger.Infof("  ⚠️ Failed to read last funding event time: %v", err)
+	} else if last > 0 {
+		startMs = last - 60_000 // overlap; replay is deduplicated on tran_id
+	} else if openRows, err := positionStore.GetOpenPositionsByExchange(exchangeID); err == nil {
+		// First funding pass: cover the whole life of currently open rows.
+		for _, p := range openRows {
+			if p != nil && p.EntryTime > 0 && p.EntryTime < startMs {
+				startMs = p.EntryTime
+			}
+		}
+	}
+	if floor := nowMs - fundingLookbackMaxMs; startMs < floor {
+		startMs = floor
+	}
+	if startMs < 0 {
+		startMs = 0
+	}
+
+	var incomes []*futures.IncomeHistory
+	cursor := startMs
+	for page := 0; page < fundingIncomeMaxPages; page++ {
+		batch, err := t.client.NewGetIncomeHistoryService().
+			IncomeType("FUNDING_FEE").
+			StartTime(cursor).
+			Limit(fundingIncomePageLimit).
+			Do(context.Background())
+		if err != nil {
+			logger.Infof("  ⚠️ Failed to get FUNDING_FEE income: %v", err)
+			break
+		}
+		incomes = append(incomes, batch...)
+		if len(batch) < fundingIncomePageLimit {
+			break
+		}
+		next := cursor
+		for _, inc := range batch {
+			if inc != nil && inc.Time > next {
+				next = inc.Time
+			}
+		}
+		if next <= cursor {
+			break
+		}
+		cursor = next
+	}
+	if len(incomes) == 0 {
+		return
+	}
+	sort.SliceStable(incomes, func(i, j int) bool { return incomes[i].Time < incomes[j].Time })
+
+	applied, attributed := 0, 0
+	for _, inc := range incomes {
+		if inc == nil || inc.TranID == 0 || !strings.EqualFold(inc.IncomeType, "FUNDING_FEE") && inc.IncomeType != "" {
+			continue
+		}
+		amount, err := strconv.ParseFloat(strings.TrimSpace(inc.Income), 64)
+		if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+			continue
+		}
+		ev := &store.TraderFundingEvent{
+			TraderID:   traderID,
+			ExchangeID: exchangeID,
+			TranID:     inc.TranID,
+			Symbol:     market.Normalize(inc.Symbol),
+			Asset:      inc.Asset,
+			Income:     amount,
+			FundingFee: -amount, // signed cost: + paid, - rebate received
+			EventTime:  inc.Time,
+		}
+		inserted, err := positionStore.ApplyFundingEvent(ev)
+		if err != nil {
+			logger.Infof("  ⚠️ Failed to apply funding event %d (%s): %v", inc.TranID, ev.Symbol, err)
+			continue
+		}
+		if inserted {
+			applied++
+			if ev.AttributedPositions > 0 {
+				attributed++
+			}
+		}
+	}
+	if applied > 0 {
+		logger.Infof("💸 Binance FUNDING_FEE sync: %d new settlement(s), %d attributed to positions", applied, attributed)
+	}
 }

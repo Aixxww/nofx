@@ -87,12 +87,41 @@ type SystemOrderID struct {
 	ExchangeOrderID string `gorm:"column:exchange_order_id;not null;uniqueIndex:idx_system_orders_unique,priority:2" json:"exchange_order_id"`
 	Symbol          string `gorm:"column:symbol;not null;default:''" json:"symbol"`
 	Action          string `gorm:"column:action;not null;default:''" json:"action"`
-	CreatedAt       int64  `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+	// Leverage is the configured leverage the system placed the order
+	// with (P2-T3 / MF-28). 0 = unknown (close orders, legacy rows).
+	Leverage  int   `gorm:"column:leverage;not null;default:0" json:"leverage"`
+	CreatedAt int64 `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
 }
 
 // TableName returns the table name for SystemOrderID
 func (SystemOrderID) TableName() string {
 	return "system_order_ids"
+}
+
+// TraderFundingEvent is one settled Binance FUNDING_FEE income row
+// (P2-T3 / MF-37), deduplicated on (exchange_id, tran_id). Income is the
+// raw signed exchange income (negative = fee paid); FundingFee is the
+// signed COST convention used on positions (positive = fee paid,
+// negative = rebate received), i.e. FundingFee = -Income.
+type TraderFundingEvent struct {
+	ID         int64   `gorm:"primaryKey;autoIncrement" json:"id"`
+	TraderID   string  `gorm:"column:trader_id;not null;index:idx_funding_events_trader_symbol,priority:1" json:"trader_id"`
+	ExchangeID string  `gorm:"column:exchange_id;not null;default:'';uniqueIndex:idx_funding_events_unique,priority:1" json:"exchange_id"`
+	TranID     int64   `gorm:"column:tran_id;not null;uniqueIndex:idx_funding_events_unique,priority:2" json:"tran_id"`
+	Symbol     string  `gorm:"column:symbol;not null;default:'';index:idx_funding_events_trader_symbol,priority:2" json:"symbol"`
+	Asset      string  `gorm:"column:asset;not null;default:''" json:"asset"`
+	Income     float64 `gorm:"column:income;not null;default:0" json:"income"`
+	FundingFee float64 `gorm:"column:funding_fee;not null;default:0" json:"funding_fee"`
+	EventTime  int64   `gorm:"column:event_time;not null;default:0" json:"event_time"` // Unix milliseconds UTC
+	// AttributedPositions is the number of trader_positions rows the
+	// event was credited to (0 = no position open at event time).
+	AttributedPositions int   `gorm:"column:attributed_positions;not null;default:0" json:"attributed_positions"`
+	CreatedAt           int64 `gorm:"column:created_at" json:"created_at"` // Unix milliseconds UTC
+}
+
+// TableName returns the table name for TraderFundingEvent
+func (TraderFundingEvent) TableName() string {
+	return "trader_funding_events"
 }
 
 // OrderStore order storage
@@ -111,6 +140,10 @@ func (s *OrderStore) InitTables() error {
 	// migration baggage; create it on every dialect up front.
 	if err := s.db.AutoMigrate(&SystemOrderID{}); err != nil {
 		return fmt.Errorf("failed to migrate system order registry: %w", err)
+	}
+	// P2-T3: settled FUNDING_FEE ledger, new table on every dialect.
+	if err := s.db.AutoMigrate(&TraderFundingEvent{}); err != nil {
+		return fmt.Errorf("failed to migrate trader_funding_events: %w", err)
 	}
 	// For PostgreSQL, check if tables exist to avoid AutoMigrate index conflicts
 	if s.db.Dialector.Name() == "postgres" {
@@ -218,9 +251,18 @@ func (s *OrderStore) InitTables() error {
 // in the background and can process the fill during the placement
 // HTTP round-trip, permanently stamping the position "sync"
 // otherwise.
-func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, symbol, action string) error {
+//
+// P2-T3 (MF-28): leverage is the configured leverage the order was
+// placed with (0 = unknown, e.g. close orders). It is stored on the
+// registry row so PositionBuilder can stamp the real leverage on the
+// synced position, and it retro-stamps a position row already built
+// with the legacy fabricated 1 (or unknown 0).
+func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, symbol, action string, leverage int) error {
 	if exchangeOrderID == "" {
 		return nil
+	}
+	if leverage < 0 {
+		leverage = 0
 	}
 	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&SystemOrderID{
 		TraderID:        traderID,
@@ -228,12 +270,28 @@ func (s *OrderStore) RecordSystemOrderID(traderID, exchangeID, exchangeOrderID, 
 		ExchangeOrderID: exchangeOrderID,
 		Symbol:          symbol,
 		Action:          action,
+		Leverage:        leverage,
 		CreatedAt:       time.Now().UTC().UnixMilli(),
 	}).Error; err != nil {
 		return err
 	}
-	return s.db.Exec("UPDATE trader_positions SET source = 'system' WHERE trader_id = ? AND entry_order_id = ? AND source = 'sync'",
-		traderID, exchangeOrderID).Error
+	if leverage > 0 {
+		// Idempotent re-registration may carry the leverage an earlier
+		// leverage-less registration lacked.
+		if err := s.db.Exec("UPDATE system_order_ids SET leverage = ? WHERE exchange_id = ? AND exchange_order_id = ? AND leverage = 0",
+			leverage, exchangeID, exchangeOrderID).Error; err != nil {
+			return err
+		}
+	}
+	if err := s.db.Exec("UPDATE trader_positions SET source = 'system' WHERE trader_id = ? AND entry_order_id = ? AND source = 'sync'",
+		traderID, exchangeOrderID).Error; err != nil {
+		return err
+	}
+	if leverage > 0 {
+		return s.db.Exec("UPDATE trader_positions SET leverage = ? WHERE trader_id = ? AND entry_order_id = ? AND (leverage = 1 OR leverage = 0)",
+			leverage, traderID, exchangeOrderID).Error
+	}
+	return nil
 }
 
 // IsSystemCloseOrder reports whether exchangeOrderID was registered by this

@@ -952,7 +952,7 @@ func (at *AutoTrader) executeP47MakerOpen(decision *kernel.Decision, actionRecor
 		if intentID > 0 {
 			_ = at.store.Lifecycle().UpdateEntryOrderID(intentID, orderID)
 		}
-		_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, decision.Symbol, decision.Action)
+		_ = at.store.Order().RecordSystemOrderID(at.id, at.exchangeID, orderID, decision.Symbol, decision.Action, decision.Leverage)
 	}
 
 	curStatus := strings.ToUpper(strings.TrimSpace(res.Status))

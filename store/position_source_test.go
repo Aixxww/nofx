@@ -91,7 +91,7 @@ func TestRecordSystemOrderIDRetroStampsSyncedPosition(t *testing.T) {
 	}
 
 	// Registration lands late: the row must flip to "system".
-	if err := orders.RecordSystemOrderID("trader-1", "ex-1", "order-777", "NEARUSDT", "open_long"); err != nil {
+	if err := orders.RecordSystemOrderID("trader-1", "ex-1", "order-777", "NEARUSDT", "open_long", 0); err != nil {
 		t.Fatalf("record system order: %v", err)
 	}
 	pos, err = positions.GetOpenPositionBySymbol("trader-1", "NEARUSDT", "LONG")
@@ -103,7 +103,7 @@ func TestRecordSystemOrderIDRetroStampsSyncedPosition(t *testing.T) {
 	}
 
 	// Idempotent: recording again changes nothing and errors nothing.
-	if err := orders.RecordSystemOrderID("trader-1", "ex-1", "order-777", "NEARUSDT", "open_long"); err != nil {
+	if err := orders.RecordSystemOrderID("trader-1", "ex-1", "order-777", "NEARUSDT", "open_long", 0); err != nil {
 		t.Fatalf("re-record system order: %v", err)
 	}
 	var count int64
