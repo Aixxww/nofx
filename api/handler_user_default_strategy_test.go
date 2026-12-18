@@ -51,7 +51,7 @@ func TestCreateDefaultStrategiesUsesOneReadyToRunPreset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("default ParseConfig failed: %v", err)
 	}
-	if trendCfg.CoinSource.SourceType != "hyper_main" || !trendCfg.CoinSource.UseHyperMain || trendCfg.CoinSource.HyperMainLimit != 30 {
+	if trendCfg.CoinSource.SourceType != "hyper_main" || !trendCfg.CoinSource.UseHyperMain || trendCfg.CoinSource.HyperMainLimit != store.MaxCandidateCoins {
 		t.Fatalf("default strategy should use the Hyperliquid main universe, got %+v", trendCfg.CoinSource)
 	}
 	if trendCfg.CoinSource.UseAI500 || trendCfg.RiskControl.MaxPositions != store.AutopilotDefaultMaxPositions {

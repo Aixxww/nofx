@@ -797,7 +797,8 @@ func (e *StrategyEngine) getOILowCoins(limit int) ([]CandidateCoin, error) {
 	return candidates, nil
 }
 
-// getHyperAllCoins returns all available Hyperliquid perpetual coins
+// getHyperAllCoins returns all available Hyperliquid perpetual coins,
+// capped at store.MaxCandidateCoins when used without a stage-1 filter.
 func (e *StrategyEngine) getHyperAllCoins() ([]CandidateCoin, error) {
 	ctx := context.Background()
 	symbols, err := hyperliquid.GetAllCoinSymbols(ctx)
@@ -814,14 +815,17 @@ func (e *StrategyEngine) getHyperAllCoins() ([]CandidateCoin, error) {
 			Sources: []string{"hyper_all"},
 		})
 	}
+	if (e == nil || e.config == nil || !e.config.CoinSource.AI500FunnelEnabled) && len(candidates) > store.MaxCandidateCoins {
+		candidates = candidates[:store.MaxCandidateCoins]
+	}
 	logger.Infof("✅ Loaded %d Hyperliquid coins (hyper_all)", len(candidates))
 	return candidates, nil
 }
 
 // getHyperMainCoins returns top N Hyperliquid coins by 24h volume
 func (e *StrategyEngine) getHyperMainCoins(limit int) ([]CandidateCoin, error) {
-	if limit <= 0 {
-		limit = 20
+	if limit <= 0 || limit > store.MaxCandidateCoins {
+		limit = store.MaxCandidateCoins
 	}
 
 	ctx := context.Background()

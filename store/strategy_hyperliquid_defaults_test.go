@@ -38,7 +38,7 @@ func TestEmptyCoinSourceInfersStaticNotAI500(t *testing.T) {
 
 func assertHyperMainDefault(t *testing.T, cfg StrategyConfig) {
 	t.Helper()
-	if cfg.CoinSource.SourceType != "hyper_main" || !cfg.CoinSource.UseHyperMain || cfg.CoinSource.HyperMainLimit != 30 {
-		t.Fatalf("coin source = %+v, want Hyperliquid main universe top 30", cfg.CoinSource)
+	if cfg.CoinSource.SourceType != "hyper_main" || !cfg.CoinSource.UseHyperMain || cfg.CoinSource.HyperMainLimit != MaxCandidateCoins {
+		t.Fatalf("coin source = %+v, want Hyperliquid main universe top %d", cfg.CoinSource, MaxCandidateCoins)
 	}
 }

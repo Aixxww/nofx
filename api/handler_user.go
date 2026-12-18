@@ -277,7 +277,7 @@ func (s *Server) createDefaultStrategies(userID string, lang string) error {
 		c.CoinSource.UseOILow = false
 		c.CoinSource.UseHyperAll = false
 		c.CoinSource.UseHyperMain = true
-		c.CoinSource.HyperMainLimit = 30
+		c.CoinSource.HyperMainLimit = store.MaxCandidateCoins
 		c.CoinSource.HyperRankCategory = "all"
 		c.RiskControl.MaxPositions = store.AutopilotDefaultMaxPositions
 		c.RiskControl.BTCETHMaxLeverage = 10

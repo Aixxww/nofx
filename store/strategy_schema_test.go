@@ -147,3 +147,178 @@ func TestStrategyConfigNormalizeProductSchemaForLegacyVergexSignal(t *testing.T)
 		}
 	}
 }
+
+func TestNormalizeProductSchemaPreservesMixedAndClampsHyperMainLimit(t *testing.T) {
+	cfg := GetDefaultStrategyConfig("en")
+	cfg.CoinSource = CoinSourceConfig{
+		SourceType:     "Mixed",
+		UseAI500:       true,
+		AI500Limit:     25,
+		UseOITop:       true,
+		OITopLimit:     15,
+		UseOILow:       true,
+		OILowLimit:     0,
+		UseHyperMain:   true,
+		HyperMainLimit: 50,
+		StaticCoins:    []string{"btcusdt", "ethusdt"},
+	}
+
+	cfg.ClampLimits()
+
+	if cfg.CoinSource.SourceType != "mixed" {
+		t.Fatalf("source_type = %q, want mixed", cfg.CoinSource.SourceType)
+	}
+	if !cfg.CoinSource.UseAI500 || !cfg.CoinSource.UseOITop || !cfg.CoinSource.UseOILow || !cfg.CoinSource.UseHyperMain {
+		t.Fatalf("mixed flags were wiped: %+v", cfg.CoinSource)
+	}
+	if cfg.CoinSource.AI500Limit != MaxCandidateCoins {
+		t.Fatalf("ai500_limit = %d, want %d", cfg.CoinSource.AI500Limit, MaxCandidateCoins)
+	}
+	if cfg.CoinSource.OITopLimit != MaxCandidateCoins {
+		t.Fatalf("oi_top_limit = %d, want %d", cfg.CoinSource.OITopLimit, MaxCandidateCoins)
+	}
+	if cfg.CoinSource.OILowLimit != 3 {
+		t.Fatalf("oi_low_limit = %d, want default 3", cfg.CoinSource.OILowLimit)
+	}
+	if cfg.CoinSource.HyperMainLimit != MaxCandidateCoins {
+		t.Fatalf("hyper_main_limit = %d, want %d", cfg.CoinSource.HyperMainLimit, MaxCandidateCoins)
+	}
+
+	// Verify GetContextLimitForClient handles uppercase + vendor/ prefix.
+	if got := GetContextLimitForClient("Custom", "OpenAI/GPT-4o"); got != contextLimitOpenAI {
+		t.Fatalf("GetContextLimitForClient(Custom, OpenAI/GPT-4o) = %d, want %d", got, contextLimitOpenAI)
+	}
+	if got := GetContextLimitForClient("openrouter", "anthropic/claude-3.5-sonnet"); got != contextLimitClaude {
+		t.Fatalf("GetContextLimitForClient(openrouter, anthropic/claude-3.5-sonnet) = %d, want %d", got, contextLimitClaude)
+	}
+
+	// Verify EstimateTokens includes MultiRouteEnabled, worst-case MaxPositions
+	// open-position OHLCV sections, and auto-appended "1h" klines.
+	mrBase := GetDefaultStrategyConfig("en")
+	mrBase.CoinSource = CoinSourceConfig{
+		SourceType:        "static",
+		StaticCoins:       []string{"BTCUSDT", "ETHUSDT"},
+		MultiRouteEnabled: true,
+	}
+	mrBase.Indicators.Klines.PrimaryTimeframe = "15m"
+	mrBase.Indicators.Klines.SelectedTimeframes = []string{"15m"}
+	mrBase.Indicators.Klines.PrimaryCount = 30
+	mrBase.RiskControl.MaxPositions = 0
+	estNoPos := mrBase.EstimateTokens()
+	if got := mrBase.getEffectiveCoinCount(); got != 1 {
+		t.Fatalf("MultiRoute getEffectiveCoinCount with MaxPositions=0 = %d, want 1", got)
+	}
+	if got := mrBase.getEffectiveTimeframeCount(); got != 2 {
+		t.Fatalf("MultiRoute getEffectiveTimeframeCount(['15m']) = %d, want 2 (15m + auto 1h)", got)
+	}
+
+	mrWithPos := mrBase
+	mrWithPos.RiskControl.MaxPositions = 5
+	estWithPos := mrWithPos.EstimateTokens()
+	if got := mrWithPos.getEffectiveCoinCount(); got != 5 {
+		t.Fatalf("MultiRoute getEffectiveCoinCount with MaxPositions=5 = %d, want 5", got)
+	}
+	if estWithPos.Breakdown.MarketData <= estNoPos.Breakdown.MarketData {
+		t.Fatalf("expected MarketData tokens with MaxPositions=5 (%d) > MaxPositions=0 (%d)",
+			estWithPos.Breakdown.MarketData, estNoPos.Breakdown.MarketData)
+	}
+}
+
+func TestMergeStrategyConfigDisablesP47ShorthandAndClearsRoutes(t *testing.T) {
+	base := GetDefaultStrategyConfig("en")
+	enablePatch := map[string]any{
+		"ai_config": map[string]any{
+			"p47_h1_enabled":            true,
+			"p47_exit_mode":             true,
+			"p47_time_exit_hours":       12.0,
+			"p47_wide_trailing_enabled": true,
+			"p47_maker_entry":           true,
+			"p47_maker_timeout_minutes": 10.0,
+			"coin_source": map[string]any{
+				"multi_route_enabled": true,
+				"routes": map[string]any{
+					"p47_h1": map[string]any{"mode": "live_probation"},
+					"p47_h5": map[string]any{"mode": "shadow"},
+				},
+			},
+		},
+	}
+
+	enabled, err := MergeStrategyConfig(base, enablePatch)
+	if err != nil {
+		t.Fatalf("enable patch failed: %v", err)
+	}
+	if !enabled.CoinSource.P47H1Enabled ||
+		!enabled.RiskControl.P47ExitMode ||
+		enabled.RiskControl.P47TimeExitHours != 12 ||
+		!enabled.RiskControl.P47WideTrailingEnabled ||
+		!enabled.RiskControl.P47MakerEntry ||
+		enabled.RiskControl.P47MakerTimeoutMinutes != 10 {
+		t.Fatalf("enable patch did not set all P47 fields: coin=%+v risk=%+v", enabled.CoinSource, enabled.RiskControl)
+	}
+	if len(enabled.CoinSource.Routes) != 2 {
+		t.Fatalf("expected 2 routes after enable patch, got %+v", enabled.CoinSource.Routes)
+	}
+
+	// Bidirectional shorthand patch: turn booleans OFF, update non-zero durations,
+	// and clear routes via "routes": {}.
+	disablePatch := map[string]any{
+		"ai_config": map[string]any{
+			"p47_h1_enabled":            false,
+			"p47_exit_mode":             false,
+			"p47_time_exit_hours":       24.0,
+			"p47_wide_trailing_enabled": false,
+			"p47_maker_entry":           false,
+			"p47_maker_timeout_minutes": 5.0,
+			"coin_source": map[string]any{
+				"routes": map[string]any{},
+			},
+		},
+	}
+	disabled, err := MergeStrategyConfig(enabled, disablePatch)
+	if err != nil {
+		t.Fatalf("disable patch failed: %v", err)
+	}
+	if disabled.CoinSource.P47H1Enabled ||
+		disabled.RiskControl.P47ExitMode ||
+		disabled.RiskControl.P47WideTrailingEnabled ||
+		disabled.RiskControl.P47MakerEntry {
+		t.Fatalf("p47_* shorthand false failed to disable flags: coin=%+v risk=%+v", disabled.CoinSource, disabled.RiskControl)
+	}
+	if disabled.RiskControl.P47TimeExitHours != 24 || disabled.RiskControl.P47MakerTimeoutMinutes != 5 {
+		t.Fatalf("p47_* shorthand durations failed to update: hours=%v timeout=%v",
+			disabled.RiskControl.P47TimeExitHours, disabled.RiskControl.P47MakerTimeoutMinutes)
+	}
+	if len(disabled.CoinSource.Routes) != 0 {
+		t.Fatalf("routes: {} failed to clear routes, got %+v", disabled.CoinSource.Routes)
+	}
+
+	// Also confirm "routes": null clears routes after re-enabling.
+	clearNull, err := MergeStrategyConfig(enabled, map[string]any{
+		"ai_config": map[string]any{
+			"coin_source": map[string]any{
+				"routes": nil,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("routes null patch failed: %v", err)
+	}
+	if len(clearNull.CoinSource.Routes) != 0 {
+		t.Fatalf("routes: null failed to clear routes, got %+v", clearNull.CoinSource.Routes)
+	}
+
+	// Verify StrategyClampWarnings reports P44-MultiRoute and HyperMainLimit clamps.
+	before := GetDefaultStrategyConfig("en")
+	before.CoinSource.HyperMainLimit = 50
+	before.RiskControl.ProtectorTriggerR = 9.0
+	before.RiskControl.StagnationHoldMinutes = 5000
+	before.RiskControl.P47TimeExitHours = 500
+	before.RiskControl.RouteProbationRiskPct = 50
+	after := before
+	after.ClampLimits()
+	warnings := StrategyClampWarnings(before, after, "en")
+	if len(warnings) < 5 {
+		t.Fatalf("expected >=5 clamp warnings for P44-MultiRoute/HyperMainLimit fields, got %v", warnings)
+	}
+}

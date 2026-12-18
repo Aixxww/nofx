@@ -68,6 +68,26 @@ func applyCallUsage(decision *FullDecision, mcpClient mcp.AIClient) {
 	}
 }
 
+// FinalizePreviewCandidates runs post-fetch candidate finalization (Multi-Route
+// arbitration, P47 H1 1h ATR/SL resolution, or P46 Stage-2 funnel + quant
+// enrichment) for dry-run previews without touching live cooldown persistence.
+func (e *StrategyEngine) FinalizePreviewCandidates(ctx *Context) {
+	if ctx == nil || e == nil || e.config == nil {
+		return
+	}
+	pruneCandidateCoinsWithoutMarketData(ctx)
+	if e.config.CoinSource.MultiRouteEnabled {
+		finalizeMultiRouteCandidates(ctx, e)
+		return
+	}
+	if e.config.CoinSource.P47H1Enabled {
+		finalizeP47H1Candidates(ctx, e)
+		return
+	}
+	applyP46Stage2Funnel(ctx, e)
+	populateFunnelQuantData(ctx, e)
+}
+
 // GetFullDecision gets AI's complete trading decision (batch analysis of all coins and positions)
 // Uses default strategy configuration - for production use GetFullDecisionWithStrategy with explicit config
 func GetFullDecision(ctx *Context, mcpClient mcp.AIClient) (*FullDecision, error) {

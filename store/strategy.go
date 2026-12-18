@@ -234,6 +234,12 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.CoinSource.OILowLimit > MaxCandidateCoins {
 		c.CoinSource.OILowLimit = MaxCandidateCoins
 	}
+	if c.CoinSource.HyperMainLimit < 0 {
+		c.CoinSource.HyperMainLimit = 0
+	}
+	if c.CoinSource.HyperMainLimit > MaxCandidateCoins {
+		c.CoinSource.HyperMainLimit = MaxCandidateCoins
+	}
 
 	// Clamp static coins
 	if len(c.CoinSource.StaticCoins) > MaxCandidateCoins {
@@ -651,7 +657,22 @@ func (c *StrategyConfig) NormalizeProductSchema() {
 		c.CoinSource.UseHyperAll = false
 		c.CoinSource.UseHyperMain = true
 		if c.CoinSource.HyperMainLimit <= 0 {
-			c.CoinSource.HyperMainLimit = 30
+			c.CoinSource.HyperMainLimit = MaxCandidateCoins
+		}
+	case "mixed":
+		// Preserve active boolean source flags and per-source defaults instead
+		// of falling into default: and wiping "mixed" to "static".
+		if c.CoinSource.UseAI500 && c.CoinSource.AI500Limit <= 0 {
+			c.CoinSource.AI500Limit = DefaultAI500Limit
+		}
+		if c.CoinSource.UseOITop && c.CoinSource.OITopLimit <= 0 {
+			c.CoinSource.OITopLimit = 3
+		}
+		if c.CoinSource.UseOILow && c.CoinSource.OILowLimit <= 0 {
+			c.CoinSource.OILowLimit = 3
+		}
+		if c.CoinSource.UseHyperMain && c.CoinSource.HyperMainLimit <= 0 {
+			c.CoinSource.HyperMainLimit = MaxCandidateCoins
 		}
 	case "hyper_rank":
 		c.CoinSource.UseAI500 = false
@@ -722,6 +743,8 @@ func normalizeCoinSourceType(value string) string {
 		return "hyper_all"
 	case strings.Contains(compact, "hypermain"):
 		return "hyper_main"
+	case compact == "mixed" || strings.Contains(compact, "mixed"):
+		return "mixed"
 	case strings.Contains(value, "static") || strings.Contains(value, "fixed"):
 		return "static"
 	default:
@@ -950,6 +973,10 @@ func normalizeStrategyConfigPatch(patch map[string]any) {
 		delete(patch, key)
 	}
 
+	if aiConfig, ok := patch["ai_config"].(map[string]any); ok && aiConfig != nil {
+		normalizeP47ShorthandsInAIConfig(aiConfig)
+	}
+
 	if fmt.Sprint(patch["strategy_type"]) == "grid_trading" {
 		delete(patch, "ai_config")
 	}
@@ -962,8 +989,43 @@ func normalizeStrategyConfigPatch(patch map[string]any) {
 	}
 }
 
+func normalizeP47ShorthandsInAIConfig(aiConfig map[string]any) {
+	moveShorthand := func(shorthandKey, sectionKey, nestedKey string) {
+		val, hasShorthand := aiConfig[shorthandKey]
+		if !hasShorthand {
+			return
+		}
+		delete(aiConfig, shorthandKey)
+		section, ok := aiConfig[sectionKey].(map[string]any)
+		if !ok || section == nil {
+			section = map[string]any{}
+			aiConfig[sectionKey] = section
+		}
+		if _, exists := section[nestedKey]; !exists {
+			section[nestedKey] = val
+		}
+	}
+
+	moveShorthand("p47_h1_enabled", "coin_source", "p47_h1_enabled")
+	moveShorthand("p47_exit_mode", "risk_control", "p47_exit_mode")
+	moveShorthand("p47_time_exit_hours", "risk_control", "p47_time_exit_hours")
+	moveShorthand("p47_wide_trailing_enabled", "risk_control", "p47_wide_trailing_enabled")
+	moveShorthand("p47_maker_entry", "risk_control", "p47_maker_entry")
+	moveShorthand("p47_maker_timeout_minutes", "risk_control", "p47_maker_timeout_minutes")
+}
+
 func mergeJSONMaps(dst, src map[string]any) {
 	for key, srcVal := range src {
+		if key == "routes" {
+			if srcVal == nil {
+				delete(dst, key)
+				continue
+			}
+			if srcMap, srcIsMap := srcVal.(map[string]any); srcIsMap && len(srcMap) == 0 {
+				delete(dst, key)
+				continue
+			}
+		}
 		srcMap, srcIsMap := srcVal.(map[string]any)
 		dstMap, dstIsMap := dst[key].(map[string]any)
 		if srcIsMap && dstIsMap {
@@ -1013,6 +1075,80 @@ func StrategyClampWarnings(before, after StrategyConfig, lang string) []string {
 	// values were clamped silently with no warning returned.
 	appendFloat("Max Risk Per Trade %", "max_risk_per_trade_pct", before.RiskControl.MaxRiskPerTradePct, after.RiskControl.MaxRiskPerTradePct)
 	appendFloat("Min Stop ATR Multiple", "min_stop_atr_multiple", before.RiskControl.MinStopATRMultiple, after.RiskControl.MinStopATRMultiple)
+
+	// Coin source limits
+	if before.CoinSource.AI500Limit > after.CoinSource.AI500Limit {
+		appendInt("AI500 Limit", "ai500_limit", before.CoinSource.AI500Limit, after.CoinSource.AI500Limit)
+	}
+	if before.CoinSource.OITopLimit > after.CoinSource.OITopLimit {
+		appendInt("OI Top Limit", "oi_top_limit", before.CoinSource.OITopLimit, after.CoinSource.OITopLimit)
+	}
+	if before.CoinSource.OILowLimit > after.CoinSource.OILowLimit {
+		appendInt("OI Low Limit", "oi_low_limit", before.CoinSource.OILowLimit, after.CoinSource.OILowLimit)
+	}
+	if before.CoinSource.HyperMainLimit < 0 || before.CoinSource.HyperMainLimit > after.CoinSource.HyperMainLimit {
+		appendInt("Hyperliquid Main Limit", "hyper_main_limit", before.CoinSource.HyperMainLimit, after.CoinSource.HyperMainLimit)
+	}
+	appendInt("AI500 Funnel Stage-1 Limit", "ai500_funnel_stage1_limit", before.CoinSource.AI500FunnelStage1Limit, after.CoinSource.AI500FunnelStage1Limit)
+	appendInt("AI500 Funnel Prompt Limit", "ai500_funnel_prompt_limit", before.CoinSource.AI500FunnelPromptLimit, after.CoinSource.AI500FunnelPromptLimit)
+	appendFloat("AI500 Funnel Min Room ATR", "ai500_funnel_min_room_atr", before.CoinSource.AI500FunnelMinRoomATR, after.CoinSource.AI500FunnelMinRoomATR)
+
+	// P44 profit protector
+	appendFloat("Protector Trigger R", "protector_trigger_r", before.RiskControl.ProtectorTriggerR, after.RiskControl.ProtectorTriggerR)
+	appendFloat("Protector Partial Ratio", "protector_partial_ratio", before.RiskControl.ProtectorPartialRatio, after.RiskControl.ProtectorPartialRatio)
+	appendFloat("Protector BE Buffer R", "protector_be_buffer_r", before.RiskControl.ProtectorBEBufferR, after.RiskControl.ProtectorBEBufferR)
+	appendFloat("Protector Trail Start R", "protector_trail_start_r", before.RiskControl.ProtectorTrailStartR, after.RiskControl.ProtectorTrailStartR)
+	appendFloat("Protector Trail Offset R", "protector_trail_offset_r", before.RiskControl.ProtectorTrailOffsetR, after.RiskControl.ProtectorTrailOffsetR)
+
+	// P45/P1-2 stagnation exit
+	appendInt("Stagnation Hold Minutes", "stagnation_hold_minutes", before.RiskControl.StagnationHoldMinutes, after.RiskControl.StagnationHoldMinutes)
+	appendFloat("Stagnation Peak Max R", "stagnation_peak_max_r", before.RiskControl.StagnationPeakMaxR, after.RiskControl.StagnationPeakMaxR)
+	appendFloat("Stagnation Cur Max R", "stagnation_cur_max_r", before.RiskControl.StagnationCurMaxR, after.RiskControl.StagnationCurMaxR)
+	appendFloat("Stagnation Floor R", "stagnation_floor_r", before.RiskControl.StagnationFloorR, after.RiskControl.StagnationFloorR)
+
+	// P46-1 price-drift guard
+	appendFloat("Price Drift Max ATR", "price_drift_max_atr", before.RiskControl.PriceDriftMaxATR, after.RiskControl.PriceDriftMaxATR)
+	appendFloat("Price Drift Min R:R", "price_drift_min_rr", before.RiskControl.PriceDriftMinRR, after.RiskControl.PriceDriftMinRR)
+	appendFloat("Price Drift Max Adverse ATR", "price_drift_max_adverse_atr", before.RiskControl.PriceDriftMaxAdverseATR, after.RiskControl.PriceDriftMaxAdverseATR)
+
+	// P47 exit & maker timeouts
+	appendFloat("P47 Time Exit Hours", "p47_time_exit_hours", before.RiskControl.P47TimeExitHours, after.RiskControl.P47TimeExitHours)
+	appendFloat("P47 Maker Timeout Minutes", "p47_maker_timeout_minutes", before.RiskControl.P47MakerTimeoutMinutes, after.RiskControl.P47MakerTimeoutMinutes)
+
+	// Multi-route & daily loss guard
+	appendFloat("Route Probation Risk %", "route_probation_risk_pct", before.RiskControl.RouteProbationRiskPct, after.RiskControl.RouteProbationRiskPct)
+	appendInt("Max Same Side Per Bucket", "max_same_side_per_bucket", before.RiskControl.MaxSameSidePerBucket, after.RiskControl.MaxSameSidePerBucket)
+	appendInt("Max Same Side Opens Per Hour", "max_same_side_opens_per_hour", before.RiskControl.MaxSameSideOpensPerHour, after.RiskControl.MaxSameSideOpensPerHour)
+	appendFloat("Daily Loss Limit %", "daily_loss_limit_pct", before.RiskControl.DailyLossLimitPct, after.RiskControl.DailyLossLimitPct)
+
+	if len(after.CoinSource.Routes) > 0 && len(before.CoinSource.Routes) > 0 {
+		keys := make([]string, 0, len(after.CoinSource.Routes))
+		for k := range after.CoinSource.Routes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			afterRoute := after.CoinSource.Routes[k]
+			beforeRoute, ok := before.CoinSource.Routes[k]
+			if !ok {
+				for bk, bv := range before.CoinSource.Routes {
+					if strings.EqualFold(strings.TrimSpace(bk), k) {
+						beforeRoute = bv
+						ok = true
+						break
+					}
+				}
+			}
+			if ok {
+				appendFloat(
+					fmt.Sprintf("Route %s Time Exit Hours", k),
+					fmt.Sprintf("routes.%s.time_exit_hours", k),
+					beforeRoute.TimeExitHours,
+					afterRoute.TimeExitHours,
+				)
+			}
+		}
+	}
 	return warnings
 }
 
@@ -1723,7 +1859,7 @@ func GetDefaultStrategyConfig(lang string) StrategyConfig {
 			OILowLimit:        3,
 			UseHyperAll:       false,
 			UseHyperMain:      true,
-			HyperMainLimit:    30,
+			HyperMainLimit:    MaxCandidateCoins,
 			HyperRankCategory: "all",
 		},
 		Indicators: IndicatorConfig{
@@ -2128,6 +2264,7 @@ var ModelContextLimits = map[string]int{
 
 // GetContextLimit returns the context limit for a given provider
 func GetContextLimit(provider string) int {
+	provider = strings.ToLower(strings.TrimSpace(provider))
 	if limit, ok := ModelContextLimits[provider]; ok {
 		return limit
 	}
@@ -2138,7 +2275,12 @@ func GetContextLimit(provider string) int {
 // For custom endpoints (and legacy claw402 rows), the underlying model is
 // inferred from the model name prefix.
 func GetContextLimitForClient(provider, model string) int {
-	if provider == "custom" || provider == "claw402" {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	model = strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(model, "/"); idx >= 0 {
+		model = model[idx+1:]
+	}
+	if provider == "custom" || provider == "claw402" || provider == "openrouter" {
 		switch {
 		case strings.HasPrefix(model, "claude"):
 			return ModelContextLimits["claude"]
@@ -2194,18 +2336,16 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	// --- Market Data (compact CSV candles + tail-windowed indicators,
 	// per-timeframe bar counts) ---
 	numCoins := c.getEffectiveCoinCount()
-	numTimeframes := c.getEffectiveTimeframeCount()
+	openPosCoins := c.RiskControl.MaxPositions
+	if openPosCoins < 0 {
+		openPosCoins = 0
+	}
+	totalCoinsForMarket := numCoins + openPosCoins
+	tfs := c.effectiveTimeframes()
+	numTimeframes := len(tfs)
 	klineCount := c.Indicators.Klines.PrimaryCount
 	if klineCount <= 0 {
 		klineCount = 20
-	}
-	tfs := c.Indicators.Klines.SelectedTimeframes
-	if len(tfs) == 0 {
-		ptf := c.Indicators.Klines.PrimaryTimeframe
-		if ptf == "" {
-			ptf = "15m"
-		}
-		tfs = []string{ptf}
 	}
 
 	// Total printed bars per coin across all timeframes (per-timeframe
@@ -2238,11 +2378,11 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	}
 
 	// ~46 chars per compact CSV candle row.
-	totalMarketChars := numCoins * (totalBarsPerCoin*46 + len(tfs)*indicatorCharsPerTF)
+	totalMarketChars := totalCoinsForMarket * (totalBarsPerCoin*46 + len(tfs)*indicatorCharsPerTF)
 
 	// OI + Funding per coin
 	if c.Indicators.EnableOI || c.Indicators.EnableFundingRate {
-		totalMarketChars += numCoins * 100
+		totalMarketChars += totalCoinsForMarket * 100
 	}
 
 	breakdown.MarketData = totalMarketChars / 4 // numeric data: ~4 chars per token
@@ -2256,7 +2396,7 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 		if c.Indicators.EnableQuantNetflow {
 			quantCharsPerCoin += 300
 		}
-		breakdown.QuantData = (numCoins * quantCharsPerCoin) / 4
+		breakdown.QuantData = (totalCoinsForMarket * quantCharsPerCoin) / 4
 	}
 
 	// --- Ranking Data ---
@@ -2330,7 +2470,7 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 	}
 	if minLimit > 0 && total > minLimit {
 		if numTimeframes > 1 {
-			savedPerTF := (numCoins * (klineCount*46 + indicatorCharsPerTF)) / 4 * 115 / 100
+			savedPerTF := (totalCoinsForMarket * (klineCount*46 + indicatorCharsPerTF)) / 4 * 115 / 100
 			suggestions = append(suggestions, fmt.Sprintf("Reduce 1 timeframe to save ~%d tokens", savedPerTF))
 		}
 		if numCoins > 1 {
@@ -2352,6 +2492,16 @@ func (c *StrategyConfig) EstimateTokens() TokenEstimate {
 
 // getEffectiveCoinCount returns the estimated number of coins that will be analyzed
 func (c *StrategyConfig) getEffectiveCoinCount() int {
+	if c.CoinSource.MultiRouteEnabled {
+		count := c.RiskControl.MaxPositions
+		if count <= 0 {
+			count = 1
+		}
+		if count > MaxCandidateCoins {
+			count = MaxCandidateCoins
+		}
+		return count
+	}
 	if c.CoinSource.P47H1Enabled {
 		return DefaultAI500FunnelPromptLimit
 	}
@@ -2380,7 +2530,40 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 	case "hyper_main":
 		count = c.CoinSource.HyperMainLimit
 	case "hyper_all":
-		count = c.CoinSource.HyperMainLimit
+		count = MaxCandidateCoins
+	case "mixed":
+		if c.CoinSource.UseAI500 {
+			n := c.CoinSource.AI500Limit
+			if n <= 0 {
+				n = DefaultAI500Limit
+			}
+			count += n
+		}
+		if c.CoinSource.UseOITop {
+			n := c.CoinSource.OITopLimit
+			if n <= 0 {
+				n = 3
+			}
+			count += n
+		}
+		if c.CoinSource.UseOILow {
+			n := c.CoinSource.OILowLimit
+			if n <= 0 {
+				n = 3
+			}
+			count += n
+		}
+		if c.CoinSource.UseHyperMain {
+			n := c.CoinSource.HyperMainLimit
+			if n <= 0 {
+				n = MaxCandidateCoins
+			}
+			count += n
+		}
+		if c.CoinSource.UseHyperAll {
+			count += MaxCandidateCoins
+		}
+		count += len(c.CoinSource.StaticCoins)
 	default:
 		count = c.CoinSource.HyperRankLimit
 	}
@@ -2390,14 +2573,34 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 	return count
 }
 
+func (c *StrategyConfig) effectiveTimeframes() []string {
+	tfs := append([]string(nil), c.Indicators.Klines.SelectedTimeframes...)
+	if len(tfs) == 0 {
+		ptf := c.Indicators.Klines.PrimaryTimeframe
+		if ptf == "" {
+			ptf = "15m"
+		}
+		tfs = []string{ptf}
+		if ltf := c.Indicators.Klines.LongerTimeframe; ltf != "" && ltf != ptf {
+			tfs = append(tfs, ltf)
+		}
+	}
+	if c.CoinSource.P47H1Enabled || c.CoinSource.MultiRouteEnabled {
+		has1h := false
+		for _, tf := range tfs {
+			if tf == "1h" {
+				has1h = true
+				break
+			}
+		}
+		if !has1h {
+			tfs = append(tfs, "1h")
+		}
+	}
+	return tfs
+}
+
 // getEffectiveTimeframeCount returns the number of timeframes that will be used
 func (c *StrategyConfig) getEffectiveTimeframeCount() int {
-	if len(c.Indicators.Klines.SelectedTimeframes) > 0 {
-		return len(c.Indicators.Klines.SelectedTimeframes)
-	}
-	count := 1
-	if c.Indicators.Klines.LongerTimeframe != "" {
-		count++
-	}
-	return count
+	return len(c.effectiveTimeframes())
 }
