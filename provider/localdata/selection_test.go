@@ -74,8 +74,12 @@ func TestSelectDefaultMatchesHandComputedScores(t *testing.T) {
 		t.Fatalf("CCC score = %v, want 30 (hand-computed)", got[4].Score)
 	}
 	for _, c := range got {
-		if c.Side != "long" {
-			t.Fatalf("default side for %s = %q, want long", c.Symbol, c.Side)
+		wantSide := "long"
+		if c.Symbol == "EEEUSDT" || c.Symbol == "CCCUSDT" {
+			wantSide = "short"
+		}
+		if c.Side != wantSide {
+			t.Fatalf("default side for %s = %q, want %q", c.Symbol, c.Side, wantSide)
 		}
 	}
 	// Cross-check against the write-time scorer on the same inputs.
@@ -393,6 +397,7 @@ func TestProviderDefaultSelectionReproducesStoredBoard(t *testing.T) {
 	}
 	repo := &fakeRepo{batches: [][]store.MarketSnapshot{prev, round}, pool: pool}
 	p := NewProvider(repo)
+	p.nowFunc = func() time.Time { return t1 }
 	got, err := p.SelectAI500Coins(SelectionParams{}, 10)
 	if err != nil {
 		t.Fatalf("SelectAI500Coins: %v", err)

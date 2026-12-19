@@ -38,6 +38,9 @@ type bucketAcc struct {
 	netMid        float64
 	netLarge      float64
 	trades        int
+	firstTrade    time.Time
+	lastTrade     time.Time
+	outOfOrder    bool
 }
 
 // BucketResult is one finalized 5-minute bucket of aggTrade flow.
@@ -50,6 +53,8 @@ type BucketResult struct {
 	NetMid        float64 // taker net flow, trades $10k-$100k
 	NetLarge      float64 // taker net flow, trades > $100k
 	Trades        int
+	FirstTrade    time.Time
+	InOrder       bool
 }
 
 // BucketAggregator accumulates aggTrades into per-symbol 5-minute size
@@ -96,6 +101,15 @@ func (a *BucketAggregator) Add(symbol string, price, qty float64, takerBuy bool,
 		acc.netLarge += signed
 	}
 	acc.trades++
+	t := ts.UTC()
+	if acc.firstTrade.IsZero() {
+		acc.firstTrade = t
+	} else if t.Before(acc.lastTrade) {
+		acc.outOfOrder = true
+	}
+	if t.After(acc.lastTrade) {
+		acc.lastTrade = t
+	}
 }
 
 // Drain removes and returns every bucket that ended at or before
@@ -117,6 +131,8 @@ func (a *BucketAggregator) Drain(before time.Time) []BucketResult {
 			NetMid:        acc.netMid,
 			NetLarge:      acc.netLarge,
 			Trades:        acc.trades,
+			FirstTrade:    acc.firstTrade,
+			InOrder:       !acc.outOfOrder,
 		})
 		delete(a.buckets, key)
 	}
@@ -283,9 +299,21 @@ func (c *CoverageTracker) Covers(start, end time.Time) bool {
 	return true
 }
 
+const boundarySubscribeGrace = 500 * time.Millisecond
+
 // CoversSymbol reports whether `symbol` was continuously subscribed on an
 // open WebSocket connection across the entire [start, end) interval (§6.2).
 func (c *CoverageTracker) CoversSymbol(symbol string, start, end time.Time) bool {
+	return c.coversSymbol(symbol, start, end, time.Time{}, true)
+}
+
+// CoversSymbolInOrder is CoversSymbol with an additional in-order check on the
+// first trade when the 500ms post-boundary subscribe grace is used.
+func (c *CoverageTracker) CoversSymbolInOrder(symbol string, start, end, firstTrade time.Time, inOrder bool) bool {
+	return c.coversSymbol(symbol, start, end, firstTrade, inOrder)
+}
+
+func (c *CoverageTracker) coversSymbol(symbol string, start, end, firstTrade time.Time, inOrder bool) bool {
 	start, end = start.UTC(), end.UTC()
 	if !end.After(start) {
 		return false
@@ -296,13 +324,28 @@ func (c *CoverageTracker) CoversSymbol(symbol string, start, end time.Time) bool
 	if start.Before(c.since) {
 		return false
 	}
-	if c.connUpSince != nil && !c.connUpSince.After(start) {
-		if subAt, ok := c.symUpSince[sym]; ok && !subAt.After(start) {
+	subStartAllowed := func(subAt time.Time) bool {
+		if !subAt.After(start) {
+			return true
+		}
+		if subAt.Sub(start) > boundarySubscribeGrace {
+			return false
+		}
+		if !inOrder {
+			return false
+		}
+		if !firstTrade.IsZero() && firstTrade.UTC().Before(subAt) {
+			return false
+		}
+		return true
+	}
+	if c.connUpSince != nil && subStartAllowed(*c.connUpSince) {
+		if subAt, ok := c.symUpSince[sym]; ok && subStartAllowed(subAt) {
 			return true
 		}
 	}
 	for _, sp := range c.symSpans[sym] {
-		if !sp[0].After(start) && !end.After(sp[1]) {
+		if subStartAllowed(sp[0]) && !end.After(sp[1]) {
 			return true
 		}
 	}
@@ -458,7 +501,7 @@ const (
 	// so URL query strings never exceed proxy limits (§6.2).
 	wsLargeUniverseThreshold  = 150
 	wsSubscribeChunkSize      = 100
-	defaultWSControlBatchPace = 200 * time.Millisecond // <= 5 msg/s << Binance 10 msg/s cap
+	defaultWSControlBatchPace = 110 * time.Millisecond // <= 9 msg/s < Binance 10 msg/s cap
 )
 
 type AggTradeCollector struct {
@@ -692,10 +735,23 @@ func (c *AggTradeCollector) Run(ctx context.Context) {
 	}
 }
 
+// nextMidBucketRedial schedules a proactive pre-24h redial at a mid-bucket
+// HH:MM:30 UTC instant (2.5m away from surrounding :00 5m boundaries) so
+// Binance's 24h forced WebSocket disconnect never hits a bucket boundary.
+func nextMidBucketRedial(connectedAt time.Time) time.Time {
+	target := connectedAt.UTC().Add(23*time.Hour + 50*time.Minute)
+	mid := target.Truncate(5*time.Minute).Add(2*time.Minute + 30*time.Second)
+	if !mid.After(target) {
+		mid = mid.Add(5 * time.Minute)
+	}
+	return mid
+}
+
 // runOnce dials the combined stream and reads until the connection fails
 // or ctx is cancelled. For large universes (>150 symbols), dials the first
 // 100 streams in the URL and subscribes the remainder in 100-stream chunks
-// spaced by 200ms (§6.2). Returns the connect time (zero when dial failed).
+// immediately on connect (§6.2), scheduling a proactive mid-bucket 24h redial.
+// Returns the connect time (zero when dial failed).
 func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time.Time, error) {
 	initialSyms := symbols
 	if len(initialSyms) > wsLargeUniverseThreshold {
@@ -738,13 +794,17 @@ func (c *AggTradeCollector) runOnce(ctx context.Context, symbols []string) (time
 		}
 	}
 
-	// Close the connection when the context ends so ReadMessage unblocks.
+	// Close the connection on context cancellation or proactive mid-bucket 24h redial.
 	stopWatch := make(chan struct{})
 	defer close(stopWatch)
+	redialTimer := time.NewTimer(time.Until(nextMidBucketRedial(connectedAt)))
+	defer redialTimer.Stop()
 	go func() {
 		select {
 		case <-ctx.Done():
 			_ = conn.Close()
+		case <-redialTimer.C:
+			c.closeForRedial(conn)
 		case <-stopWatch:
 		}
 	}()

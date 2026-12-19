@@ -191,3 +191,42 @@ func TestCollectorLargeUniverseChunkedDialAndSubscribe(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestCoverageGraceAndMidBucketRedial(t *testing.T) {
+	bStart := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bEnd := bStart.Add(5 * time.Minute)
+
+	// 1. 500ms boundary grace applies when subscribedAt - bucketStart <= 500ms and trades are in-order.
+	cov := NewSymbolCoverageTracker(bStart.Add(-5 * time.Minute))
+	cov.MarkConnectedSymbols(bStart.Add(-time.Second), []string{"BASEUSDT"})
+	cov.MarkSubscribed(bStart.Add(250*time.Millisecond), []string{"GRACEUSDT"})
+	cov.MarkSubscribed(bStart.Add(600*time.Millisecond), []string{"LATEUSDT"})
+
+	if !cov.CoversSymbolInOrder("GRACEUSDT", bStart, bEnd, bStart.Add(time.Second), true) {
+		t.Fatal("250ms post-boundary subscribe with in-order trade must pass 500ms grace")
+	}
+	if cov.CoversSymbolInOrder("GRACEUSDT", bStart, bEnd, bStart.Add(time.Second), false) {
+		t.Fatal("out-of-order trades must reject 500ms grace")
+	}
+	if cov.CoversSymbolInOrder("GRACEUSDT", bStart, bEnd, bStart.Add(100*time.Millisecond), true) {
+		t.Fatal("first trade before subscribedAt must reject 500ms grace")
+	}
+	if cov.CoversSymbolInOrder("LATEUSDT", bStart, bEnd, bStart.Add(time.Second), true) {
+		t.Fatal(">500ms post-boundary subscribe must remain partial")
+	}
+
+	// 2. Proactive 24h redial schedules mid-bucket (HH:MM:30, MM%5 == 2), away from :00 boundaries.
+	for _, connAt := range []time.Time{
+		time.Date(2026, 12, 19, 0, 0, 5, 0, time.UTC),
+		time.Date(2026, 12, 19, 0, 4, 59, 0, time.UTC),
+		time.Date(2026, 12, 19, 12, 2, 30, 0, time.UTC),
+	} {
+		redialAt := nextMidBucketRedial(connAt)
+		if redialAt.Sub(connAt) < 23*time.Hour+50*time.Minute || redialAt.Sub(connAt) > 24*time.Hour {
+			t.Fatalf("redial %s out of [23h50m, 24h] window from %s", redialAt, connAt)
+		}
+		if redialAt.Second() != 30 || redialAt.Minute()%5 != 2 {
+			t.Fatalf("redial %s must be mid-bucket (MM%%5==2, SS==30)", redialAt)
+		}
+	}
+}

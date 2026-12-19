@@ -491,6 +491,8 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 			side := "long"
 			if funnelSide != nil && funnelSide[c.symbol] != "" {
 				side = funnelSide[c.symbol]
+			} else if c.mom24Raw < 0 {
+				side = "short"
 			}
 			out = append(out, toSelected(c, side))
 			if len(out) >= limit {
@@ -503,15 +505,15 @@ func selectFromSnapshotsWithFlow(current []SymbolSnapshot, priceDelta1hPct, oiDe
 
 // deriveRoundDeltas re-derives the ~1h price and OI change percentages
 // for a stored round from the stored batch nearest to (round - 1h). It
-// mirrors Service.deriveHourDeltas, except the cold-start guard is
-// round-relative (prev batch younger than 30 minutes against the ROUND,
-// not the wall clock) so historical rounds replay identically.
+// enforces [30m, 90m] around 1h so neither cold-start batches nor >90m
+// outage gaps are mislabeled as a 1h move.
 func deriveRoundDeltas(round, prev []store.MarketSnapshot) (pricePct, oiPct map[string]float64) {
 	if len(prev) == 0 {
 		return nil, nil
 	}
 	roundAt, prevAt := batchTime(round), batchTime(prev)
-	if prevAt.Equal(roundAt) || roundAt.Sub(prevAt) < 30*time.Minute {
+	age := roundAt.Sub(prevAt)
+	if prevAt.Equal(roundAt) || age < 30*time.Minute || age > 90*time.Minute {
 		return nil, nil
 	}
 	prevIdx := snapshotIndex(prev)
@@ -556,11 +558,13 @@ func snapshotsToUniverse(rows []store.MarketSnapshot) []SymbolSnapshot {
 	return out
 }
 
+const maxAI500SnapshotAge = 15 * time.Minute
+
 // SelectAI500Coins performs one strategy's ai500 candidate selection
 // against the latest stored snapshot round, recomputing the ranking
 // from the round's raw components with the strategy's parameters.
-// An empty result is a normal condition (no snapshot yet, or pattern
-// screens matched nothing), not an error.
+// An empty result is a normal condition (no snapshot yet, stale >15m
+// snapshot, or pattern screens matched nothing), not an error.
 func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]SelectedCoin, error) {
 	if p.repo == nil {
 		return []SelectedCoin{}, nil
@@ -573,6 +577,11 @@ func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]Select
 		return []SelectedCoin{}, nil
 	}
 	roundAt := batchTime(latest)
+	if age := p.nowUTC().Sub(roundAt); age > maxAI500SnapshotAge {
+		log.Printf("ai500 selection: latest snapshot %s is stale (%s > %s); returning empty board",
+			roundAt.UTC().Format(time.RFC3339), age.Round(time.Second), maxAI500SnapshotAge)
+		return []SelectedCoin{}, nil
+	}
 	var priceDelta, oiDelta map[string]float64
 	if prev, err := p.repo.SnapshotsNear(roundAt.Add(-time.Hour)); err == nil {
 		priceDelta, oiDelta = deriveRoundDeltas(latest, prev)

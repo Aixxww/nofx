@@ -2,8 +2,12 @@ package localdata
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"path/filepath"
+	"reflect"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -219,5 +223,142 @@ func TestProviderNetFlowUnavailable(t *testing.T) {
 	p := NewProvider(twoBatchRepo())
 	if _, err := p.GetNetFlowRanking("1h", 10); !errors.Is(err, ErrNetFlowUnavailable) {
 		t.Fatalf("netflow err = %v, want ErrNetFlowUnavailable", err)
+	}
+}
+
+type countingRepository struct {
+	inner                Repository
+	latestSnapshotsCalls atomic.Int64
+	snapshotsNearCalls   atomic.Int64
+	latestPoolCalls      atomic.Int64
+	flowStatsSinceCalls  atomic.Int64
+	flowWindowBatchCalls atomic.Int64
+}
+
+func (c *countingRepository) LatestSnapshots() ([]store.MarketSnapshot, error) {
+	c.latestSnapshotsCalls.Add(1)
+	return c.inner.LatestSnapshots()
+}
+
+func (c *countingRepository) SnapshotsNear(t time.Time) ([]store.MarketSnapshot, error) {
+	c.snapshotsNearCalls.Add(1)
+	return c.inner.SnapshotsNear(t)
+}
+
+func (c *countingRepository) LatestPool() ([]store.AI500PoolEntry, error) {
+	c.latestPoolCalls.Add(1)
+	return c.inner.LatestPool()
+}
+
+func (c *countingRepository) FlowStatsSince(exchange, symbol string, since time.Time) ([]store.FlowStatsSnapshot, error) {
+	c.flowStatsSinceCalls.Add(1)
+	return c.inner.FlowStatsSince(exchange, symbol, since)
+}
+
+func (c *countingRepository) FlowStatsWindowBatch(exchange string, symbols []string, since, until time.Time) (map[string][]store.FlowStatsSnapshot, error) {
+	c.flowWindowBatchCalls.Add(1)
+	return c.inner.FlowStatsWindowBatch(exchange, symbols, since, until)
+}
+
+func TestGetCoinDataBatchMatchesSingleSymbolOutputInConstantQueries(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "batch.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+	mds := st.MarketData()
+
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	t4h := now.Add(-4 * time.Hour)
+	t1h := now.Add(-time.Hour)
+
+	const numSymbols = 10
+	querySyms := make([]string, 0, numSymbols+2)
+	var b4h, b1h, bCur []store.MarketSnapshot
+	var flowRows []store.FlowStatsSnapshot
+
+	for i := 0; i < numSymbols; i++ {
+		sym := fmt.Sprintf("COIN%02dUSDT", i)
+		if i%2 == 0 {
+			querySyms = append(querySyms, fmt.Sprintf("COIN%02d", i))
+		} else {
+			querySyms = append(querySyms, sym)
+		}
+		b4h = append(b4h, batchRow(t4h, sym, 80+float64(i), 1.0, 1000+float64(i)*10))
+		b1h = append(b1h, batchRow(t1h, sym, 95+float64(i), 2.0, 1100+float64(i)*10))
+		bCur = append(bCur, batchRow(now, sym, 100+float64(i), 3.0+float64(i)*0.5, 1200+float64(i)*15))
+
+		for j := 0; j < 7; j++ {
+			nf := 100.0 + float64(i*10+j)
+			cvd := float64(j+1) * nf
+			ts := now.Add(time.Duration(j-6) * 5 * time.Minute).Unix()
+			r := store.FlowStatsSnapshot{
+				Exchange:     "binance",
+				Symbol:       sym,
+				Ts:           ts,
+				NetFlowQuote: &nf,
+				CVDQuote:     &cvd,
+			}
+			if j == 6 {
+				gls := 1.2 + float64(i)*0.05
+				bVol := 500_000.0 + float64(i)*1000
+				complete := true
+				r.GlobalLSAccount = &gls
+				r.BucketQuoteVolume = &bVol
+				r.BucketComplete = &complete
+				r.BucketSource = "aggtrade_ws"
+			}
+			flowRows = append(flowRows, r)
+		}
+		okxGLS := 1.3 + float64(i)*0.03
+		flowRows = append(flowRows, store.FlowStatsSnapshot{
+			Exchange:        "okx",
+			Symbol:          sym,
+			Ts:              now.Unix(),
+			GlobalLSAccount: &okxGLS,
+		})
+	}
+	querySyms = append(querySyms, "NOPEUSDT", "COIN00USDT") // unknown + duplicate
+
+	for _, batch := range [][]store.MarketSnapshot{b4h, b1h, bCur} {
+		if err := mds.SaveSnapshots(batch); err != nil {
+			t.Fatalf("SaveSnapshots: %v", err)
+		}
+	}
+	if err := mds.SaveFlowStats(flowRows, append(append(append([]string{}, store.FlowStatsOfficialColumns...), store.FlowStatsComputedColumns...), store.FlowStatsBucketColumns...)); err != nil {
+		t.Fatalf("SaveFlowStats: %v", err)
+	}
+
+	cRepo := &countingRepository{inner: mds}
+	p := NewProvider(cRepo)
+	p.nowFunc = func() time.Time { return now }
+
+	gotBatch := p.GetCoinDataBatch(querySyms, "oi,price")
+	if len(gotBatch) != numSymbols {
+		t.Fatalf("batch len = %d, want %d", len(gotBatch), numSymbols)
+	}
+
+	if gotLatest := cRepo.latestSnapshotsCalls.Load(); gotLatest != 1 {
+		t.Fatalf("LatestSnapshots calls = %d, want 1", gotLatest)
+	}
+	if gotNear := cRepo.snapshotsNearCalls.Load(); gotNear != 2 {
+		t.Fatalf("SnapshotsNear calls = %d, want 2 (-1h and -4h)", gotNear)
+	}
+	if gotSince := cRepo.flowStatsSinceCalls.Load(); gotSince != 0 {
+		t.Fatalf("FlowStatsSince calls = %d, want 0 (must use FlowStatsWindowBatch)", gotSince)
+	}
+	if gotBatchFlow := cRepo.flowWindowBatchCalls.Load(); gotBatchFlow != 2 {
+		t.Fatalf("FlowStatsWindowBatch calls = %d, want 2 (binance + okx)", gotBatchFlow)
+	}
+
+	for i := 0; i < numSymbols; i++ {
+		pair := fmt.Sprintf("COIN%02dUSDT", i)
+		single, err := p.GetCoinData(pair, "oi,price")
+		if err != nil {
+			t.Fatalf("GetCoinData(%s): %v", pair, err)
+		}
+		if !reflect.DeepEqual(gotBatch[pair], single) {
+			t.Fatalf("GetCoinDataBatch[%s] != GetCoinData(%s):\nbatch:  %+v\nsingle: %+v", pair, pair, gotBatch[pair], single)
+		}
 	}
 }

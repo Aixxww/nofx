@@ -372,6 +372,20 @@ func parseFloat(s string) float64 {
 //
 // Total request count is 3 + OICandidateLimit per refresh, at ≤5 req/s.
 func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]SymbolSnapshot, error) {
+	snapshots, err := f.FetchBulkUniverse(ctx, capturedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.PopulateOpenInterest(ctx, snapshots); err != nil {
+		return nil, err
+	}
+	return snapshots, nil
+}
+
+// FetchBulkUniverse fetches the fast bulk endpoints (exchangeInfo, ticker/24hr,
+// premiumIndex, and cached fundingInfo) with no per-symbol openInterest calls
+// (Lane 1 of the two-lane cycle).
+func (f *Fetcher) FetchBulkUniverse(ctx context.Context, capturedAt time.Time) ([]SymbolSnapshot, error) {
 	var info exchangeInfoResponse
 	if err := f.getJSON(ctx, "/fapi/v1/exchangeInfo", &info); err != nil {
 		return nil, fmt.Errorf("exchangeInfo: %w", err)
@@ -422,9 +436,13 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 		}
 		snapshots = append(snapshots, snap)
 	}
+	sort.Slice(snapshots, func(i, j int) bool { return snapshots[i].Symbol < snapshots[j].Symbol })
+	return snapshots, nil
+}
 
-	// Open interest is a per-symbol endpoint; sample only the most liquid
-	// candidates so a refresh stays at 3 + OICandidateLimit requests.
+// PopulateOpenInterest samples per-symbol /fapi/v1/openInterest for the top
+// OICandidateLimit symbols by 24h quote volume (Lane 2 of the two-lane cycle).
+func (f *Fetcher) PopulateOpenInterest(ctx context.Context, snapshots []SymbolSnapshot) error {
 	byVolume := make([]int, len(snapshots))
 	for i := range snapshots {
 		byVolume[i] = i
@@ -444,7 +462,7 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 		var oi openInterestResponse
 		if err := f.getJSON(ctx, "/fapi/v1/openInterest?symbol="+snap.Symbol, &oi); err != nil {
 			if binancegate.IsCooldown(err) {
-				return nil, fmt.Errorf("openInterest %s: %w", snap.Symbol, err)
+				return fmt.Errorf("openInterest %s: %w", snap.Symbol, err)
 			}
 			// One symbol's OI failing must not sink the whole batch.
 			continue
@@ -458,7 +476,5 @@ func (f *Fetcher) FetchUniverse(ctx context.Context, capturedAt time.Time) ([]Sy
 		val := v * mark
 		snap.OpenInterestVal = &val
 	}
-
-	sort.Slice(snapshots, func(i, j int) bool { return snapshots[i].Symbol < snapshots[j].Symbol })
-	return snapshots, nil
+	return nil
 }

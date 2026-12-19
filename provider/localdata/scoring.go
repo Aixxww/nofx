@@ -222,8 +222,9 @@ func tierSplit(features []symbolFeatures) [][]int {
 }
 
 // weightedScore combines one feature's percentiles under the given
-// weights, renormalizing over the factors actually available. ok=false
-// when no positive-weight factor is available.
+// weights. Missing 1h momentum renormalizes around cold-start gaps; when
+// f.oiDelta1h is nil (e.g. unsampled #81+ coins), neutral median 0.50 is
+// imputed at weight w.OIDelta1h so missing OI never inflates scores.
 func weightedScore(f symbolFeatures, pcts factorPcts, i int, w ScoreWeights) (score float64, ok bool) {
 	sum, wsum := 0.0, 0.0
 	add := func(weight, pct float64, available bool) {
@@ -237,7 +238,11 @@ func weightedScore(f symbolFeatures, pcts factorPcts, i int, w ScoreWeights) (sc
 	add(w.Momentum24h, pcts.mom24[i], true)
 	add(w.Volatility, pcts.vol[i], true)
 	add(w.Momentum1h, pcts.mom1h[i], f.momentum1h != nil)
-	add(w.OIDelta1h, pcts.oi[i], f.oiDelta1h != nil)
+	oiPct := pcts.oi[i]
+	if f.oiDelta1h == nil {
+		oiPct = 0.50
+	}
+	add(w.OIDelta1h, oiPct, true)
 	if wsum == 0 {
 		return 0, false
 	}

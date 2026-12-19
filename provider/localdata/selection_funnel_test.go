@@ -332,6 +332,7 @@ func TestRegressionFlowWindowUpperBoundTrue1hSlopeAndStaleExemption(t *testing.T
 		flow:    flowRows,
 	}
 	prov := NewProvider(repo)
+	prov.nowFunc = func() time.Time { return roundAt }
 
 	selected, err := prov.SelectAI500Coins(SelectionParams{
 		Direction:  DirectionLongOnly,

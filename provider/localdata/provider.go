@@ -25,7 +25,15 @@ type Repository interface {
 // All reads are database reads of the last good snapshot: a failed refresh
 // never propagates here, the previous batch simply keeps serving.
 type Provider struct {
-	repo Repository
+	repo    Repository
+	nowFunc func() time.Time
+}
+
+func (p *Provider) nowUTC() time.Time {
+	if p != nil && p.nowFunc != nil {
+		return p.nowFunc().UTC()
+	}
+	return time.Now().UTC()
 }
 
 var defaultProvider = &Provider{}
@@ -186,13 +194,15 @@ func (p *Provider) GetOIRanking(duration string, limit int) (*OIRankingData, err
 		return nil, ErrNoSnapshot
 	}
 	latestAt := batchTime(latest)
-	prev, err := p.repo.SnapshotsNear(latestAt.Add(-parseDuration(duration)))
+	dur := parseDuration(duration)
+	prev, err := p.repo.SnapshotsNear(latestAt.Add(-dur))
 	if err != nil {
 		return nil, err
 	}
-	// Refuse to label a much younger comparison as a full-window delta:
-	// the comparison batch must cover at least half the requested window.
-	if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < parseDuration(duration)/2 {
+	// Refuse to label a much younger comparison or a stale outage gap as a
+	// full-window delta: the comparison batch must fall within [0.5*dur, 1.5*dur].
+	age := latestAt.Sub(batchTime(prev))
+	if len(prev) == 0 || age < dur/2 || age > dur+dur/2 {
 		return nil, ErrNoSnapshot
 	}
 	prevIdx := snapshotIndex(prev)
@@ -357,8 +367,9 @@ func (p *Provider) GetPriceRanking(durations string, limit int) (*PriceRankingDa
 			if err != nil {
 				return nil, err
 			}
-			if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < dur/2 {
-				continue // not enough history for this window yet
+			age := latestAt.Sub(batchTime(prev))
+			if len(prev) == 0 || age < dur/2 || age > dur+dur/2 {
+				continue // not enough history or stale outage gap for this window
 			}
 			prevIdx := snapshotIndex(prev)
 			for i := range latest {
@@ -418,6 +429,64 @@ func priceItem(row *store.MarketSnapshot, deltaFraction float64, prevIdx map[str
 // Per-coin quant data
 // ---------------------------------------------------------------------------
 
+type quantWindowBatch struct {
+	label string
+	dur   time.Duration
+	idx   map[string]*store.MarketSnapshot
+}
+
+func buildQuantDataFromBatches(pair, include string, row *store.MarketSnapshot, windows []quantWindowBatch, flow *CoinFlowData) *QuantData {
+	data := &QuantData{
+		Symbol:      pair,
+		Price:       row.LastPrice,
+		PriceChange: map[string]float64{"24h": row.PriceChangePct / 100},
+		Flow:        flow,
+	}
+	includeOI := strings.Contains(include, "oi")
+	for _, w := range windows {
+		if w.idx == nil {
+			continue
+		}
+		old, ok := w.idx[pair]
+		if !ok {
+			continue
+		}
+		if old.LastPrice > 0 && !old.CapturedAt.Equal(row.CapturedAt) {
+			data.PriceChange[w.label] = row.LastPrice/old.LastPrice - 1
+		}
+		if includeOI && row.OpenInterest != nil {
+			if data.OI == nil {
+				data.OI = map[string]*OIData{"binance": {CurrentOI: *row.OpenInterest}}
+			}
+			if old.OpenInterest != nil && *old.OpenInterest > 0 && w.label == "1h" && !old.CapturedAt.Equal(row.CapturedAt) {
+				delta := *row.OpenInterest - *old.OpenInterest
+				data.OI["binance"].Delta = map[string]*OIDeltaData{
+					"1h": {
+						OIDelta:        delta,
+						OIDeltaValue:   delta * row.LastPrice,
+						OIDeltaPercent: delta / *old.OpenInterest * 100,
+					},
+				}
+			}
+		}
+	}
+	if len(data.PriceChange) == 0 {
+		data.PriceChange = nil
+	}
+	return data
+}
+
+func validComparisonWindowIndex(latestAt time.Time, dur time.Duration, prev []store.MarketSnapshot) map[string]*store.MarketSnapshot {
+	if len(prev) == 0 {
+		return nil
+	}
+	age := latestAt.Sub(batchTime(prev))
+	if age < dur/2 || age > dur+dur/2 {
+		return nil
+	}
+	return snapshotIndex(prev)
+}
+
 // GetCoinData serves one symbol's quant data from the latest snapshot:
 // last price, 24h (and, once history exists, 1h/4h) price change, and
 // Binance open interest with a ~1h delta. Netflow is never populated —
@@ -442,66 +511,98 @@ func (p *Provider) GetCoinData(symbol string, include string) (*QuantData, error
 		return nil, fmt.Errorf("%w: %s not in latest snapshot", ErrNoSnapshot, pair)
 	}
 
-	data := &QuantData{
-		Symbol:      pair,
-		Price:       row.LastPrice,
-		PriceChange: map[string]float64{"24h": row.PriceChangePct / 100},
-	}
 	// P11 flow section: additive and best-effort — a flow read failure or
 	// an empty flow archive leaves Flow nil, exactly the pre-P11 shape.
-	if flow, err := p.GetCoinFlow(pair); err == nil && flow != nil {
-		data.Flow = flow
+	var flow *CoinFlowData
+	if f, err := p.GetCoinFlow(pair); err == nil && f != nil {
+		flow = f
 	}
 	latestAt := batchTime(latest)
-	for _, window := range []struct {
-		label string
-		dur   time.Duration
-	}{{"1h", time.Hour}, {"4h", 4 * time.Hour}} {
-		prev, err := p.repo.SnapshotsNear(latestAt.Add(-window.dur))
+	windows := []quantWindowBatch{
+		{label: "1h", dur: time.Hour},
+		{label: "4h", dur: 4 * time.Hour},
+	}
+	for i := range windows {
+		prev, err := p.repo.SnapshotsNear(latestAt.Add(-windows[i].dur))
 		if err != nil {
 			return nil, err
 		}
-		if len(prev) == 0 || latestAt.Sub(batchTime(prev)) < window.dur/2 {
-			continue // window not covered by history yet
-		}
-		old, ok := snapshotIndex(prev)[pair]
-		if !ok {
-			continue
-		}
-		if old.LastPrice > 0 && !old.CapturedAt.Equal(row.CapturedAt) {
-			data.PriceChange[window.label] = row.LastPrice/old.LastPrice - 1
-		}
-		if strings.Contains(include, "oi") && row.OpenInterest != nil {
-			if data.OI == nil {
-				data.OI = map[string]*OIData{"binance": {CurrentOI: *row.OpenInterest}}
-			}
-			if old.OpenInterest != nil && *old.OpenInterest > 0 && window.label == "1h" && !old.CapturedAt.Equal(row.CapturedAt) {
-				delta := *row.OpenInterest - *old.OpenInterest
-				data.OI["binance"].Delta = map[string]*OIDeltaData{
-					"1h": {
-						OIDelta:        delta,
-						OIDeltaValue:   delta * row.LastPrice,
-						OIDeltaPercent: delta / *old.OpenInterest * 100,
-					},
-				}
-			}
-		}
+		windows[i].idx = validComparisonWindowIndex(latestAt, windows[i].dur, prev)
 	}
-	if len(data.PriceChange) == 0 {
-		data.PriceChange = nil
-	}
-	return data, nil
+	return buildQuantDataFromBatches(pair, include, row, windows, flow), nil
 }
 
-// GetCoinDataBatch retrieves quant data for multiple coins
+// GetCoinDataBatch retrieves quant data for multiple coins in a constant
+// number of repository queries (LatestSnapshots, SnapshotsNear(-1h),
+// SnapshotsNear(-4h), and FlowStatsWindowBatch).
 func (p *Provider) GetCoinDataBatch(symbols []string, include string) map[string]*QuantData {
 	result := make(map[string]*QuantData)
-	for _, symbol := range symbols {
-		data, err := p.GetCoinData(symbol, include)
-		if err != nil || data == nil {
+	if len(symbols) == 0 || p == nil || p.repo == nil {
+		return result
+	}
+	if include == "" {
+		include = "oi,price"
+	}
+	latest, err := p.repo.LatestSnapshots()
+	if err != nil || len(latest) == 0 {
+		return result
+	}
+	latestIdx := snapshotIndex(latest)
+	latestAt := batchTime(latest)
+
+	presentPairs := make([]string, 0, len(symbols))
+	seen := make(map[string]bool, len(symbols))
+	for _, sym := range symbols {
+		if sym == "" {
 			continue
 		}
-		result[NormalizeSymbol(symbol)] = data
+		pair := NormalizeSymbol(sym)
+		if seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		if _, ok := latestIdx[pair]; ok {
+			presentPairs = append(presentPairs, pair)
+		}
+	}
+	if len(presentPairs) == 0 {
+		return result
+	}
+
+	windows := []quantWindowBatch{
+		{label: "1h", dur: time.Hour},
+		{label: "4h", dur: 4 * time.Hour},
+	}
+	for i := range windows {
+		prev, err := p.repo.SnapshotsNear(latestAt.Add(-windows[i].dur))
+		if err != nil {
+			return result
+		}
+		windows[i].idx = validComparisonWindowIndex(latestAt, windows[i].dur, prev)
+	}
+
+	now := p.nowUTC()
+	since := now.Add(-flowLookback)
+	until := now.Add(time.Minute)
+	binanceFlow, binErr := p.repo.FlowStatsWindowBatch("binance", presentPairs, since, until)
+	okxFlow, okxErr := p.repo.FlowStatsWindowBatch("okx", presentPairs, since, until)
+
+	for _, pair := range presentPairs {
+		var flow *CoinFlowData
+		if binErr == nil && okxErr == nil {
+			f := &CoinFlowData{Symbol: pair}
+			bRows := binanceFlow[pair]
+			if stats := latestOfficialStats("binance", bRows); stats != nil {
+				f.Official = append(f.Official, *stats)
+			}
+			f.OrderFlow = assembleOrderFlow(bRows)
+			f.SizeBuckets = latestSizeBuckets(bRows)
+			if stats := latestOfficialStats("okx", okxFlow[pair]); stats != nil {
+				f.Official = append(f.Official, *stats)
+			}
+			flow = f
+		}
+		result[pair] = buildQuantDataFromBatches(pair, include, latestIdx[pair], windows, flow)
 	}
 	return result
 }
