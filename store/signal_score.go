@@ -59,7 +59,7 @@ type SignalScore struct {
 	StopLoss   float64 `gorm:"column:stop_loss;default:0" json:"stop_loss"`
 	TakeProfit float64 `gorm:"column:take_profit;default:0" json:"take_profit"`
 
-	Status     string     `gorm:"column:status;not null;default:tracking;index" json:"status"`
+	Status     string     `gorm:"column:status;not null;default:tracking;index;index:idx_signal_scores_status_adv,priority:1" json:"status"`
 	// P38: Matured is set exactly when a row reaches its final state
 	// (status done). It makes "this row's metrics are final" explicit
 	// for API consumers; rows finalized before P38 keep false here
@@ -77,7 +77,7 @@ type SignalScore struct {
 	FwdReturnPct float64   `gorm:"column:fwd_return_pct;default:0" json:"fwd_return_pct"`
 	LastPrice    float64   `gorm:"column:last_price;default:0" json:"last_price"`
 	SamplesUsed  int       `gorm:"column:samples_used;default:0" json:"samples_used"`
-	LastAdvanced time.Time `gorm:"column:last_advanced_at" json:"last_advanced_at"` // path processed up to here
+	LastAdvanced time.Time `gorm:"column:last_advanced_at;index:idx_signal_scores_status_adv,priority:2" json:"last_advanced_at"` // path processed up to here
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -109,6 +109,7 @@ func (s *SignalScoreStore) initTables() error {
 				// every SaveProgress on a pre-existing Postgres table
 				// fails (SQLite takes the AutoMigrate path below).
 				`ALTER TABLE signal_scores ADD COLUMN IF NOT EXISTS matured BOOLEAN NOT NULL DEFAULT FALSE`,
+				`CREATE INDEX IF NOT EXISTS idx_signal_scores_status_adv ON signal_scores (status, last_advanced_at)`,
 			} {
 				if err := s.db.Exec(stmt).Error; err != nil {
 					return err
@@ -133,18 +134,42 @@ func (s *SignalScoreStore) Seed(row *SignalScore) (bool, error) {
 	return res.RowsAffected > 0, nil
 }
 
-// ListTracking returns rows still being tracked, oldest decision first.
+// ListTracking returns rows still being tracked, least-recently-advanced first
+// (tie-broken by oldest decision time) so >limit active rows advance round-robin.
 func (s *SignalScoreStore) ListTracking(limit int) ([]*SignalScore, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	var rows []*SignalScore
 	err := s.db.Where("status = ?", SignalScoreTracking).
-		Order("decision_time ASC").Limit(limit).Find(&rows).Error
+		Order("last_advanced_at ASC, decision_time ASC").Limit(limit).Find(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tracking signal scores: %w", err)
 	}
 	return rows, nil
+}
+
+// CountAllTracking returns how many rows are still tracking across all traders.
+func (s *SignalScoreStore) CountAllTracking() (int64, error) {
+	var n int64
+	err := s.db.Model(&SignalScore{}).
+		Where("status = ?", SignalScoreTracking).Count(&n).Error
+	return n, err
+}
+
+// PruneOldScores deletes finalized or expired signal_scores rows whose
+// decision_time is strictly before cutoff. Active tracking rows are never
+// deleted, and EVIDENCE_RETENTION_FREEZE=true|1 disables pruning.
+func (s *SignalScoreStore) PruneOldScores(cutoff time.Time) (int64, error) {
+	if IsEvidenceRetentionFrozen() {
+		return 0, nil
+	}
+	res := s.db.Where("status IN ? AND decision_time < ?", []string{SignalScoreDone, SignalScoreExpired}, cutoff.UTC()).
+		Delete(&SignalScore{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("failed to prune signal scores: %w", res.Error)
+	}
+	return res.RowsAffected, nil
 }
 
 // CountTracking returns how many rows are still tracking (panel display).

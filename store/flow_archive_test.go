@@ -249,3 +249,135 @@ func TestHourlyArchiveRollupPreservesExact4hNetFlowSumsAndBucketCounts(t *testin
 		t.Fatalf("WS complete bucket rollup = count:%d sum:%v, want 6 and 1500.0", h0.CompleteBucketCount, h0.BucketNetSmallSum)
 	}
 }
+
+func TestRetentionHonorsEvidenceRetentionFreezeEnv(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "retention-freeze.db")
+	st, err := New(dbPath)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	oldScoreTime := now.Add(-46 * 24 * time.Hour)
+	recentScoreTime := now.Add(-10 * 24 * time.Hour)
+	oldEqTime := now.AddDate(0, 0, -91)
+	recentEqTime := now.AddDate(0, 0, -10)
+	oldMarketTime := now.Add(-46 * 24 * time.Hour).Truncate(time.Hour)
+
+	// 1. Seed signal_scores: 2 expired/done (>45d), 1 tracking (>45d must survive), 1 done (<45d must survive).
+	for _, row := range []*SignalScore{
+		{DecisionRecordID: 1, TraderID: "t1", Symbol: "BTCUSDT", DecisionTime: oldScoreTime, Kind: SignalScoreKindHorizon, HorizonHours: 24, Status: SignalScoreDone, Outcome: SignalOutcomeDone},
+		{DecisionRecordID: 2, TraderID: "t1", Symbol: "ETHUSDT", DecisionTime: oldScoreTime, Kind: SignalScoreKindPlan, HorizonHours: 24, Status: SignalScoreExpired, Outcome: SignalOutcomeNoData},
+		{DecisionRecordID: 3, TraderID: "t1", Symbol: "SOLUSDT", DecisionTime: oldScoreTime, Kind: SignalScoreKindHorizon, HorizonHours: 24, Status: SignalScoreTracking},
+		{DecisionRecordID: 4, TraderID: "t1", Symbol: "DOGEUSDT", DecisionTime: recentScoreTime, Kind: SignalScoreKindHorizon, HorizonHours: 24, Status: SignalScoreDone, Outcome: SignalOutcomeDone},
+	} {
+		if _, err := st.SignalScore().Seed(row); err != nil {
+			t.Fatalf("seed signal_score %d: %v", row.DecisionRecordID, err)
+		}
+	}
+
+	// 2. Seed trader_equity_snapshots: 1 >90d, 1 <90d.
+	if err := st.GormDB().Create(&EquitySnapshot{TraderID: "t1", Timestamp: oldEqTime, TotalEquity: 1000}).Error; err != nil {
+		t.Fatalf("seed old equity: %v", err)
+	}
+	if err := st.GormDB().Create(&EquitySnapshot{TraderID: "t1", Timestamp: recentEqTime, TotalEquity: 1100}).Error; err != nil {
+		t.Fatalf("seed recent equity: %v", err)
+	}
+
+	// 3. Seed old market_snapshots, flow_stats_snapshots, ai500_pool_entries (>45d).
+	nf := 123.4
+	if err := st.MarketData().SaveSnapshots([]MarketSnapshot{{CapturedAt: oldMarketTime, Symbol: "BTCUSDT", LastPrice: 90000}}); err != nil {
+		t.Fatalf("seed old market snapshot: %v", err)
+	}
+	if err := st.MarketData().SaveFlowStats([]FlowStatsSnapshot{{Exchange: "binance", Symbol: "BTCUSDT", Ts: oldMarketTime.Unix(), NetFlowQuote: &nf}}, FlowStatsOfficialColumns); err != nil {
+		t.Fatalf("seed old flow stats: %v", err)
+	}
+	if err := st.MarketData().SavePool([]AI500PoolEntry{{ComputedAt: oldMarketTime, Rank: 1, Symbol: "BTCUSDT", Score: 10}}); err != nil {
+		t.Fatalf("seed old pool: %v", err)
+	}
+
+	// 4. Seed ancient (>365d) bucket_shadow_signals and bucket_hourly_telemetry: NEVER pruned even when unfrozen!
+	ancientTime := now.Add(-400 * 24 * time.Hour).Truncate(time.Hour)
+	ancientHour := ancientTime.Unix()
+	if err := st.GormDB().Create(&BucketShadowSignal{
+		BucketID: "p47_h1", EvalHourUnix: ancientHour, TriggerTime: ancientTime, SnapshotAt: ancientTime, Symbol: "BTCUSDT", Direction: "long", Status: "graded",
+	}).Error; err != nil {
+		t.Fatalf("seed bucket_shadow_signals: %v", err)
+	}
+	if err := st.GormDB().Create(&BucketHourlyTelemetryRow{
+		BucketID: "p47_h1", EvalHourUnix: ancientHour, EligibleN: 1, DataReadyN: 1, ConservationOK: true,
+	}).Error; err != nil {
+		t.Fatalf("seed bucket_hourly_telemetry: %v", err)
+	}
+
+	countTable := func(table string) int64 {
+		var n int64
+		if err := st.GormDB().Table(table).Count(&n).Error; err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+
+	// Phase A: EVIDENCE_RETENTION_FREEZE=true and =1 must block ALL deletions.
+	for _, freezeVal := range []string{"true", "1"} {
+		t.Setenv("EVIDENCE_RETENTION_FREEZE", freezeVal)
+		stats, err := st.RunTieredRetention(now)
+		if err != nil {
+			t.Fatalf("RunTieredRetention(freeze=%s): %v", freezeVal, err)
+		}
+		if !stats.Frozen || stats.SignalScoresDeleted != 0 || stats.EquitySnapshotsDeleted != 0 {
+			t.Fatalf("freeze=%s unexpected retention stats: %+v", freezeVal, stats)
+		}
+		if n, err := st.Equity().CleanOldSnapshots(90); err != nil || n != 0 {
+			t.Fatalf("freeze=%s CleanOldSnapshots = %d, %v", freezeVal, n, err)
+		}
+		if n, err := st.Equity().CleanOldRecords("t1", 90); err != nil || n != 0 {
+			t.Fatalf("freeze=%s CleanOldRecords = %d, %v", freezeVal, n, err)
+		}
+		if n, err := st.SignalScore().PruneOldScores(now.Add(-DefaultSignalScoreRetention)); err != nil || n != 0 {
+			t.Fatalf("freeze=%s PruneOldScores = %d, %v", freezeVal, n, err)
+		}
+		if rstats, err := st.MarketData().RollupAndPruneMarketData(now, 45*24*time.Hour, 365*24*time.Hour); err != nil || rstats != (RollupStats{}) {
+			t.Fatalf("freeze=%s RollupAndPruneMarketData = %+v, %v", freezeVal, rstats, err)
+		}
+		if err := st.MarketData().PruneMarketData(now.Add(-45 * 24 * time.Hour)); err != nil {
+			t.Fatalf("freeze=%s PruneMarketData: %v", freezeVal, err)
+		}
+		if countTable("signal_scores") != 4 || countTable("trader_equity_snapshots") != 2 ||
+			countTable("market_snapshots") != 1 || countTable("flow_stats_snapshots") != 1 || countTable("ai500_pool_entries") != 1 ||
+			countTable("bucket_shadow_signals") != 1 || countTable("bucket_hourly_telemetry") != 1 {
+			t.Fatalf("freeze=%s deleted rows unexpectedly", freezeVal)
+		}
+	}
+
+	// Phase B: With EVIDENCE_RETENTION_FREEZE unset, tiered retention prunes >45d finalized/expired signal_scores,
+	// >90d equity snapshots, and >45d market/flow/pool rows, while preserving active tracking rows, recent rows,
+	// and 100% of bucket_shadow_signals and bucket_hourly_telemetry.
+	t.Setenv("EVIDENCE_RETENTION_FREEZE", "")
+	stats, err := st.RunTieredRetention(now)
+	if err != nil {
+		t.Fatalf("RunTieredRetention(unfrozen): %v", err)
+	}
+	if stats.Frozen || stats.SignalScoresDeleted != 2 || stats.EquitySnapshotsDeleted != 1 {
+		t.Fatalf("unfrozen retention stats = %+v, want Frozen=false SignalScoresDeleted=2 EquitySnapshotsDeleted=1", stats)
+	}
+	if countTable("signal_scores") != 2 {
+		t.Fatalf("signal_scores remaining = %d, want 2 (tracking + recent done)", countTable("signal_scores"))
+	}
+	if countTable("trader_equity_snapshots") != 1 {
+		t.Fatalf("trader_equity_snapshots remaining = %d, want 1 (recent)", countTable("trader_equity_snapshots"))
+	}
+
+	rstats, err := st.MarketData().RollupAndPruneMarketData(now, 45*24*time.Hour, 365*24*time.Hour)
+	if err != nil {
+		t.Fatalf("RollupAndPruneMarketData(unfrozen): %v", err)
+	}
+	if rstats.MarketRawDeleted != 1 || rstats.FlowRawDeleted != 1 || rstats.PoolRawDeleted != 1 {
+		t.Fatalf("unfrozen rollup stats = %+v, want 1/1/1 deleted", rstats)
+	}
+	if countTable("bucket_shadow_signals") != 1 || countTable("bucket_hourly_telemetry") != 1 {
+		t.Fatalf("bucket evidence tables must NEVER be pruned: shadow=%d telemetry=%d",
+			countTable("bucket_shadow_signals"), countTable("bucket_hourly_telemetry"))
+	}
+}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -63,7 +64,7 @@ func planDir(side string) float64 {
 // owns that bookkeeping (LastAdvancedAt on the row). Once Hit is set the
 // state is terminal and later samples are ignored.
 func AdvancePlan(side string, entry, stopLoss, takeProfit float64, st PlanState, pts []PricePoint) PlanState {
-	if entry <= 0 || stopLoss <= 0 || takeProfit <= 0 {
+	if entry <= 0 || stopLoss <= 0 || takeProfit < 0 {
 		return st
 	}
 	dir := planDir(side)
@@ -84,13 +85,13 @@ func AdvancePlan(side string, entry, stopLoss, takeProfit float64, st PlanState,
 			st.MAEPct = fav
 		}
 		if side == "short" {
-			if p.Price <= takeProfit {
+			if takeProfit > 0 && p.Price <= takeProfit {
 				st.Hit, st.HitAt, st.ExitPrice = "tp_hit", p.T, takeProfit
 			} else if p.Price >= stopLoss {
 				st.Hit, st.HitAt, st.ExitPrice = "sl_hit", p.T, stopLoss
 			}
 		} else {
-			if p.Price >= takeProfit {
+			if takeProfit > 0 && p.Price >= takeProfit {
 				st.Hit, st.HitAt, st.ExitPrice = "tp_hit", p.T, takeProfit
 			} else if p.Price <= stopLoss {
 				st.Hit, st.HitAt, st.ExitPrice = "sl_hit", p.T, stopLoss
@@ -169,16 +170,24 @@ func ReconcileHorizonExtremes(rows []*SignalScore) []*SignalScore {
 // watch-only candidate from its path samples (long perspective):
 // forward return at the last sample, best and worst excursion.
 func HorizonMetrics(entry float64, pts []PricePoint) (fwdPct, mfePct, maePct, lastPrice float64, n int) {
+	return HorizonMetricsForSide("long", entry, pts)
+}
+
+// HorizonMetricsForSide computes fixed-horizon forward metrics from the
+// specified direction ("short" negates returns and swaps MFE/MAE; any
+// other value uses the long perspective).
+func HorizonMetricsForSide(side string, entry float64, pts []PricePoint) (fwdPct, mfePct, maePct, lastPrice float64, n int) {
 	if entry <= 0 {
 		return 0, 0, 0, 0, 0
 	}
+	dir := planDir(strings.ToLower(strings.TrimSpace(side)))
 	for _, p := range pts {
 		if p.Price <= 0 {
 			continue
 		}
 		n++
 		lastPrice = p.Price
-		pct := (p.Price - entry) / entry * 100
+		pct := dir * (p.Price - entry) / entry * 100
 		if pct > mfePct {
 			mfePct = pct
 		}
@@ -187,7 +196,7 @@ func HorizonMetrics(entry float64, pts []PricePoint) (fwdPct, mfePct, maePct, la
 		}
 	}
 	if n > 0 {
-		fwdPct = (lastPrice - entry) / entry * 100
+		fwdPct = dir * (lastPrice - entry) / entry * 100
 	}
 	return fwdPct, mfePct, maePct, lastPrice, n
 }

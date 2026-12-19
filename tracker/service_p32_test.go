@@ -116,8 +116,8 @@ func TestP32BlockedActionSeedsWatchNotPlan(t *testing.T) {
 	if btcPlans != 0 {
 		t.Errorf("blocked open must not seed a plan row, got %d", btcPlans)
 	}
-	if btcWatch != 3 {
-		t.Errorf("blocked candidate must seed 3 watch rows, got %d", btcWatch)
+	if btcWatch != 1 {
+		t.Errorf("blocked candidate must seed 1 (24h) watch row, got %d", btcWatch)
 	}
 	if ethPlans != 1 {
 		t.Errorf("executed open must seed exactly 1 plan row, got %d", ethPlans)
@@ -270,8 +270,8 @@ func TestP32SeedFailureHoldsWatermarkAndRetries(t *testing.T) {
 	if svc.watermark != rec.ID {
 		t.Fatalf("watermark must advance after a successful retry, got %d want %d", svc.watermark, rec.ID)
 	}
-	if rows := p32TrackingRows(t, st, "t-retry"); len(rows) != 3 {
-		t.Fatalf("retry must seed the 3 horizon rows, got %d", len(rows))
+	if rows := p32TrackingRows(t, st, "t-retry"); len(rows) != 1 {
+		t.Fatalf("retry must seed the 1 (24h) horizon row, got %d", len(rows))
 	}
 
 	// Full Tick still works end to end.
@@ -318,8 +318,8 @@ func TestP32WrongSideStopLossSeedsWatchNotPlan(t *testing.T) {
 	if plans != 0 {
 		t.Errorf("wrong-side SL must not seed a plan row, got %d", plans)
 	}
-	if watch != 3 {
-		t.Errorf("invalid-geometry candidate must seed 3 watch rows, got %d", watch)
+	if watch != 1 {
+		t.Errorf("invalid-geometry candidate must seed 1 (24h) watch row, got %d", watch)
 	}
 }
 

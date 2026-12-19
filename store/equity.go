@@ -139,12 +139,37 @@ func (s *EquityStore) GetAllTradersLatest() (map[string]*EquitySnapshot, error) 
 
 // CleanOldRecords cleans old records from N days ago
 func (s *EquityStore) CleanOldRecords(traderID string, days int) (int64, error) {
-	cutoffTime := time.Now().AddDate(0, 0, -days)
+	if IsEvidenceRetentionFrozen() || days <= 0 {
+		return 0, nil
+	}
+	cutoffTime := time.Now().UTC().AddDate(0, 0, -days)
 
 	result := s.db.Where("trader_id = ? AND timestamp < ?", traderID, cutoffTime).
 		Delete(&EquitySnapshot{})
 	if result.Error != nil {
 		return 0, fmt.Errorf("failed to clean old records: %w", result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+// CleanOldSnapshots deletes trader_equity_snapshots older than days across all
+// traders when EVIDENCE_RETENTION_FREEZE is not active.
+func (s *EquityStore) CleanOldSnapshots(days int) (int64, error) {
+	if IsEvidenceRetentionFrozen() || days <= 0 {
+		return 0, nil
+	}
+	return s.CleanOldSnapshotsBefore(time.Now().UTC().AddDate(0, 0, -days))
+}
+
+// CleanOldSnapshotsBefore deletes trader_equity_snapshots with timestamp < cutoff
+// across all traders when EVIDENCE_RETENTION_FREEZE is not active.
+func (s *EquityStore) CleanOldSnapshotsBefore(cutoff time.Time) (int64, error) {
+	if IsEvidenceRetentionFrozen() {
+		return 0, nil
+	}
+	result := s.db.Where("timestamp < ?", cutoff.UTC()).Delete(&EquitySnapshot{})
+	if result.Error != nil {
+		return 0, fmt.Errorf("failed to clean old equity snapshots: %w", result.Error)
 	}
 	return result.RowsAffected, nil
 }

@@ -27,8 +27,8 @@ func TestBackupSQLiteOnline_ConcurrentWritesPassIntegrityCheck(t *testing.T) {
 	if err := st.DB().QueryRow("PRAGMA journal_mode;").Scan(&journalMode); err != nil {
 		t.Fatalf("query journal_mode: %v", err)
 	}
-	if !strings.EqualFold(journalMode, "delete") {
-		t.Fatalf("expected journal_mode=delete, got %q", journalMode)
+	if !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
 	}
 
 	t0 := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
