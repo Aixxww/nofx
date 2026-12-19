@@ -78,3 +78,101 @@ func TestClaudeClient_ConcatenatesMultiTextBlocksAndDetectsMaxTokensStopReason(t
 		}
 	})
 }
+
+func TestClaudeClient_SystemPromptEphemeralCacheControlAndFullURL(t *testing.T) {
+	c := NewClaudeClientWithOptions(
+		mcp.WithAPIKey("sk-ant-test"),
+		mcp.WithLogger(mcp.NewNoopLogger()),
+	).(*ClaudeClient)
+
+	t.Run("BuildMCPRequestBody attaches ephemeral cache_control to system block", func(t *testing.T) {
+		body := c.BuildMCPRequestBody("cached system prompt", "live user prompt")
+		blocks, ok := body["system"].([]map[string]any)
+		if !ok || len(blocks) != 1 {
+			t.Fatalf("expected system block slice, got %T (%+v)", body["system"], body["system"])
+		}
+		if blocks[0]["type"] != "text" || blocks[0]["text"] != "cached system prompt" {
+			t.Fatalf("unexpected system block content: %+v", blocks[0])
+		}
+		cc, ok := blocks[0]["cache_control"].(map[string]string)
+		if !ok || cc["type"] != "ephemeral" {
+			t.Fatalf("expected cache_control={type:ephemeral}, got %+v", blocks[0]["cache_control"])
+		}
+	})
+
+	t.Run("BuildRequestBodyFromRequest attaches ephemeral cache_control to system block", func(t *testing.T) {
+		req := mcp.NewRequestBuilder().
+			WithSystemPrompt("cached sys").
+			WithUserPrompt("usr").
+			MustBuild()
+		body := c.BuildRequestBodyFromRequest(req)
+		blocks, ok := body["system"].([]map[string]any)
+		if !ok || len(blocks) != 1 {
+			t.Fatalf("expected system block slice, got %T (%+v)", body["system"], body["system"])
+		}
+		cc, ok := blocks[0]["cache_control"].(map[string]string)
+		if !ok || cc["type"] != "ephemeral" {
+			t.Fatalf("expected cache_control={type:ephemeral}, got %+v", blocks[0]["cache_control"])
+		}
+	})
+
+	t.Run("ParseMCPResponse preserves thinking blocks as <reasoning> CoT", func(t *testing.T) {
+		body := []byte(`{
+			"content": [
+				{"type": "thinking", "thinking": "checking BTC support"},
+				{"type": "text", "text": "<decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\"}]</decision>"}
+			],
+			"stop_reason": "end_turn"
+		}`)
+		got, err := c.ParseMCPResponse(body)
+		if err != nil {
+			t.Fatalf("ParseMCPResponse failed: %v", err)
+		}
+		want := "<reasoning>\nchecking BTC support\n</reasoning>\n<decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\"}]</decision>"
+		if got != want {
+			t.Fatalf("ParseMCPResponse = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("SetAPIKey honors trailing # UseFullURL across all providers", func(t *testing.T) {
+		providers := []struct {
+			name    string
+			client  mcp.AIClient
+			fullURL string
+			baseURL string
+			wantURL string
+		}{
+			{"claude", NewClaudeClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/anthropic/v1/messages#", "https://gw.example.com/anthropic/v1", "https://gw.example.com/anthropic/v1/messages"},
+			{"deepseek", NewDeepSeekClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/ds/chat#", "https://gw.example.com/ds", "https://gw.example.com/ds/chat/completions"},
+			{"gemini", NewGeminiClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/gem/chat#", "https://gw.example.com/gem", "https://gw.example.com/gem/chat/completions"},
+			{"grok", NewGrokClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/grok/chat#", "https://gw.example.com/grok", "https://gw.example.com/grok/chat/completions"},
+			{"kimi", NewKimiClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/kimi/chat#", "https://gw.example.com/kimi", "https://gw.example.com/kimi/chat/completions"},
+			{"minimax", NewMiniMaxClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/mm/chat#", "https://gw.example.com/mm", "https://gw.example.com/mm/chat/completions"},
+			{"openai", NewOpenAIClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/oai/chat#", "https://gw.example.com/oai", "https://gw.example.com/oai/chat/completions"},
+			{"qwen", NewQwenClientWithOptions(mcp.WithLogger(mcp.NewNoopLogger())), "https://gw.example.com/qwen/chat#", "https://gw.example.com/qwen", "https://gw.example.com/qwen/chat/completions"},
+		}
+		for _, p := range providers {
+			p.client.SetAPIKey("sk-test-1234567890", p.fullURL, "test-model")
+			type baseGetter interface {
+				BaseClient() *mcp.Client
+				BuildUrl() string
+			}
+			bg := p.client.(baseGetter)
+			if !bg.BaseClient().UseFullURL {
+				t.Fatalf("%s: expected UseFullURL=true for trailing #", p.name)
+			}
+			wantFull := strings.TrimSuffix(p.fullURL, "#")
+			if got := bg.BuildUrl(); got != wantFull {
+				t.Fatalf("%s: BuildUrl() with # = %q, want %q", p.name, got, wantFull)
+			}
+
+			p.client.SetAPIKey("sk-test-1234567890", p.baseURL, "test-model")
+			if bg.BaseClient().UseFullURL {
+				t.Fatalf("%s: expected UseFullURL=false without #", p.name)
+			}
+			if got := bg.BuildUrl(); got != p.wantURL {
+				t.Fatalf("%s: BuildUrl() without # = %q, want %q", p.name, got, p.wantURL)
+			}
+		}
+	})
+}

@@ -375,15 +375,23 @@ func TestSymmetricShortGates_PrintsShortAlignedAndCloseRejectsEmptyOrAllSymbol(t
 	singleAltCfg.RiskControl.BTCETHMaxPositionValueRatio = 5.0
 	singleAltCfg.RiskControl.AltcoinMaxLeverage = 5
 	singleAltCfg.RiskControl.BTCETHMaxLeverage = 20
-	singleAltPrompt := NewStrategyEngine(&singleAltCfg).BuildSystemPrompt(1000, "balanced")
+	singleAltEngine := NewStrategyEngine(&singleAltCfg)
+	singleAltPrompt := singleAltEngine.BuildSystemPrompt(1000, "balanced")
 	for _, want := range []string{
-		"- Position Value Limit (ETHFIUSDT): max 1000 USDT (= equity 1000 × 1.0x)",
+		"- Position Value Limit (ETHFIUSDT): max 1.0x account equity (exact USDT cap in User Prompt)",
 		"- Trading Leverage (ETHFIUSDT): max 5x",
-		`"symbol": "ETHFIUSDT", "action": "open_long", "leverage": 5, "position_size_usd": 1000`,
+		`"symbol": "ETHFIUSDT", "action": "open_long", "leverage": 5, "position_size_usd": 100`,
 	} {
 		if !strings.Contains(singleAltPrompt, want) {
 			t.Fatalf("single-symbol altcoin ETHFIUSDT prompt missing %q:\n%s", want, singleAltPrompt)
 		}
+	}
+	singleAltUserPrompt := singleAltEngine.BuildUserPrompt(&Context{
+		Account:       AccountInfo{TotalEquity: 1000, AvailableBalance: 1000},
+		MarketDataMap: map[string]*market.Data{},
+	})
+	if !strings.Contains(singleAltUserPrompt, "Position Value Limit (ETHFIUSDT): max 1000 USDT (= equity 1000 × 1.0x)") {
+		t.Fatalf("single-symbol altcoin ETHFIUSDT user prompt missing live dollar cap:\n%s", singleAltUserPrompt)
 	}
 	ethfiOver := Decision{Symbol: "ETHFIUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 1500, StopLoss: 90, TakeProfit: 120, Confidence: 85}
 	if err := validateDecision(&ethfiOver, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err == nil || !strings.Contains(err.Error(), "altcoin single coin position value") {

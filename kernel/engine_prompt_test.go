@@ -22,7 +22,7 @@ func TestBuildSystemPromptFallsBackToEnglishWhenConfiguredLanguageIsChinese(t *t
 
 	required := []string{
 		"Data Dictionary & Trading Rules",
-		"You are a professional Hyperliquid USDC multi-asset trading AI",
+		"You are a professional perpetual futures multi-asset trading AI",
 		"Trading Frequency Awareness",
 		"Entry Standards",
 		"Decision Process",
@@ -72,9 +72,8 @@ func TestBuildSystemPromptTraderDirective(t *testing.T) {
 		return NewStrategyEngine(&cfg)
 	}
 
-	// NOTE: BuildSystemPrompt is not byte-deterministic across calls (the
-	// schema dictionary iterates a Go map), so these assertions are
-	// structural rather than byte-equality checks.
+	// BuildSystemPrompt is byte-deterministic across calls (explicit key
+	// slices in GetSchemaPrompt and cycle-invariant system prompt).
 
 	// No trader prompt: a normal generated prompt, no directive section.
 	plain := newEngine().BuildSystemPrompt(1000, "balanced")

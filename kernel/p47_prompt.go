@@ -17,7 +17,7 @@ import (
 // code path byte-for-byte.
 // ============================================================================
 
-func (e *StrategyEngine) buildP47VetoSystemPrompt(accountEquity float64) string {
+func (e *StrategyEngine) buildP47VetoSystemPrompt() string {
 	rc := e.config.RiskControl
 	exitMode := rc.P47ExitMode
 	timeExitHours := rc.P47TimeExitHours
@@ -64,10 +64,7 @@ func (e *StrategyEngine) buildP47VetoSystemPrompt(accountEquity float64) string 
 	if exampleLev <= 0 {
 		exampleLev = 5
 	}
-	exampleSize := math.Max(12, math.Round(accountEquity*0.20))
-	if exampleSize <= 0 {
-		exampleSize = 200
-	}
+	const exampleSize = 100.0
 
 	sb.WriteString("<reasoning>\n")
 	sb.WriteString("EXAMPLEUSDT [LOCKED LONG]: PASS - completed 1h candles clean, no spike distortion or opposing wall within 0.5R.\n")
@@ -290,16 +287,13 @@ func (e *StrategyEngine) computeRouteRecommendedSizing(symbol string, entryRef, 
 	)
 }
 
-func (e *StrategyEngine) buildMultiRouteVetoSystemPrompt(accountEquity float64) string {
+func (e *StrategyEngine) buildMultiRouteVetoSystemPrompt() string {
 	rc := e.config.RiskControl
 	exampleLev := rc.AltcoinMaxLeverage
 	if exampleLev <= 0 {
 		exampleLev = 5
 	}
-	exampleSize := math.Max(12, math.Round(accountEquity*0.20))
-	if exampleSize <= 0 {
-		exampleSize = 200
-	}
+	const exampleSize = 100.0
 
 	var sb strings.Builder
 	sb.WriteString("# Role: Multi-Route Microstructure Pure Anomaly-Veto Filter\n\n")

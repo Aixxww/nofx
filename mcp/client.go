@@ -175,12 +175,10 @@ func NewClient(opts ...ClientOption) AIClient {
 	return client
 }
 
-// SetCustomAPI sets custom OpenAI-compatible API
-func (client *Client) SetAPIKey(apiKey, apiURL, customModel string) {
-	client.Provider = ProviderCustom
-	client.APIKey = apiKey
-
-	// Check if URL ends with #, if so use full URL (without appending /chat/completions)
+// ApplyCustomAPIURL sets BaseURL and UseFullURL from apiURL. If apiURL ends
+// with "#", the trailing "#" is stripped and UseFullURL is set to true so
+// BuildUrl sends requests to BaseURL verbatim without appending a path suffix.
+func (client *Client) ApplyCustomAPIURL(apiURL string) {
 	if strings.HasSuffix(apiURL, "#") {
 		client.BaseURL = strings.TrimSuffix(apiURL, "#")
 		client.UseFullURL = true
@@ -188,7 +186,13 @@ func (client *Client) SetAPIKey(apiKey, apiURL, customModel string) {
 		client.BaseURL = apiURL
 		client.UseFullURL = false
 	}
+}
 
+// SetCustomAPI sets custom OpenAI-compatible API
+func (client *Client) SetAPIKey(apiKey, apiURL, customModel string) {
+	client.Provider = ProviderCustom
+	client.APIKey = apiKey
+	client.ApplyCustomAPIURL(apiURL)
 	client.Model = customModel
 }
 
@@ -315,12 +319,22 @@ func (client *Client) MarshalRequestBody(requestBody map[string]any) ([]byte, er
 	return jsonData, nil
 }
 
+// FormatContentWithReasoning wraps non-empty reasoning in a <reasoning> CoT
+// block prepended to content unless content already contains <reasoning>.
+func FormatContentWithReasoning(content, reasoning string) string {
+	trimmed := strings.TrimSpace(reasoning)
+	if trimmed == "" || strings.Contains(strings.ToLower(content), "<reasoning>") {
+		return content
+	}
+	return "<reasoning>\n" + trimmed + "\n</reasoning>\n" + content
+}
+
 func (client *Client) ParseMCPResponse(body []byte) (string, error) {
 	r, err := client.ParseMCPResponseFull(body)
 	if err != nil {
 		return "", err
 	}
-	return r.Content, nil
+	return FormatContentWithReasoning(r.Content, r.ReasoningContent), nil
 }
 
 // IsDecisionIncomplete reports whether an LLM response that stopped at the
@@ -1023,7 +1037,8 @@ type sseStreamChunk struct {
 			ReasoningContent string `json:"reasoning_content"`
 		} `json:"delta"`
 		Message struct {
-			Content string `json:"content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
 		} `json:"message"`
 		Text         string  `json:"text"`
 		FinishReason *string `json:"finish_reason"`
@@ -1051,6 +1066,7 @@ func sseData(line string) (string, bool) {
 // Returns the complete accumulated text and any parsed token usage (nil if absent).
 func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string, *TokenUsage, error) {
 	var accumulated strings.Builder
+	var reasoning strings.Builder
 	var usage *TokenUsage
 	scanner := bufio.NewScanner(body)
 	// Scanner defaults to 64 KiB. Some gateways put a complete final response
@@ -1092,19 +1108,33 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 			// until [DONE]/EOF so settled token usage is not discarded.
 			finishSeen = true
 		}
+		updated := false
+		if choice.Delta.ReasoningContent != "" {
+			reasoning.WriteString(choice.Delta.ReasoningContent)
+			updated = true
+		}
+		if choice.Message.ReasoningContent != "" {
+			reasoning.Reset()
+			reasoning.WriteString(choice.Message.ReasoningContent)
+			updated = true
+		}
 		switch {
 		case choice.Delta.Content != "":
 			accumulated.WriteString(choice.Delta.Content)
+			updated = true
 		case choice.Message.Content != "":
 			accumulated.Reset()
 			accumulated.WriteString(choice.Message.Content)
+			updated = true
 		case choice.Text != "":
 			accumulated.WriteString(choice.Text)
-		default:
+			updated = true
+		}
+		if !updated {
 			return
 		}
 		if onChunk != nil {
-			onChunk(accumulated.String())
+			onChunk(FormatContentWithReasoning(accumulated.String(), reasoning.String()))
 		}
 	}
 
@@ -1126,17 +1156,18 @@ func ParseSSEStream(body io.Reader, onChunk func(string), onLine func()) (string
 	}
 	processEvent()
 
+	finalText := FormatContentWithReasoning(accumulated.String(), reasoning.String())
 	if err := scanner.Err(); err != nil {
-		return accumulated.String(), usage, fmt.Errorf("stream interrupted: %w", err)
+		return finalText, usage, fmt.Errorf("stream interrupted: %w", err)
 	}
 	if parseErr != nil {
-		return accumulated.String(), usage, parseErr
+		return finalText, usage, parseErr
 	}
 	if !completed && !finishSeen {
-		return accumulated.String(), usage, fmt.Errorf("stream ended without a completion marker")
+		return finalText, usage, fmt.Errorf("stream ended without a completion marker")
 	}
 
-	return accumulated.String(), usage, nil
+	return finalText, usage, nil
 }
 
 // DescribeSSEBody returns bounded, content-free diagnostics for an SSE body.

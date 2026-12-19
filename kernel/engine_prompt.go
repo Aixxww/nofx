@@ -33,13 +33,13 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
 			logger.Warnf("Ignoring trader_prompt_override in Multi-Route pure-veto mode; pure-veto system prompt contract takes precedence")
 		}
-		return e.buildMultiRouteVetoSystemPrompt(accountEquity)
+		return e.buildMultiRouteVetoSystemPrompt()
 	}
 	if e.config != nil && e.config.CoinSource.P47H1Enabled {
 		if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
 			logger.Warnf("Ignoring trader_prompt_override in P47 H1 pure-veto mode; pure-veto system prompt contract takes precedence")
 		}
-		return e.buildP47VetoSystemPrompt(accountEquity)
+		return e.buildP47VetoSystemPrompt()
 	}
 
 	if e.traderPromptOverride && strings.TrimSpace(e.traderPrompt) != "" {
@@ -72,17 +72,13 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	sb.WriteString("\n\n")
 	sb.WriteString("---\n\n")
 
-	// 1. Role definition (editable; falls back to a generic intro in the
-	//    correct language so we don't mix EN headings with ZH custom text).
+	// 1. Role definition (editable; falls back to an exchange-neutral intro).
 	roleDefinition := englishOnlyPromptSection(promptSections.RoleDefinition, "role_definition")
 	if roleDefinition != "" {
 		sb.WriteString(roleDefinition)
 		sb.WriteString("\n\n")
-	} else if zh {
-		sb.WriteString("# You are a professional Hyperliquid USDC multi-asset trading AI\n\n")
-		sb.WriteString("Your task is to make trading decisions based on the provided market data.\n\n")
 	} else {
-		sb.WriteString("# You are a professional Hyperliquid USDC multi-asset trading AI\n\n")
+		sb.WriteString("# You are a professional perpetual futures multi-asset trading AI\n\n")
 		sb.WriteString("Your task is to make trading decisions based on the provided market data.\n\n")
 	}
 
@@ -104,7 +100,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		altcoinPosValueRatio = 1.0
 	}
 
-	writeHardConstraints(&sb, accountEquity, riskControl, btcEthPosValueRatio, altcoinPosValueRatio, singleSymbol, primarySymbol, zh)
+	writeHardConstraints(&sb, riskControl, btcEthPosValueRatio, altcoinPosValueRatio, singleSymbol, primarySymbol, zh)
 
 	// 4. Trading frequency (editable)
 	tradingFrequency := englishOnlyPromptSection(promptSections.TradingFrequency, "trading_frequency")
@@ -262,7 +258,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 
 	// 7. Output format — schema spec stays in English (this is a parser
 	//    contract; reasoning copy is localized below).
-	writeOutputFormat(&sb, accountEquity, btcEthPosValueRatio, riskControl, singleSymbol, primarySymbol, zh)
+	writeOutputFormat(&sb, btcEthPosValueRatio, riskControl, singleSymbol, primarySymbol, zh)
 
 	// 8. Custom Prompt.
 	//
@@ -423,16 +419,10 @@ func writeModeVariant(sb *strings.Builder, variant string, zh bool) {
 	}
 }
 
-func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskControl store.RiskControlConfig, btcEthPosValueRatio, altcoinPosValueRatio float64, singleSymbol bool, primarySymbol string, zh bool) {
-	if zh {
-		sb.WriteString("# Hard Constraints (Risk Control)\n\n")
-		sb.WriteString("## CODE ENFORCED (backend validation, cannot be bypassed):\n")
-		sb.WriteString(fmt.Sprintf("- Max Positions: %d instruments simultaneously\n", riskControl.MaxPositions))
-	} else {
-		sb.WriteString("# Hard Constraints (Risk Control)\n\n")
-		sb.WriteString("## CODE ENFORCED (backend validation, cannot be bypassed):\n")
-		sb.WriteString(fmt.Sprintf("- Max Positions: %d instruments simultaneously\n", riskControl.MaxPositions))
-	}
+func writeHardConstraints(sb *strings.Builder, riskControl store.RiskControlConfig, btcEthPosValueRatio, altcoinPosValueRatio float64, singleSymbol bool, primarySymbol string, zh bool) {
+	sb.WriteString("# Hard Constraints (Risk Control)\n\n")
+	sb.WriteString("## CODE ENFORCED (backend validation, cannot be bypassed):\n")
+	sb.WriteString(fmt.Sprintf("- Max Positions: %d instruments simultaneously\n", riskControl.MaxPositions))
 
 	if singleSymbol {
 		isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
@@ -440,21 +430,10 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 		if isMajor {
 			ratio = btcEthPosValueRatio
 		}
-		maxVal := accountEquity * ratio
-		symLabel := primarySymbol
-		if zh {
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (%s): max %.0f USDT (= equity %.0f × %.1fx)\n", symLabel, maxVal, accountEquity, ratio))
-		} else {
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (%s): max %.0f USDT (= equity %.0f × %.1fx)\n", symLabel, maxVal, accountEquity, ratio))
-		}
+		sb.WriteString(fmt.Sprintf("- Position Value Limit (%s): max %.1fx account equity (exact USDT cap in User Prompt)\n", primarySymbol, ratio))
 	} else {
-		if zh {
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (Altcoin/Stock): max %.0f USDT (= equity %.0f × %.1fx)\n", accountEquity*altcoinPosValueRatio, accountEquity, altcoinPosValueRatio))
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (BTC/ETH): max %.0f USDT (= equity %.0f × %.1fx)\n", accountEquity*btcEthPosValueRatio, accountEquity, btcEthPosValueRatio))
-		} else {
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (Altcoin/Stock): max %.0f USDT (= equity %.0f × %.1fx)\n", accountEquity*altcoinPosValueRatio, accountEquity, altcoinPosValueRatio))
-			sb.WriteString(fmt.Sprintf("- Position Value Limit (BTC/ETH): max %.0f USDT (= equity %.0f × %.1fx)\n", accountEquity*btcEthPosValueRatio, accountEquity, btcEthPosValueRatio))
-		}
+		sb.WriteString(fmt.Sprintf("- Position Value Limit (Altcoin/Stock): max %.1fx account equity (exact USDT cap in User Prompt)\n", altcoinPosValueRatio))
+		sb.WriteString(fmt.Sprintf("- Position Value Limit (BTC/ETH): max %.1fx account equity (exact USDT cap in User Prompt)\n", btcEthPosValueRatio))
 	}
 
 	// P42.2: the CODE ENFORCED / AI GUIDED split now matches the kernel.
@@ -529,24 +508,15 @@ func writeHardConstraints(sb *strings.Builder, accountEquity float64, riskContro
 			exampleRatio = altcoinPosValueRatio
 		}
 	}
-	if zh {
-		sb.WriteString("## Position Sizing Guidance\n")
-		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
-		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
-		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
-		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
-	} else {
-		sb.WriteString("## Position Sizing Guidance\n")
-		sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
-		sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
-		sb.WriteString(fmt.Sprintf("- Example: equity %.0f × %.1fx = max %.0f USDT is the most you may ever use, not the default.\n", accountEquity, exampleRatio, accountEquity*exampleRatio))
-		sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
-	}
+	sb.WriteString("## Position Sizing Guidance\n")
+	sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
+	sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
+	sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
+	sb.WriteString(fmt.Sprintf("- Example: for a $100 equity account at %.1fx cap, max %.0f USDT is the most you may ever use, not the default (see User Prompt for live equity cap).\n", exampleRatio, 100.0*exampleRatio))
+	sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 }
 
-func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio float64, riskControl store.RiskControlConfig, singleSymbol bool, primarySymbol string, zh bool) {
+func writeOutputFormat(sb *strings.Builder, btcEthPosValueRatio float64, riskControl store.RiskControlConfig, singleSymbol bool, primarySymbol string, zh bool) {
 	// Output format schema MUST stay English/structural; parser depends on it.
 	sb.WriteString("# Output Format (Strictly Follow)\n\n")
 	if zh {
@@ -570,9 +540,11 @@ func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio f
 	}
 	sb.WriteString("```json\n[\n")
 
-	// Build a JSON example using the actual trading symbol when the strategy
-	// is single-symbol. Falls back to the legacy BTC/ETH two-line example
-	// only for multi-symbol strategies that genuinely have BTC/ETH on tap.
+	// Build a JSON example using a fixed $100 schema placeholder so the system
+	// prompt remains byte-identical across cycles regardless of live account equity.
+	// Uses the actual trading symbol when the strategy is single-symbol; falls back
+	// to BTC/ETH for multi-symbol strategies.
+	const schemaPlaceholderEquity = 100.0
 	if singleSymbol {
 		isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
 		lev := riskControl.AltcoinMaxLeverage
@@ -584,7 +556,7 @@ func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio f
 			lev = riskControl.BTCETHMaxLeverage
 			ratio = btcEthPosValueRatio
 		}
-		size := accountEquity * ratio
+		size := schemaPlaceholderEquity * ratio
 		// P32/#9: the example must carry plausible NON-ZERO SL/TP/risk —
 		// the validator rejects any open with stop_loss/take_profit ≤ 0,
 		// so the old 0/0/0 example taught the model a shape whose whole
@@ -598,7 +570,7 @@ func writeOutputFormat(sb *strings.Builder, accountEquity, btcEthPosValueRatio f
 		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"open_long\", \"leverage\": %d, \"position_size_usd\": %.0f, \"stop_loss\": 95, \"take_profit\": 115, \"confidence\": 85, \"risk_usd\": %.0f},\n", primarySymbol, lev, size, exampleRisk))
 		sb.WriteString(fmt.Sprintf("  {\"symbol\": \"%s\", \"action\": \"wait\"}\n", primarySymbol))
 	} else {
-		examplePositionSize := accountEquity * btcEthPosValueRatio
+		examplePositionSize := schemaPlaceholderEquity * btcEthPosValueRatio
 		// P41: the short example's risk_usd was hard-coded 300 — more
 		// than the whole equity of a small account, teaching a risk
 		// figure no valid decision could carry. Scale it like the
@@ -753,6 +725,34 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		ctx.Account.TotalPnLPct,
 		ctx.Account.MarginUsedPct,
 		ctx.Account.PositionCount))
+
+	// Exact live dollar position value caps (moved from BuildSystemPrompt so the
+	// system prompt stays cycle-invariant for prefix caching).
+	if e.config != nil {
+		rc := e.config.RiskControl
+		btcEthPosValueRatio := rc.BTCETHMaxPositionValueRatio
+		if btcEthPosValueRatio <= 0 {
+			btcEthPosValueRatio = 5.0
+		}
+		altcoinPosValueRatio := rc.AltcoinMaxPositionValueRatio
+		if altcoinPosValueRatio <= 0 {
+			altcoinPosValueRatio = 1.0
+		}
+		singleSymbol, primarySymbol := e.singleSymbolInfo()
+		if singleSymbol {
+			isMajor := market.IsBTCOrETH(primarySymbol) || market.IsXyzDexAsset(primarySymbol)
+			ratio := altcoinPosValueRatio
+			if isMajor {
+				ratio = btcEthPosValueRatio
+			}
+			sb.WriteString(fmt.Sprintf("Position Value Limit (%s): max %.0f USDT (= equity %.0f × %.1fx)\n\n",
+				primarySymbol, ctx.Account.TotalEquity*ratio, ctx.Account.TotalEquity, ratio))
+		} else {
+			sb.WriteString(fmt.Sprintf("Position Value Limits: Altcoin/Stock max %.0f USDT (= equity %.0f × %.1fx) | BTC/ETH max %.0f USDT (= equity %.0f × %.1fx)\n\n",
+				ctx.Account.TotalEquity*altcoinPosValueRatio, ctx.Account.TotalEquity, altcoinPosValueRatio,
+				ctx.Account.TotalEquity*btcEthPosValueRatio, ctx.Account.TotalEquity, btcEthPosValueRatio))
+		}
+	}
 
 	// Recently completed orders (placed before positions to ensure visibility)
 	if len(ctx.RecentOrders) > 0 {
@@ -1099,7 +1099,10 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 			} else {
 				// P38: real history-derived change percentages, printed
 				// only when available (the old "Average" was fabricated).
-				oiLine := fmt.Sprintf("Open Interest: Latest: %.2f", data.OpenInterest.Latest)
+				oiLine := fmt.Sprintf("Open Interest: Latest: %.2f contracts", data.OpenInterest.Latest)
+				if data.CurrentPrice > 0 {
+					oiLine += fmt.Sprintf(" ($%s notional)", formatCompactVol(data.OpenInterest.Latest*data.CurrentPrice))
+				}
 				if data.OpenInterest.ChangePct1h != nil && data.OpenInterest.ChangePct4h != nil {
 					oiLine += fmt.Sprintf(" | change 1h: %+.2f%%, 4h: %+.2f%%",
 						*data.OpenInterest.ChangePct1h, *data.OpenInterest.ChangePct4h)

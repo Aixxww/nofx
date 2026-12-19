@@ -54,8 +54,8 @@ func (c *GeminiClient) SetAPIKey(apiKey string, customURL string, customModel st
 		c.Log.Infof("🔧 [MCP] Gemini API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
-		c.Log.Infof("🔧 [MCP] Gemini using custom BaseURL: %s", customURL)
+		c.ApplyCustomAPIURL(customURL)
+		c.Log.Infof("🔧 [MCP] Gemini using custom BaseURL: %s (UseFullURL=%v)", c.BaseURL, c.UseFullURL)
 	} else {
 		c.Log.Infof("🔧 [MCP] Gemini using default BaseURL: %s", c.BaseURL)
 	}
