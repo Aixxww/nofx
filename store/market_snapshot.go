@@ -322,6 +322,9 @@ func (s *MarketDataStore) LatestPool() ([]AI500PoolEntry, error) {
 // the cutoff so the local data store stays bounded (7-day retention by
 // default, enforced by the refresh service).
 func (s *MarketDataStore) PruneMarketData(before time.Time) error {
+	if IsEvidenceRetentionFrozen() {
+		return nil
+	}
 	if err := s.db.Where("captured_at < ?", before).Delete(&MarketSnapshot{}).Error; err != nil {
 		return fmt.Errorf("failed to prune market snapshots: %w", err)
 	}

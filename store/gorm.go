@@ -39,11 +39,20 @@ func InitGorm(dbPath string) (*gorm.DB, error) {
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 
-	// Enable foreign keys for SQLite
-	db.Exec("PRAGMA foreign_keys = ON")
-	db.Exec("PRAGMA journal_mode = DELETE")
-	db.Exec("PRAGMA synchronous = FULL")
-	db.Exec("PRAGMA busy_timeout = 5000")
+	// Enable foreign keys, WAL mode, and bounded journal size for SQLite
+	for _, pragma := range []string{
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA journal_mode = WAL",
+		"PRAGMA synchronous = NORMAL",
+		"PRAGMA busy_timeout = 10000",
+		"PRAGMA wal_autocheckpoint = 1000",
+		"PRAGMA journal_size_limit = 67108864",
+	} {
+		if err := db.Exec(pragma).Error; err != nil {
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("failed to apply %s: %w", pragma, err)
+		}
+	}
 
 	gormDB = db
 	return db, nil

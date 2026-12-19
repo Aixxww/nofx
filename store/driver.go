@@ -185,22 +185,32 @@ func openSQLite(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to enable foreign keys: %w", err)
 	}
 
-	// Use DELETE mode for Docker compatibility
-	if _, err := db.Exec("PRAGMA journal_mode=DELETE"); err != nil {
+	// Use WAL mode for concurrent reads without writer stalls
+	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to set journal_mode: %w", err)
 	}
 
-	// Set synchronous=FULL
-	if _, err := db.Exec("PRAGMA synchronous=FULL"); err != nil {
+	// Set synchronous=NORMAL (safe and fast under WAL)
+	if _, err := db.Exec("PRAGMA synchronous = NORMAL"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to set synchronous: %w", err)
 	}
 
 	// Set busy_timeout
-	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+	if _, err := db.Exec("PRAGMA busy_timeout = 10000"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("failed to set busy_timeout: %w", err)
+	}
+
+	// Bound WAL growth and checkpoint cadence
+	if _, err := db.Exec("PRAGMA wal_autocheckpoint = 1000"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to set wal_autocheckpoint: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA journal_size_limit = 67108864"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("failed to set journal_size_limit: %w", err)
 	}
 
 	return db, nil

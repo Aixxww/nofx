@@ -2,7 +2,9 @@ package store
 
 import (
 	"fmt"
+	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,12 +122,66 @@ func floorHourUnix(ts int64) int64 {
 	return ts - rem
 }
 
+// IsEvidenceRetentionFrozen reports whether EVIDENCE_RETENTION_FREEZE is enabled
+// ("true" case-insensitive or "1"). When active, automated retention pruning must
+// delete zero rows across snapshots, archives, signal_scores, and equity snapshots.
+func IsEvidenceRetentionFrozen() bool {
+	v := strings.TrimSpace(os.Getenv("EVIDENCE_RETENTION_FREEZE"))
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
+const (
+	// DefaultSignalScoreRetention caps finalized/expired signal_scores retention.
+	DefaultSignalScoreRetention = 45 * 24 * time.Hour
+	// DefaultEquitySnapshotRetentionDays caps trader_equity_snapshots retention.
+	DefaultEquitySnapshotRetentionDays = 90
+)
+
+// RetentionStats reports row counts removed by one daily tiered retention pass.
+type RetentionStats struct {
+	Frozen                 bool
+	SignalScoresDeleted    int64
+	EquitySnapshotsDeleted int64
+}
+
+// RunTieredRetention prunes finalized/expired signal_scores (> 45d) and old
+// trader_equity_snapshots (> 90d) unless EVIDENCE_RETENTION_FREEZE is set to
+// "true" or "1". Never prunes bucket_shadow_signals or bucket_hourly_telemetry.
+func (s *Store) RunTieredRetention(now time.Time) (RetentionStats, error) {
+	var stats RetentionStats
+	if IsEvidenceRetentionFrozen() {
+		stats.Frozen = true
+		return stats, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	deletedScores, err := s.SignalScore().PruneOldScores(now.Add(-DefaultSignalScoreRetention))
+	if err != nil {
+		return stats, err
+	}
+	stats.SignalScoresDeleted = deletedScores
+
+	deletedEquity, err := s.Equity().CleanOldSnapshotsBefore(now.AddDate(0, 0, -DefaultEquitySnapshotRetentionDays))
+	if err != nil {
+		return stats, err
+	}
+	stats.EquitySnapshotsDeleted = deletedEquity
+	return stats, nil
+}
+
 // RollupAndPruneMarketData downsamples completed UTC hours older than
 // (now - rawRetention) into flow_stats_hourly_archive and
 // market_snapshots_hourly_archive in bounded 24-hour batches before deleting
 // the raw 5m rows, then prunes archive rows older than (now - archiveRetention).
 func (s *MarketDataStore) RollupAndPruneMarketData(now time.Time, rawRetention, archiveRetention time.Duration) (RollupStats, error) {
 	var stats RollupStats
+	if IsEvidenceRetentionFrozen() {
+		return stats, nil
+	}
 	if rawRetention <= 0 {
 		rawRetention = 45 * 24 * time.Hour
 	}

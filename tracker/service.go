@@ -51,6 +51,10 @@ type Service struct {
 	// a failing record is retried across ticks but cannot block the
 	// watermark forever (P32/#39).
 	seedAttempts map[int64]int
+
+	// lastRetentionAt tracks the last UTC timestamp when daily tiered
+	// retention pruning ran so Tick executes it at most once per 24h.
+	lastRetentionAt time.Time
 }
 
 // maxKlineFallbackPerTick bounds exchange kline fetches in one Tick
@@ -70,6 +74,10 @@ const finalizeGrace = 30 * time.Minute
 // the 5-minute snapshot cadence: a row whose last sample is older
 // than windowEnd−slack is "stale" for finalization purposes.
 const snapshotFreshnessSlack = 6 * time.Minute
+
+// tieredRetentionInterval caps automated signal_scores (>45d) and
+// trader_equity_snapshots (>90d) pruning to once per UTC day.
+const tieredRetentionInterval = 24 * time.Hour
 
 // consumeFallbackBudget reports whether one more kline-fallback fetch
 // is allowed in this Tick.
@@ -129,7 +137,8 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Tick runs one seed + advance pass. Exported for tests and manual runs.
+// Tick runs one seed + advance pass, plus daily tiered retention when due.
+// Exported for tests and manual runs.
 func (s *Service) Tick(ctx context.Context) {
 	s.fallbackBudget = maxKlineFallbackPerTick
 	if err := s.seedNewRecords(); err != nil {
@@ -137,6 +146,23 @@ func (s *Service) Tick(ctx context.Context) {
 	}
 	if err := s.advanceTracking(); err != nil {
 		log.Printf("⚠️ signal scorer: advance pass failed: %v", err)
+	}
+	s.maybeRunTieredRetention(time.Now().UTC())
+}
+
+func (s *Service) maybeRunTieredRetention(now time.Time) {
+	if !s.lastRetentionAt.IsZero() && now.Sub(s.lastRetentionAt) < tieredRetentionInterval {
+		return
+	}
+	stats, err := s.st.RunTieredRetention(now)
+	if err != nil {
+		log.Printf("⚠️ signal scorer: tiered retention failed: %v", err)
+		return
+	}
+	s.lastRetentionAt = now
+	if !stats.Frozen && (stats.SignalScoresDeleted > 0 || stats.EquitySnapshotsDeleted > 0) {
+		log.Printf("✓ tiered retention: pruned %d finalized/expired signal_scores (>45d) and %d equity_snapshots (>90d)",
+			stats.SignalScoresDeleted, stats.EquitySnapshotsDeleted)
 	}
 }
 
@@ -270,7 +296,7 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 		// (sign-flipped), and SL == entry yields no R at all. Such
 		// plans are not scored; the symbol falls through to watch
 		// rows and the anomaly is logged.
-		if act, ok := actions[nsym]; ok && act.Success && act.StopLoss > 0 && act.TakeProfit > 0 {
+		if act, ok := actions[nsym]; ok && act.Success && act.StopLoss > 0 && act.TakeProfit >= 0 {
 			if entryOK && !planGeometryValid(act, entry) {
 				log.Printf("⚠️ signal scorer: %s %s plan geometry invalid (SL %.6f / TP %.6f vs entry %.6f); watch rows only",
 					symbol, act.Action, act.StopLoss, act.TakeProfit, entry)
@@ -282,7 +308,7 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 				if act.Action == "open_short" {
 					row.Side = "short"
 				}
-				row.HorizonHours = int(store.PlanTrackingWindow / time.Hour)
+				row.HorizonHours = planHorizonHours(act.TakeProfit)
 				row.StopLoss = act.StopLoss
 				row.TakeProfit = act.TakeProfit
 				if entryOK {
@@ -301,8 +327,8 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 			}
 		}
 
-		// Watch-only candidate: one row per standardized horizon.
-		for _, h := range []int{1, 4, 24} {
+		// Watch-only candidate: single standardized 24h horizon row.
+		for _, h := range []int{24} {
 			row := base
 			row.Kind = store.SignalScoreKindHorizon
 			row.HorizonHours = h
@@ -330,7 +356,7 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 	// CandidateCoins still traded — seed its plan row instead of
 	// dropping it entirely (the candidate loop above never sees it).
 	for key, act := range actions {
-		if candidateSet[key] || !act.Success || act.StopLoss <= 0 || act.TakeProfit <= 0 {
+		if candidateSet[key] || !act.Success || act.StopLoss <= 0 || act.TakeProfit < 0 {
 			continue
 		}
 		row := store.SignalScore{
@@ -344,7 +370,7 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 			Kind:             store.SignalScoreKindPlan,
 			Action:           act.Action,
 			Side:             "long",
-			HorizonHours:     int(store.PlanTrackingWindow / time.Hour),
+			HorizonHours:     planHorizonHours(act.TakeProfit),
 			StopLoss:         act.StopLoss,
 			TakeProfit:       act.TakeProfit,
 		}
@@ -372,34 +398,57 @@ func (s *Service) seedRecord(rec *store.DecisionRecord) error {
 	return seedErr
 }
 
-// planGeometryValid reports whether a plan's SL/TP straddle the
-// entry on the correct sides for its direction (P32/#36): a long
-// needs SL < entry < TP, a short the mirror. Anything else makes
-// the R denominator zero or sign-flipped.
-func planGeometryValid(act store.DecisionAction, entry float64) bool {
-	if act.Action == "open_short" {
-		return act.TakeProfit < entry && entry < act.StopLoss
+// planHorizonHours returns 12h for time-exit plans (TakeProfit == 0, P47/Multi-Route)
+// and 24h (PlanTrackingWindow) for fixed-TP plans.
+func planHorizonHours(takeProfit float64) int {
+	if takeProfit == 0 {
+		return 12
 	}
-	return act.StopLoss < entry && entry < act.TakeProfit
+	return int(store.PlanTrackingWindow / time.Hour)
 }
 
-// entryPrice resolves the decision-time reference price for a candidate:
-// snapshot price near the decision first, kline fallback second
-// (budgeted per Tick, P32/#7).
+// planGeometryValid reports whether a plan's SL/TP straddle the
+// entry on the correct sides for its direction (P32/#36): a long
+// needs SL < entry (< TP when TP > 0), a short the mirror. Anything
+// else makes the R denominator zero or sign-flipped. TakeProfit == 0
+// is valid for time-exit plans (P47/Multi-Route).
+func planGeometryValid(act store.DecisionAction, entry float64) bool {
+	if act.StopLoss <= 0 || act.TakeProfit < 0 {
+		return false
+	}
+	if act.Action == "open_short" {
+		return entry < act.StopLoss && (act.TakeProfit == 0 || act.TakeProfit < entry)
+	}
+	return act.StopLoss < entry && (act.TakeProfit == 0 || entry < act.TakeProfit)
+}
+
+// entryPrice resolves the decision-time reference price causally:
+// snapshot batch at-or-before t within 15m via SnapshotsAsOf first,
+// causal kline fallback ([t-15m, t]) second (budgeted per Tick, P32/#7).
 func (s *Service) entryPrice(symbol string, t time.Time) (float64, bool) {
-	if price, _, ok := s.st.MarketData().SnapshotPriceNear(market.Normalize(symbol), t, 15*time.Minute); ok {
-		return price, true
+	nsym := market.Normalize(symbol)
+	if snaps, err := s.st.MarketData().SnapshotsAsOf(t, 15*time.Minute); err == nil {
+		for _, snap := range snaps {
+			if snap.Symbol == nsym && snap.LastPrice > 0 {
+				return snap.LastPrice, true
+			}
+		}
 	}
 	if s.klineFallback != nil && s.consumeFallbackBudget() {
-		pts, err := s.klineFallback(symbol, t.Add(-15*time.Minute), t.Add(15*time.Minute))
+		pts, err := s.klineFallback(symbol, t.Add(-15*time.Minute), t)
 		if err == nil && len(pts) > 0 {
-			best := pts[0]
+			var best store.PricePoint
+			found := false
 			for _, p := range pts {
-				if absDur(p.T.Sub(t)) < absDur(best.T.Sub(t)) {
+				if p.Price <= 0 || p.T.After(t) {
+					continue
+				}
+				if !found || t.Sub(p.T) < t.Sub(best.T) {
 					best = p
+					found = true
 				}
 			}
-			if best.Price > 0 {
+			if found {
 				return best.Price, true
 			}
 		}
@@ -429,8 +478,27 @@ func absDur(d time.Duration) time.Duration {
 func (s *Service) pathPoints(symbol string, covFrom, covTo, from, to time.Time) []store.PricePoint {
 	rows, err := s.st.MarketData().SnapshotSeries(market.Normalize(symbol), covFrom, covTo)
 	if err == nil && len(rows) > 0 {
-		pts := make([]store.PricePoint, 0, len(rows))
-		for _, r := range rows {
+		return s.filterSnapshotPoints(rows, symbol, covFrom, covTo, from, to)
+	}
+	if s.klineFallback != nil && s.consumeFallbackBudget() {
+		if pts, err := s.klineFallback(symbol, from, to); err == nil {
+			return pts
+		}
+	}
+	return nil
+}
+
+func (s *Service) filterSnapshotPoints(snaps []store.MarketSnapshot, symbol string, covFrom, covTo, from, to time.Time) []store.PricePoint {
+	hasCov := false
+	for _, r := range snaps {
+		if !r.CapturedAt.Before(covFrom) && !r.CapturedAt.After(covTo) {
+			hasCov = true
+			break
+		}
+	}
+	if hasCov {
+		pts := make([]store.PricePoint, 0, len(snaps))
+		for _, r := range snaps {
 			if r.LastPrice > 0 && !r.CapturedAt.Before(from) && !r.CapturedAt.After(to) {
 				pts = append(pts, store.PricePoint{T: r.CapturedAt, Price: r.LastPrice})
 			}
@@ -446,18 +514,47 @@ func (s *Service) pathPoints(symbol string, covFrom, covTo, from, to time.Time) 
 }
 
 func (s *Service) advanceTracking() error {
+	trackingCount, err := s.st.SignalScore().CountAllTracking()
+	if err != nil {
+		return err
+	}
+	if trackingCount == 0 {
+		return nil
+	}
 	rows, err := s.st.SignalScore().ListTracking(500)
 	if err != nil {
 		return err
 	}
+	if len(rows) == 0 {
+		return nil
+	}
 	now := time.Now().UTC()
+	uniqueSet := make(map[string]struct{}, len(rows))
+	uniqueSyms := make([]string, 0, len(rows))
+	minSince := rows[0].DecisionTime
 	for _, row := range rows {
+		if row.DecisionTime.Before(minSince) {
+			minSince = row.DecisionTime
+		}
+		nsym := market.Normalize(row.Symbol)
+		if _, ok := uniqueSet[nsym]; !ok {
+			uniqueSet[nsym] = struct{}{}
+			uniqueSyms = append(uniqueSyms, nsym)
+		}
+	}
+	snapsBySym, err := s.st.MarketData().SnapshotsHistoryBatch(uniqueSyms, minSince, now)
+	if err != nil {
+		return err
+	}
+
+	for _, row := range rows {
+		snaps := snapsBySym[market.Normalize(row.Symbol)]
 		changed := false
 		switch row.Kind {
 		case store.SignalScoreKindPlan:
-			changed = s.advancePlan(row, now)
+			changed = s.advancePlanWithSnaps(row, now, snaps)
 		case store.SignalScoreKindHorizon:
-			changed = s.advanceHorizon(row, now)
+			changed = s.advanceHorizonWithSnaps(row, now, snaps)
 		}
 		if changed {
 			if err := s.st.SignalScore().SaveProgress(row); err != nil {
@@ -504,8 +601,22 @@ func (s *Service) reconcileHorizonGroup(row *store.SignalScore) {
 	}
 }
 
-func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
-	windowEnd := row.DecisionTime.Add(store.PlanTrackingWindow)
+func planWindowDuration(row *store.SignalScore) time.Duration {
+	if row != nil && row.HorizonHours > 0 {
+		return time.Duration(row.HorizonHours) * time.Hour
+	}
+	return store.PlanTrackingWindow
+}
+
+func horizonSide(row *store.SignalScore) string {
+	if row != nil && (strings.EqualFold(row.BoardSide, "short") || strings.EqualFold(row.Side, "short") || row.Action == "open_short") {
+		return "short"
+	}
+	return "long"
+}
+
+func (s *Service) advancePlanWithSnaps(row *store.SignalScore, now time.Time, snaps []store.MarketSnapshot) bool {
+	windowEnd := row.DecisionTime.Add(planWindowDuration(row))
 	to := now
 	if windowEnd.Before(to) {
 		to = windowEnd
@@ -517,7 +628,7 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 	if row.SamplesUsed > 0 {
 		from = from.Add(time.Second) // boundary sample already consumed
 	}
-	pts := s.pathPoints(row.Symbol, row.DecisionTime, windowEnd, from, to)
+	pts := s.filterSnapshotPoints(snaps, row.Symbol, row.DecisionTime, windowEnd, from, to)
 	st := store.PlanState{
 		MFEPct:    row.MFEPct,
 		MAEPct:    row.MAEPct,
@@ -591,7 +702,7 @@ func (s *Service) advancePlan(row *store.SignalScore, now time.Time) bool {
 	return changed
 }
 
-func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
+func (s *Service) advanceHorizonWithSnaps(row *store.SignalScore, now time.Time, snaps []store.MarketSnapshot) bool {
 	horizonEnd := row.DecisionTime.Add(time.Duration(row.HorizonHours) * time.Hour)
 	to := now
 	if horizonEnd.Before(to) {
@@ -604,10 +715,10 @@ func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
 	if row.SamplesUsed > 0 {
 		from = from.Add(time.Second) // boundary sample already consumed
 	}
-	pts := s.pathPoints(row.Symbol, row.DecisionTime, horizonEnd, from, to)
+	pts := s.filterSnapshotPoints(snaps, row.Symbol, row.DecisionTime, horizonEnd, from, to)
 	changed := false
 	if len(pts) > 0 {
-		_, mfe, mae, last, n := store.HorizonMetrics(row.PlanEntry, pts)
+		fwd, mfe, mae, last, n := store.HorizonMetricsForSide(horizonSide(row), row.PlanEntry, pts)
 		if n > 0 {
 			if mfe > row.MFEPct {
 				row.MFEPct = mfe
@@ -617,7 +728,7 @@ func (s *Service) advanceHorizon(row *store.SignalScore, now time.Time) bool {
 			}
 			row.LastPrice = last
 			row.SamplesUsed += n
-			row.FwdReturnPct = (last - row.PlanEntry) / row.PlanEntry * 100
+			row.FwdReturnPct = fwd
 			row.LastAdvanced = pts[len(pts)-1].T
 			changed = true
 		}
