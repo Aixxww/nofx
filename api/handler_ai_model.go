@@ -87,22 +87,22 @@ func defaultModelConfigs() []SafeModelConfig {
 // handleGetModelConfigs Get AI model configurations
 func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	userID := c.GetString("user_id")
-	logger.Infof("🔍 Querying AI model configs for user %s", userID)
+	logger.Debugf("🔍 Querying AI model configs for user %s", userID)
 	models, err := s.store.AIModel().List(userID)
 	if err != nil {
-		logger.Infof("❌ Failed to get AI model configs: %v", err)
+		logger.Errorf("❌ Failed to get AI model configs: %v", err)
 		SafeInternalError(c, "Failed to get AI model configs", err)
 		return
 	}
 
 	// If no models in database, return default models
 	if len(models) == 0 {
-		logger.Infof("⚠️ No AI models in database, returning defaults")
+		logger.Debugf("⚠️ No AI models in database, returning defaults")
 		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}
 
-	logger.Infof("✅ Found %d AI model configs", len(models))
+	logger.Debugf("✅ Found %d AI model configs", len(models))
 
 	// Convert to safe response structure, remove sensitive information
 	safeModels := make([]SafeModelConfig, 0, len(models))
@@ -124,7 +124,7 @@ func (s *Server) handleGetModelConfigs(c *gin.Context) {
 	}
 
 	if len(safeModels) == 0 {
-		logger.Infof("⚠️ No visible AI models in database, returning defaults")
+		logger.Debugf("⚠️ No visible AI models in database, returning defaults")
 		c.JSON(http.StatusOK, defaultModelConfigs())
 		return
 	}

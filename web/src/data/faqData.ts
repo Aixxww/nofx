@@ -469,15 +469,14 @@ export const faqCategories: FAQCategory[] = [
         blocks: [
           {
             type: 'p',
-            text: 'One line on Linux/macOS (installs and starts everything via Docker):',
+            text: 'Clone the repository, configure `.env`, and start with Docker Compose:',
           },
           {
             type: 'list',
             items: [
-              'Script: `curl -fsSL https://raw.githubusercontent.com/NoFxAiOS/nofx/main/install.sh | bash`',
-              'Docker: download `docker-compose.prod.yml` and run `docker compose -f docker-compose.prod.yml up -d`',
-              'Windows: install Docker Desktop, then use the Docker route above.',
-              'From source: Go 1.21+, Node 18+, TA-Lib (`brew install ta-lib` / `apt-get install libta-lib0-dev`), then `go run .` and `npm --prefix web run dev`.',
+              'Docker: `cp .env.example .env` (set `JWT_SECRET` and `DATA_ENCRYPTION_KEY`), then `docker compose up -d --build`',
+              'Windows: install Docker Desktop, then run `docker compose up -d --build` from the repository root.',
+              'From source: Go 1.25+, Node 20+, TA-Lib (`brew install ta-lib` / `apt-get install libta-lib0-dev`), then `go run .` and `npm --prefix web run dev`.',
             ],
           },
           {
@@ -492,7 +491,7 @@ export const faqCategories: FAQCategory[] = [
         blocks: [
           {
             type: 'p',
-            text: 'Re-run the install script, or with Docker: `docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d`. Your database and keys live in the mounted `data/` directory and survive updates. Running traders are restarted automatically after the backend comes back.',
+            text: 'Pull or sync your fork repository and run `docker compose up -d --build`. Your database and keys live in the mounted `data/` directory and survive updates. Running traders are restarted automatically after the backend comes back.',
           },
         ],
       },

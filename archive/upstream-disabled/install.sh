@@ -1,4 +1,6 @@
 #!/bin/bash
+echo "DISABLED: upstream NoFxAiOS installer would overwrite this fork; aborted." >&2; exit 1
+#!/bin/bash
 #
 # NOFX One-Click Installation Script
 # https://github.com/NoFxAiOS/nofx

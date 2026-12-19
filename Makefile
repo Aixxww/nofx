@@ -72,7 +72,7 @@ build-frontend:
 # Run backend in development mode
 run:
 	@echo "🚀 Starting backend..."
-	go run main.go
+	go run .
 
 # Run frontend in development mode
 run-frontend:

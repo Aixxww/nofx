@@ -12,6 +12,7 @@ import (
 	"nofx/crypto"
 	"nofx/logger"
 	"nofx/manager"
+	"nofx/market"
 	"nofx/store"
 	"os"
 	"strings"
@@ -35,9 +36,14 @@ type Server struct {
 	cryptoHandler             *CryptoHandler
 	backtestManager           *backtest.Manager
 	exchangeAccountStateCache *ExchangeAccountStateCache
+	httpMu                    sync.Mutex
+	httpClosing               bool
 	httpServer                *http.Server
 	port                      int
+	startedAt                 time.Time
 	authLimiter               *ipRateLimiter // per-IP throttle for login/register
+	klinesBinanceFetch        func(symbol, interval string, limit int) ([]market.Kline, error)
+	klinesCoinankFetch        func(symbol, interval, exchange string, limit int) ([]market.Kline, error)
 }
 
 // NewServer Creates API server
@@ -45,7 +51,10 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 	// Set to Release mode (reduce log output)
 	gin.SetMode(gin.ReleaseMode)
 
-	router := gin.Default()
+	router := gin.New()
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{"/api/health"},
+	}), gin.Recovery())
 	if err := configureTrustedProxies(router, os.Getenv("NOFX_TRUSTED_PROXIES")); err != nil {
 		panic(fmt.Sprintf("invalid NOFX_TRUSTED_PROXIES: %v", err))
 	}
@@ -69,6 +78,7 @@ func NewServer(traderManager *manager.TraderManager, st *store.Store, cryptoServ
 		cryptoHandler:             cryptoHandler,
 		exchangeAccountStateCache: NewExchangeAccountStateCache(),
 		port:                      port,
+		startedAt:                 time.Now().UTC(),
 		// Auth throttle: allow a small burst (typos / page reloads) then ~1
 		// attempt every 6s (10/min) sustained per IP. Generous for a human,
 		// hostile to online password brute-force.
@@ -264,6 +274,9 @@ func (s *Server) setupRoutes() {
 			// Server IP query (requires authentication, for whitelist configuration)
 			s.route(protected, "GET", "/server-ip", "Get server public IP (for exchange whitelist)", s.handleGetServerIP)
 
+			// Operational diagnostics & shadow telemetry summary (read-only)
+			s.route(protected, "GET", "/ops/status", "Get read-only operational diagnostics and shadow telemetry", s.handleOpsStatus)
+
 	
 			// AI trader management
 			s.routeWithSchema(protected, "GET", "/my-traders", "List user's traders with status",
@@ -401,7 +414,6 @@ StrategyConfig fields:
   indicators.rsi_periods: [7,14] default
   indicators.atr_periods: [14] default
   indicators.boll_periods: [20] default
-  indicators.nofxos_api_key: <redacted>
   indicators.enable_quant_data: ALWAYS true
   indicators.enable_quant_oi: ALWAYS true
   indicators.enable_quant_netflow: ALWAYS true
@@ -781,33 +793,43 @@ func (s *Server) Start() error {
 		return err
 	}
 	logger.Infof("🌐 API server starting at http://%s", addr)
-	logger.Infof("📊 API Documentation:")
-	logger.Infof("  • GET  /api/health           - Health check")
-	logger.Infof("  • GET  /api/traders          - Public AI trader leaderboard top 50 (no auth required)")
-	logger.Infof("  • GET  /api/competition      - Public competition data (no auth required)")
-	logger.Infof("  • GET  /api/top-traders      - Top 5 trader data (no auth required, for performance comparison)")
-	logger.Infof("  • GET  /api/equity-history?trader_id=xxx - Public return rate historical data (no auth required, for competition)")
-	logger.Infof("  • GET  /api/equity-history-batch?trader_ids=a,b,c - Batch get historical data (no auth required, performance comparison optimization)")
-	logger.Infof("  • GET  /api/traders/:id/public-config - Public trader config (no auth required, no sensitive info)")
-	logger.Infof("  • POST /api/traders          - Create new AI trader")
-	logger.Infof("  • DELETE /api/traders/:id    - Delete AI trader")
-	logger.Infof("  • POST /api/traders/:id/start - Start AI trader")
-	logger.Infof("  • POST /api/traders/:id/stop  - Stop AI trader")
-	logger.Infof("  • GET  /api/models           - Get AI model config")
-	logger.Infof("  • PUT  /api/models           - Update AI model config")
-	logger.Infof("  • GET  /api/exchanges        - Get exchange config")
-	logger.Infof("  • PUT  /api/exchanges        - Update exchange config")
-	logger.Infof("  • GET  /api/status?trader_id=xxx     - Specified trader's system status")
-	logger.Infof("  • GET  /api/account?trader_id=xxx    - Specified trader's account info")
-	logger.Infof("  • GET  /api/positions?trader_id=xxx  - Specified trader's position list")
-	logger.Infof("  • GET  /api/decisions?trader_id=xxx  - Specified trader's decision log")
+	logger.Infof("📊 API Routes:")
+	logger.Infof("  • GET  /api/health                    - Health check (skips access log)")
+	logger.Infof("  • GET  /api/ops/status                - Operational diagnostics & telemetry (auth)")
+	logger.Infof("  • GET  /api/traders                   - AI trader leaderboard top 50 (NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • GET  /api/competition               - Competition data (NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • GET  /api/top-traders               - Top traders leaderboard (NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • GET  /api/equity-history            - Equity history (?trader_id=xxx, NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • POST /api/equity-history-batch      - Batch equity history (NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • GET  /api/traders/:id/public-config - Public trader config (NOFX_PUBLIC_ARENA)")
+	logger.Infof("  • POST /api/traders                   - Create new AI trader")
+	logger.Infof("  • DELETE /api/traders/:id             - Delete AI trader")
+	logger.Infof("  • POST /api/traders/:id/start         - Start AI trader")
+	logger.Infof("  • POST /api/traders/:id/stop          - Stop AI trader")
+	logger.Infof("  • GET  /api/models                    - Get AI model config")
+	logger.Infof("  • PUT  /api/models                    - Update AI model config")
+	logger.Infof("  • GET  /api/exchanges                 - Get exchange config")
+	logger.Infof("  • PUT  /api/exchanges                 - Update exchange config")
+	logger.Infof("  • GET  /api/status?trader_id=xxx      - Specified trader's system status")
+	logger.Infof("  • GET  /api/account?trader_id=xxx     - Specified trader's account info")
+	logger.Infof("  • GET  /api/positions?trader_id=xxx   - Specified trader's position list")
+	logger.Infof("  • GET  /api/decisions?trader_id=xxx   - Specified trader's decision log")
 	logger.Infof("  • GET  /api/decisions/latest?trader_id=xxx - Specified trader's latest decisions")
-	logger.Infof("  • GET  /api/statistics?trader_id=xxx - Specified trader's statistics")
-	logger.Infof("  • GET  /api/performance?trader_id=xxx - Specified trader's AI learning performance analysis")
+	logger.Infof("  • GET  /api/statistics?trader_id=xxx  - Specified trader's statistics")
+	logger.Infof("  • GET  /api/statistics/full?trader_id=xxx - Specified trader's full trade-quality metrics")
+	logger.Infof("  • GET  /api/signals/scores?trader_id=xxx - Post-hoc candidate scoreboard")
+	logger.Infof("  • GET  /api/decisions/cost?trader_id=xxx - AI token burn-rate per trader")
 	logger.Info()
 
-	s.httpServer = s.newHTTPServer(addr)
-	return s.httpServer.ListenAndServe()
+	srv := s.newHTTPServer(addr)
+	s.httpMu.Lock()
+	if s.httpClosing {
+		s.httpMu.Unlock()
+		return http.ErrServerClosed
+	}
+	s.httpServer = srv
+	s.httpMu.Unlock()
+	return srv.ListenAndServe()
 }
 
 func (s *Server) newHTTPServer(addr string) *http.Server {
@@ -842,10 +864,14 @@ func (s *Server) Shutdown() error {
 	if planning != nil {
 		planning.live.Shutdown()
 	}
-	if s.httpServer == nil {
+	s.httpMu.Lock()
+	s.httpClosing = true
+	srv := s.httpServer
+	s.httpMu.Unlock()
+	if srv == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.httpServer.Shutdown(ctx)
+	return srv.Shutdown(ctx)
 }

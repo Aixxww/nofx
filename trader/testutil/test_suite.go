@@ -3,7 +3,6 @@ package testutil
 import (
 	"testing"
 
-	"github.com/agiledragon/gomonkey/v2"
 	"github.com/stretchr/testify/assert"
 	"nofx/trader/types"
 )
@@ -13,29 +12,23 @@ import (
 //
 // Usage:
 //  1. Create a concrete test suite struct, embedding TraderTestSuite
-//  2. Implement SetupMocks() method to configure gomonkey mocks
+//  2. Configure HTTP/client mocks on the trader under test
 //  3. Call RunAllTests() to run all generic tests
 type TraderTestSuite struct {
-	T       *testing.T
-	Trader  types.Trader
-	Patches *gomonkey.Patches
+	T      *testing.T
+	Trader types.Trader
 }
 
 // NewTraderTestSuite Create new base test suite
 func NewTraderTestSuite(t *testing.T, trader types.Trader) *TraderTestSuite {
 	return &TraderTestSuite{
-		T:       t,
-		Trader:  trader,
-		Patches: gomonkey.NewPatches(),
+		T:      t,
+		Trader: trader,
 	}
 }
 
-// Cleanup Clean up mock patches
-func (s *TraderTestSuite) Cleanup() {
-	if s.Patches != nil {
-		s.Patches.Reset()
-	}
-}
+// Cleanup cleans up test suite resources.
+func (s *TraderTestSuite) Cleanup() {}
 
 // RunAllTests Run all generic interface tests
 // Note: Before calling this method, please set up required mocks via SetupMocks
