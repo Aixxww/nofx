@@ -9,6 +9,7 @@ import (
 	"nofx/store"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -593,4 +594,115 @@ func TestFlowTelemetryCoverageFromRealSQLite(t *testing.T) {
 			t.Fatalf("shadow RefreshFlowOnce telemetry = %+v, want flow_ok=100%% and nf4h_ok=100%%", latest)
 		}
 	})
+}
+
+func TestNextBoundaryTimeAndTwoLaneCommit(t *testing.T) {
+	// Verify HH:MM:03 wall-clock alignment across pre-boundary, exact, and mid-bucket times.
+	cases := []struct {
+		now  time.Time
+		want time.Time
+	}{
+		{
+			now:  time.Date(2026, 12, 19, 11, 59, 50, 0, time.UTC),
+			want: time.Date(2026, 12, 19, 12, 0, 3, 0, time.UTC),
+		},
+		{
+			now:  time.Date(2026, 12, 19, 12, 0, 3, 0, time.UTC),
+			want: time.Date(2026, 12, 19, 12, 5, 3, 0, time.UTC),
+		},
+		{
+			now:  time.Date(2026, 12, 19, 12, 2, 15, 0, time.UTC),
+			want: time.Date(2026, 12, 19, 12, 5, 3, 0, time.UTC),
+		},
+	}
+	for _, tc := range cases {
+		if got := nextBoundaryTime(tc.now, 5*time.Minute); !got.Equal(tc.want) {
+			t.Fatalf("nextBoundaryTime(%s) = %s, want %s", tc.now, got, tc.want)
+		}
+	}
+
+	// Verify Two-Lane Commit order: Lane 1 (exchangeInfo, ticker/24hr, premiumIndex, klines)
+	// completes before Lane 2 (openInterest, /futures/data/*).
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	now := time.Now().UTC()
+	latestClosed := now.Truncate(5 * time.Minute).Add(-5 * time.Minute)
+	mux := http.NewServeMux()
+	record := func(p string) {
+		mu.Lock()
+		calls = append(calls, p)
+		mu.Unlock()
+	}
+	mux.HandleFunc("/fapi/v1/exchangeInfo", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprint(w, `{"symbols":[{"symbol":"BTCUSDT","status":"TRADING","contractType":"PERPETUAL","quoteAsset":"USDT"}]}`)
+	})
+	mux.HandleFunc("/fapi/v1/ticker/24hr", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprint(w, `[{"symbol":"BTCUSDT","lastPrice":"100000","priceChangePercent":"2.5","quoteVolume":"500000000","volume":"5000","highPrice":"101000","lowPrice":"99000"}]`)
+	})
+	mux.HandleFunc("/fapi/v1/premiumIndex", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprint(w, `[{"symbol":"BTCUSDT","markPrice":"100000","lastFundingRate":"0.0001"}]`)
+	})
+	mux.HandleFunc("/fapi/v1/fundingInfo", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("/fapi/v1/klines", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprintf(w, `[[%d,"100","101","99","100","10",%d,"1000",10,"6","650","0"]]`,
+			latestClosed.UnixMilli(), latestClosed.Add(5*time.Minute).UnixMilli()-1)
+	})
+	mux.HandleFunc("/fapi/v1/openInterest", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprint(w, `{"symbol":"BTCUSDT","openInterest":"50000"}`)
+	})
+	mux.HandleFunc("/futures/data/openInterestHist", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprintf(w, `[{"symbol":"BTCUSDT","sumOpenInterest":"50000","sumOpenInterestValue":"5000000000","timestamp":%d}]`, latestClosed.UnixMilli())
+	})
+	mux.HandleFunc("/futures/data/", func(w http.ResponseWriter, r *http.Request) {
+		record(r.URL.Path)
+		fmt.Fprintf(w, `[{"symbol":"BTCUSDT","longShortRatio":"1.25","buySellRatio":"1.10","buyVol":"60","sellVol":"50","timestamp":%d}]`, latestClosed.UnixMilli())
+	})
+	binSrv := httptest.NewServer(mux)
+	t.Cleanup(binSrv.Close)
+
+	st, err := store.New(filepath.Join(t.TempDir(), "twolane.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+	mds := st.MarketData()
+
+	cfg := DefaultServiceConfig
+	cfg.UniverseMode = FlowUniverseModeDecoupled
+	cfg.Universe.MinSize = 1
+	svc := NewService(mds, cfg)
+	svc.fetcher = testFetcher(binSrv.URL)
+	svc.okx = testOKXClient(dynamicOKX(t).URL)
+
+	svc.runCycle(context.Background())
+
+	firstLane2Idx := -1
+	lastLane1Idx := -1
+	for i, p := range calls {
+		if p == "/fapi/v1/openInterest" || strings.HasPrefix(p, "/futures/data/") {
+			if firstLane2Idx == -1 {
+				firstLane2Idx = i
+			}
+		} else {
+			lastLane1Idx = i
+		}
+	}
+	if firstLane2Idx == -1 || lastLane1Idx == -1 || lastLane1Idx > firstLane2Idx {
+		t.Fatalf("expected all Lane 1 calls before Lane 2 calls, got order: %v", calls)
+	}
+	snaps, err := mds.LatestSnapshots()
+	if err != nil || len(snaps) != 1 || snaps[0].OpenInterest == nil || *snaps[0].OpenInterest != 50000 {
+		t.Fatalf("expected single OI-updated snapshot batch, got %+v err=%v", snaps, err)
+	}
 }

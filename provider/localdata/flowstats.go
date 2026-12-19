@@ -181,16 +181,26 @@ type KlineFlowPoint struct {
 // (the next cycle would overwrite it, but readers in between would see a
 // wrong CVD tail).
 func (f *Fetcher) FetchKlineFlow(ctx context.Context, symbol string, limit int, now time.Time) ([]KlineFlowPoint, error) {
+	return f.fetchKlineFlow(ctx, symbol, limit, now, nil)
+}
+
+func (f *Fetcher) fetchKlineFlow(ctx context.Context, symbol string, limit int, now time.Time, nowFn func() time.Time) ([]KlineFlowPoint, error) {
 	if limit <= 0 {
 		limit = 13
 	}
-	preFetch := time.Now().UTC()
+	curTime := func() time.Time {
+		if nowFn != nil {
+			return nowFn().UTC()
+		}
+		return time.Now().UTC()
+	}
+	preFetch := curTime()
 	var raw []json.RawMessage
 	path := fmt.Sprintf("/fapi/v1/klines?symbol=%s&interval=5m&limit=%d", symbol, limit)
 	if err := f.getJSON(ctx, path, &raw); err != nil {
 		return nil, err
 	}
-	postFetch := time.Now().UTC()
+	postFetch := curTime()
 	cutoffNow := now.UTC()
 	if now.IsZero() {
 		cutoffNow = postFetch

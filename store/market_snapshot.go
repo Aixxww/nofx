@@ -203,6 +203,30 @@ func (s *MarketDataStore) SaveSnapshots(rows []MarketSnapshot) error {
 	return nil
 }
 
+// UpdateSnapshotOI updates open_interest and open_interest_value in place on
+// an existing snapshot batch committed by Lane 1 of the two-lane scheduler.
+func (s *MarketDataStore) UpdateSnapshotOI(capturedAt time.Time, rows []MarketSnapshot) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		for _, r := range rows {
+			if r.OpenInterest == nil {
+				continue
+			}
+			if err := tx.Model(&MarketSnapshot{}).
+				Where("captured_at = ? AND symbol = ?", capturedAt, r.Symbol).
+				Updates(map[string]interface{}{
+					"open_interest":       r.OpenInterest,
+					"open_interest_value": r.OpenInterestVal,
+				}).Error; err != nil {
+				return fmt.Errorf("failed to update snapshot OI for %s: %w", r.Symbol, err)
+			}
+		}
+		return nil
+	})
+}
+
 // LatestSnapshots returns every row of the most recent snapshot batch.
 func (s *MarketDataStore) LatestSnapshots() ([]MarketSnapshot, error) {
 	var probe MarketSnapshot

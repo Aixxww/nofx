@@ -21,7 +21,7 @@ func (p *Provider) GetCoinFlow(symbol string) (*CoinFlowData, error) {
 	if p.repo == nil {
 		return flow, nil
 	}
-	since := time.Now().UTC().Add(-flowLookback)
+	since := p.nowUTC().Add(-flowLookback)
 
 	for _, exchange := range []string{"binance", "okx"} {
 		rows, err := p.repo.FlowStatsSince(exchange, pair, since)
@@ -104,26 +104,29 @@ func assembleOrderFlow(rows []store.FlowStatsSnapshot) *OrderFlowData {
 			out.NetFlowQuote[window.label] = sum
 		}
 	}
-	// CVD level + slope from the rows that carry a CVD value.
-	var firstCVD, lastCVD *store.FlowStatsSnapshot
-	for i := range computed {
-		if computed[i].CVDQuote == nil {
-			continue
+	// Latest CVD level from rows carrying a CVD value; CVDSlopePerHour
+	// accumulates per-bucket NetFlowQuote across the trailing contiguous
+	// (300s-spaced) run requiring >= 6 buckets (30m), immune to DB CVDQuote
+	// 0.0 gap-anchor resets.
+	for i := len(computed) - 1; i >= 0; i-- {
+		if computed[i].CVDQuote != nil {
+			out.CVDQuote = computed[i].CVDQuote
+			break
 		}
-		if firstCVD == nil {
-			firstCVD = &computed[i]
-		}
-		lastCVD = &computed[i]
 	}
-	if lastCVD != nil {
-		out.CVDQuote = lastCVD.CVDQuote
-		if firstCVD != nil && lastCVD.Ts > firstCVD.Ts {
-			spanHours := float64(lastCVD.Ts-firstCVD.Ts) / 3600.0
-			if spanHours >= 0.5 {
-				slope := (*lastCVD.CVDQuote - *firstCVD.CVDQuote) / spanHours
-				out.CVDSlopePerHour = &slope
-			}
+	runStart := len(computed) - 1
+	for runStart > 0 && computed[runStart].Ts-computed[runStart-1].Ts == 300 {
+		runStart--
+	}
+	run := computed[runStart:]
+	if len(run) >= 6 {
+		var netSum float64
+		for _, r := range run {
+			netSum += *r.NetFlowQuote
 		}
+		spanHours := float64(len(run)) * 300.0 / 3600.0
+		slope := netSum / spanHours
+		out.CVDSlopePerHour = &slope
 	}
 	return out
 }

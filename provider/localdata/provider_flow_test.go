@@ -1,6 +1,7 @@
 package localdata
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -87,5 +88,46 @@ func TestGetCoinFlowEmptyArchive(t *testing.T) {
 	flow2, err := p2.GetCoinFlow("ETHUSDT")
 	if err != nil || flow2 == nil || flow2.Symbol != "ETHUSDT" {
 		t.Fatalf("nil repo flow = %+v, err = %v", flow2, err)
+	}
+}
+
+func TestAssembleOrderFlow_CVDSlopeImmuneToAnchorReset(t *testing.T) {
+	base := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	f := func(v float64) *float64 { return &v }
+
+	// Pre-gap run: CVD climbs to +50,000, followed by a 15-minute gap (> 300s),
+	// followed by a 6-bucket (30m) contiguous run where DB CVDQuote resets to
+	// 0.0 at the gap anchor and climbs +200/5m (+2400/h).
+	rows := []store.FlowStatsSnapshot{
+		{Exchange: "binance", Symbol: "BTCUSDT", Ts: base.Unix(), NetFlowQuote: f(500), CVDQuote: f(49_500)},
+		{Exchange: "binance", Symbol: "BTCUSDT", Ts: base.Add(5 * time.Minute).Unix(), NetFlowQuote: f(500), CVDQuote: f(50_000)},
+	}
+	postGapStart := base.Add(20 * time.Minute) // 15m gap after base+5m
+	for i := 0; i < 6; i++ {
+		rows = append(rows, store.FlowStatsSnapshot{
+			Exchange:     "binance",
+			Symbol:       "BTCUSDT",
+			Ts:           postGapStart.Add(time.Duration(i) * 5 * time.Minute).Unix(),
+			NetFlowQuote: f(200),
+			CVDQuote:     f(float64(i) * 200), // starts at 0.0 anchor reset
+		})
+	}
+
+	of := assembleOrderFlow(rows)
+	if of == nil || of.CVDSlopePerHour == nil {
+		t.Fatalf("expected non-nil CVDSlopePerHour for 6 contiguous post-gap buckets, got %+v", of)
+	}
+	// Pre-fix CVD difference (1000 - 49500) / span would be strongly negative.
+	if math.Abs(*of.CVDSlopePerHour-2400.0) > 1e-9 {
+		t.Fatalf("CVDSlopePerHour = %v, want 2400.0 (immune to CVDQuote 0.0 gap-anchor reset)", *of.CVDSlopePerHour)
+	}
+
+	// Fewer than 6 contiguous trailing buckets (< 30m) must leave CVDSlopePerHour nil.
+	shortOF := assembleOrderFlow(rows[:7]) // 2 pre-gap + 5 post-gap
+	if shortOF == nil {
+		t.Fatal("expected non-nil OrderFlowData")
+	}
+	if shortOF.CVDSlopePerHour != nil {
+		t.Fatalf("expected nil CVDSlopePerHour for 5 trailing contiguous buckets (<30m), got %v", *shortOF.CVDSlopePerHour)
 	}
 }

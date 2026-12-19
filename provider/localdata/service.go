@@ -224,9 +224,26 @@ func NewService(st ServiceStore, cfg ServiceConfig) *Service {
 	}
 }
 
-// Run refreshes immediately, then on every tick, until ctx is cancelled.
-// The aggTrade collector runs alongside for the service's whole lifetime;
-// each cycle is the P6 snapshot refresh followed by the P11 flow leg.
+type snapshotOIUpdater interface {
+	UpdateSnapshotOI(capturedAt time.Time, rows []store.MarketSnapshot) error
+}
+
+// nextBoundaryTime aligns 5m cycles to wall-clock HH:MM:03 UTC boundaries so
+// closed 5m klines and WS buckets are fetched right after bucket close without drift.
+func nextBoundaryTime(now time.Time, interval time.Duration) time.Time {
+	now = now.UTC()
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	if interval == 5*time.Minute {
+		return now.Truncate(5*time.Minute).Add(5*time.Minute + 3*time.Second)
+	}
+	return now.Add(interval)
+}
+
+// Run refreshes immediately, then on every wall-clock HH:MM:03 boundary, until
+// ctx is cancelled. The aggTrade collector runs alongside for the service's
+// whole lifetime.
 func (s *Service) Run(ctx context.Context) {
 	activeBackgroundServices.Add(1)
 	defer func() {
@@ -236,23 +253,35 @@ func (s *Service) Run(ctx context.Context) {
 	}()
 	go s.collector.Run(ctx)
 	s.runCycle(ctx)
-	ticker := time.NewTicker(s.cfg.RefreshInterval)
-	defer ticker.Stop()
 	for {
+		next := nextBoundaryTime(s.nowUTC(), s.cfg.RefreshInterval)
+		wait := next.Sub(s.nowUTC())
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			log.Printf("📴 local market data service stopped")
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			s.runCycle(ctx)
 		}
 	}
 }
 
-// runCycle is one full refresh: board first (it defines the pool the flow
-// leg then covers), flow leg second; each logs its own failures and never
-// blocks the other beyond sharing the cycle.
+// runCycle is one full refresh. In pool mode it runs RefreshOnce followed by
+// RefreshFlowOnce for baseline equivalence. In shadow/decoupled mode it uses
+// the two-lane commit: Lane 1 (fast bulk snapshots + WS drain + 5m klines)
+// commits fresh prices/funding and [XX:55, HH:00) flow first, followed by
+// Lane 2 (per-symbol openInterest + AI500 pool + sharded /futures/data/* + OKX).
 func (s *Service) runCycle(ctx context.Context) {
+	mode := ParseFlowUniverseMode(string(s.cfg.UniverseMode))
+	if mode == FlowUniverseModeShadow || mode == FlowUniverseModeDecoupled {
+		s.runTwoLaneCycle(ctx, mode)
+		return
+	}
 	if err := s.RefreshOnce(ctx); err != nil {
 		log.Printf("⚠️ local market data: refresh failed (board serves last good data): %v", err)
 		s.noteRefreshResult(&s.refreshFailStreak, "localdata:refresh", "board refresh (RefreshOnce)", err)
@@ -265,6 +294,133 @@ func (s *Service) runCycle(ctx context.Context) {
 	} else {
 		s.flowFailStreak.Store(0)
 	}
+}
+
+func snapshotRowsFromBatch(batch []SymbolSnapshot) []store.MarketSnapshot {
+	rows := make([]store.MarketSnapshot, len(batch))
+	for i, snap := range batch {
+		rows[i] = store.MarketSnapshot{
+			CapturedAt:      snap.CapturedAt,
+			Symbol:          snap.Symbol,
+			LastPrice:       snap.LastPrice,
+			PriceChangePct:  snap.PriceChangePct,
+			QuoteVolume:     snap.QuoteVolume,
+			Volume:          snap.Volume,
+			HighPrice:       snap.HighPrice,
+			LowPrice:        snap.LowPrice,
+			MarkPrice:       snap.MarkPrice,
+			FundingRate:     snap.FundingRate,
+			OpenInterest:    snap.OpenInterest,
+			OpenInterestVal: snap.OpenInterestVal,
+		}
+	}
+	return rows
+}
+
+func (s *Service) setLastSnapshotBatch(batch []SymbolSnapshot) {
+	cp := make([]SymbolSnapshot, len(batch))
+	copy(cp, batch)
+	s.snapCacheMu.Lock()
+	s.lastSnapshotBatch = cp
+	s.snapCacheMu.Unlock()
+}
+
+func (s *Service) runTwoLaneCycle(ctx context.Context, mode FlowUniverseMode) {
+	// Lane 1A: Fast bulk snapshots (ticker/24hr + premiumIndex, no per-symbol OI).
+	snapNow := s.nowUTC()
+	var bulkBatch []SymbolSnapshot
+	var boardErr error
+	if err := s.fetcher.effectiveGate().CheckLocaldata(snapNow); err != nil {
+		if binancegate.Is418(err) {
+			s.fetcher.effectiveGate().LogSkipped418CycleOnce(s.cycleCounter.Load()+1, snapNow)
+		}
+		boardErr = err
+	} else {
+		batch, err := s.fetcher.FetchBulkUniverse(ctx, snapNow)
+		if err != nil {
+			boardErr = err
+		} else if len(batch) == 0 {
+			log.Printf("⚠️ local market data: empty universe from Binance public API; keeping previous board")
+		} else {
+			s.setLastSnapshotBatch(batch)
+			rows := snapshotRowsFromBatch(batch)
+			s.storeWriteMu.Lock()
+			err = s.store.SaveSnapshots(rows)
+			s.storeWriteMu.Unlock()
+			if err != nil {
+				boardErr = err
+			} else {
+				bulkBatch = batch
+			}
+		}
+	}
+
+	// Lane 1B: Flow Lane 1 (WS aggTrade Drain + 5m /fapi/v1/klines across active symbols).
+	flowState, lane1Err := s.prepareAndRunFlowLane1(ctx, mode)
+
+	// Lane 2A: Per-symbol /fapi/v1/openInterest + AI500 scoring/pool + pruning.
+	if boardErr == nil && len(bulkBatch) > 0 {
+		if err := s.finishSnapshotOIAndPool(ctx, snapNow, bulkBatch); err != nil {
+			boardErr = err
+		}
+	}
+	if boardErr != nil {
+		log.Printf("⚠️ local market data: refresh failed (board serves last good data): %v", boardErr)
+		s.noteRefreshResult(&s.refreshFailStreak, "localdata:refresh", "board refresh (two-lane)", boardErr)
+	} else {
+		s.refreshFailStreak.Store(0)
+	}
+
+	// Lane 2B: Sharded /futures/data/* + parallel OKX Rubik + telemetry.
+	flowErr := lane1Err
+	if flowState != nil {
+		flowErr = s.runFlowLane2AndFinalize(ctx, flowState)
+	}
+	if flowErr != nil {
+		log.Printf("⚠️ local flow stats: refresh failed (last good flow data keeps serving): %v", flowErr)
+		s.noteRefreshResult(&s.flowFailStreak, "localdata:refresh_flow", "flow refresh (two-lane)", flowErr)
+	} else {
+		s.flowFailStreak.Store(0)
+	}
+}
+
+func (s *Service) finishSnapshotOIAndPool(ctx context.Context, now time.Time, batch []SymbolSnapshot) error {
+	if err := s.fetcher.PopulateOpenInterest(ctx, batch); err != nil {
+		return err
+	}
+	s.setLastSnapshotBatch(batch)
+	rows := snapshotRowsFromBatch(batch)
+	if updater, ok := s.store.(snapshotOIUpdater); ok {
+		s.storeWriteMu.Lock()
+		err := updater.UpdateSnapshotOI(now, rows)
+		s.storeWriteMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+
+	priceDelta1h, oiDelta1h := s.deriveHourDeltas(now, batch)
+	scored := ScoreSnapshots(batch, priceDelta1h, oiDelta1h, s.cfg.Score)
+	entries := s.buildPool(now, batch, scored)
+	s.storeWriteMu.Lock()
+	err := s.store.SavePool(entries)
+	s.storeWriteMu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	if s.cfg.HourlyArchiveEnabled {
+		s.maybeRollupAndPrune(now)
+	} else {
+		s.storeWriteMu.Lock()
+		pruneErr := s.store.PruneMarketData(now.Add(-s.cfg.Retention))
+		s.storeWriteMu.Unlock()
+		if pruneErr != nil {
+			log.Printf("⚠️ local market data: prune failed: %v", pruneErr)
+		}
+	}
+	log.Printf("✓ local market data: snapshot %d symbols, AI500 board %d coins", len(batch), len(entries))
+	return nil
 }
 
 // localdataAlertThreshold is the consecutive-failure count at which a
@@ -287,7 +443,7 @@ func (s *Service) noteRefreshResult(streak *atomic.Int64, dedupKey, leg string, 
 // batch, persist it, derive ~1h deltas from history, score the universe,
 // and persist the new AI500 pool with tenure carry-forward.
 func (s *Service) RefreshOnce(ctx context.Context) error {
-	now := time.Now().UTC()
+	now := s.nowUTC()
 	if err := s.fetcher.effectiveGate().CheckLocaldata(now); err != nil {
 		if binancegate.Is418(err) {
 			s.fetcher.effectiveGate().LogSkipped418CycleOnce(s.cycleCounter.Load()+1, now)
@@ -393,8 +549,10 @@ func (s *Service) deriveHourDeltas(now time.Time, batch []SymbolSnapshot) (price
 	if err != nil || len(prev) == 0 {
 		return nil, nil
 	}
-	if batchTime(prev).Equal(now) || time.Since(batchTime(prev)) < 30*time.Minute {
-		// No genuinely older batch yet (cold start): deltas would be noise.
+	age := now.Sub(batchTime(prev))
+	if batchTime(prev).Equal(now) || age < 30*time.Minute || age > 90*time.Minute {
+		// No genuinely older batch yet (cold start) or stale outage gap (>90m):
+		// deltas would be noise or mislabeled as 1h.
 		return nil, nil
 	}
 	prevIdx := snapshotIndex(prev)

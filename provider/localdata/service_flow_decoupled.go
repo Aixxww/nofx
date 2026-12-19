@@ -109,16 +109,38 @@ func (s *Service) saveFlowStatsLocked(rows []store.FlowStatsSnapshot, cols []str
 	return s.store.SaveFlowStats(rows, cols)
 }
 
+type decoupledFlowRunState struct {
+	mode              FlowUniverseMode
+	cycleStart        time.Time
+	batch             []SymbolSnapshot
+	poolSymbols       []string
+	upd               FlowUniverseUpdate
+	activeSymbols     []string
+	plans             []symbolFlowPlan
+	officialScheduled int
+	binanceRows       int
+	firstBinanceErr   error
+	abortedByCooldown bool
+	wsStats           WSBucketFlushStats
+}
+
 // refreshFlowDecoupled executes Phase 1 (shadow) or Phase 2 (decoupled) flow
-// collection:
-//   - Updates FlowUniverseManager ($10M enter / $7M 3x debounce + 6h tenure exit, [80, 220])
-//   - Subscribes AggTradeCollector to active symbols with per-symbol coverage
-//   - Polls unsharded 5m klines for 100% of active symbols + K=3 FNV-1a sharded
-//     /futures/data/* (unsharded for Top-50 pool in shadow mode) + <=25/cycle warm backfills
-//   - Runs OKX Rubik in parallel with 240s timeout, limit=15/75, and 24h "51001" negative cache
-//   - Flushes 25-symbol SQLite micro-batches with disjoint writer column sets
-//   - Emits true-zero (0.0, bucket_complete=true) and partial WS bucket rows per §6.1
+// collection in two lanes:
+//   - Lane 1 (fast): updates FlowUniverse, subscribes WS collector, flushes
+//     aggTrade WS buckets, and polls+flushes unsharded 5m klines across 100%
+//     of active symbols.
+//   - Lane 2: polls K=3 FNV-1a sharded /futures/data/* (unsharded for Top-50
+//     pool in shadow mode) + <=25/cycle warm backfills and parallel OKX Rubik
+//     with 240s timeout, then saves FlowUniverse state and emits telemetry.
 func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMode) error {
+	state, err := s.prepareAndRunFlowLane1(ctx, mode)
+	if state == nil {
+		return err
+	}
+	return s.runFlowLane2AndFinalize(ctx, state)
+}
+
+func (s *Service) prepareAndRunFlowLane1(ctx context.Context, mode FlowUniverseMode) (*decoupledFlowRunState, error) {
 	cycleStart := s.nowUTC()
 	cycleID := s.cycleCounter.Add(1)
 
@@ -134,7 +156,7 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 			WSFlush:           wsStats,
 			CycleDurationMs:   s.nowUTC().Sub(cycleStart).Milliseconds(),
 		})
-		return err
+		return nil, err
 	}
 
 	s.ensureUniverseLoaded()
@@ -149,7 +171,7 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 	if mode == FlowUniverseModeShadow {
 		poolEntries, err := s.store.LatestPool()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, e := range poolEntries {
 			if !inPool[e.Symbol] {
@@ -179,7 +201,7 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 		}
 	}
 	if len(activeSet) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	activeSymbols := make([]string, 0, len(activeSet))
@@ -272,204 +294,239 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 		})
 	}
 
-	var (
-		wg                sync.WaitGroup
-		binanceRows       int
-		okxRows           int
-		warmDoneCount     int
-		firstBinanceErr   error
-		abortedByCooldown bool
-	)
+	state := &decoupledFlowRunState{
+		mode:              mode,
+		cycleStart:        cycleStart,
+		batch:             batch,
+		poolSymbols:       poolSymbols,
+		upd:               upd,
+		activeSymbols:     activeSymbols,
+		plans:             plans,
+		officialScheduled: officialScheduled,
+	}
 
-	// Goroutine B: Parallel OKX Rubik leg with 240s timeout and 24h "51001" cache (§4.2 #4).
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		okxCtx, cancel := context.WithTimeout(ctx, okxParallelTimeout)
-		defer cancel()
+	// Lane 1A: Flush already-closed aggTrade WS buckets immediately after boundary.
+	state.wsStats = s.flushDecoupledBuckets(s.nowUTC())
 
-		var batchRows []store.FlowStatsSnapshot
-		bufferedSyms := 0
-		flushOKX := func() {
-			if len(batchRows) == 0 {
-				bufferedSyms = 0
-				return
-			}
-			if err := s.saveFlowStatsLocked(batchRows, store.FlowStatsOfficialColumns); err != nil {
-				log.Printf("⚠️ local flow stats: OKX batch save (%d rows): %v", len(batchRows), err)
-			} else {
-				okxRows += len(batchRows)
-			}
-			batchRows = batchRows[:0]
+	// Lane 1B: Unsharded 5m /fapi/v1/klines order-flow leg for ALL active symbols
+	// before any slow per-symbol /futures/data/* or openInterest calls.
+	var computedRows []store.FlowStatsSnapshot
+	bufferedSyms := 0
+	flushComputed := func() {
+		if len(computedRows) == 0 {
 			bufferedSyms = 0
+			return
 		}
-
-		for _, plan := range plans {
-			if !plan.pollOfficial {
-				continue
+		if err := s.saveFlowStatsLocked(computedRows, store.FlowStatsComputedColumns); err != nil {
+			log.Printf("⚠️ local flow stats: binance computed batch save: %v", err)
+			if state.firstBinanceErr == nil {
+				state.firstBinanceErr = err
 			}
-			if okxCtx.Err() != nil {
+		} else {
+			state.binanceRows += len(computedRows)
+		}
+		computedRows = computedRows[:0]
+		bufferedSyms = 0
+	}
+
+	for _, plan := range state.plans {
+		if ctx.Err() != nil {
+			state.firstBinanceErr = ctx.Err()
+			break
+		}
+		if err := s.fetcher.effectiveGate().CheckLocaldata(s.nowUTC()); err != nil {
+			state.abortedByCooldown = true
+			state.firstBinanceErr = err
+			break
+		}
+		// Pass wall-clock UTC fetch time (not frozen cycleStart) so newly closed
+		// [XX:55, HH:00) 5m candles are never discarded across 5m boundaries.
+		klines, err := s.fetcher.fetchKlineFlow(ctx, plan.symbol, plan.klineLimit, s.nowUTC(), s.nowUTC)
+		if err != nil {
+			if binancegate.IsCooldown(err) {
+				state.abortedByCooldown = true
+				state.firstBinanceErr = err
 				break
 			}
-			cutoff := cycleStart.Add(-time.Duration(plan.officialLimit+2) * 5 * time.Minute)
-			points, skippedUnlisted, err := s.okx.FetchFlowStatsWithLimit(okxCtx, plan.symbol, plan.officialLimit, cutoff)
-			if err != nil {
+			log.Printf("⚠️ local flow stats: %s kline flow: %v", plan.symbol, err)
+			if state.firstBinanceErr == nil {
+				state.firstBinanceErr = err
+			}
+		} else if len(klines) > 0 {
+			anchor := s.resolveContiguousCVDAnchor("binance", plan.symbol, klines[0].Ts)
+			cvds := AssignCVD(klines, anchor)
+			for i, kp := range klines {
+				net := kp.NetFlow
+				cvd := cvds[i]
+				computedRows = append(computedRows, store.FlowStatsSnapshot{
+					Exchange:     "binance",
+					Symbol:       plan.symbol,
+					Ts:           kp.Ts.Unix(),
+					NetFlowQuote: &net,
+					CVDQuote:     &cvd,
+				})
+			}
+		}
+		bufferedSyms++
+		if bufferedSyms >= flowSaveSymbolBatchSize {
+			flushComputed()
+		}
+	}
+	flushComputed()
+	return state, state.firstBinanceErr
+}
+
+func (s *Service) runFlowLane2AndFinalize(ctx context.Context, state *decoupledFlowRunState) error {
+	var (
+		wg            sync.WaitGroup
+		okxRows       int
+		warmDoneCount int
+	)
+
+	if !state.abortedByCooldown && ctx.Err() == nil {
+		// Goroutine B: Parallel OKX Rubik leg with 240s timeout and 24h "51001" cache (§4.2 #4).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			okxCtx, cancel := context.WithTimeout(ctx, okxParallelTimeout)
+			defer cancel()
+
+			var batchRows []store.FlowStatsSnapshot
+			bufferedSyms := 0
+			flushOKX := func() {
+				if len(batchRows) == 0 {
+					bufferedSyms = 0
+					return
+				}
+				if err := s.saveFlowStatsLocked(batchRows, store.FlowStatsOfficialColumns); err != nil {
+					log.Printf("⚠️ local flow stats: OKX batch save (%d rows): %v", len(batchRows), err)
+				} else {
+					okxRows += len(batchRows)
+				}
+				batchRows = batchRows[:0]
+				bufferedSyms = 0
+			}
+
+			for _, plan := range state.plans {
+				if !plan.pollOfficial {
+					continue
+				}
 				if okxCtx.Err() != nil {
 					break
 				}
-				log.Printf("⚠️ local flow stats: OKX leg %s: %v", plan.symbol, err)
-				continue
+				cutoff := state.cycleStart.Add(-time.Duration(plan.officialLimit+2) * 5 * time.Minute)
+				points, skippedUnlisted, err := s.okx.FetchFlowStatsWithLimit(okxCtx, plan.symbol, plan.officialLimit, cutoff)
+				if err != nil {
+					if okxCtx.Err() != nil {
+						break
+					}
+					log.Printf("⚠️ local flow stats: OKX leg %s: %v", plan.symbol, err)
+					continue
+				}
+				if skippedUnlisted || len(points) == 0 {
+					continue
+				}
+				for _, p := range points {
+					batchRows = append(batchRows, flowRow("okx", plan.symbol, p))
+				}
+				bufferedSyms++
+				if bufferedSyms >= flowSaveSymbolBatchSize {
+					flushOKX()
+				}
 			}
-			if skippedUnlisted || len(points) == 0 {
-				continue
-			}
-			for _, p := range points {
-				batchRows = append(batchRows, flowRow("okx", plan.symbol, p))
-			}
-			bufferedSyms++
-			if bufferedSyms >= flowSaveSymbolBatchSize {
-				flushOKX()
-			}
-		}
-		flushOKX()
-	}()
+			flushOKX()
+		}()
 
-	// Goroutine A (run inline alongside OKX goroutine): Binance /futures/data/* + unsharded 5m klines.
-	func() {
+		// Goroutine A (inline): K=3 sharded Binance /futures/data/* official legs.
 		var (
 			officialFullRows []store.FlowStatsSnapshot
 			officialCoreRows []store.FlowStatsSnapshot
-			computedRows     []store.FlowStatsSnapshot
 			bufferedSyms     int
 		)
-		flushBinance := func() {
+		flushOfficial := func() {
 			if len(officialFullRows) > 0 {
 				if err := s.saveFlowStatsLocked(officialFullRows, store.FlowStatsOfficialColumns); err != nil {
 					log.Printf("⚠️ local flow stats: binance official batch save: %v", err)
-					if firstBinanceErr == nil {
-						firstBinanceErr = err
+					if state.firstBinanceErr == nil {
+						state.firstBinanceErr = err
 					}
 				} else {
-					binanceRows += len(officialFullRows)
+					state.binanceRows += len(officialFullRows)
 				}
 				officialFullRows = officialFullRows[:0]
 			}
 			if len(officialCoreRows) > 0 {
 				if err := s.saveFlowStatsLocked(officialCoreRows, store.FlowStatsCoreOfficialColumns); err != nil {
 					log.Printf("⚠️ local flow stats: binance core official batch save: %v", err)
-					if firstBinanceErr == nil {
-						firstBinanceErr = err
+					if state.firstBinanceErr == nil {
+						state.firstBinanceErr = err
 					}
 				} else {
-					binanceRows += len(officialCoreRows)
+					state.binanceRows += len(officialCoreRows)
 				}
 				officialCoreRows = officialCoreRows[:0]
-			}
-			if len(computedRows) > 0 {
-				if err := s.saveFlowStatsLocked(computedRows, store.FlowStatsComputedColumns); err != nil {
-					log.Printf("⚠️ local flow stats: binance computed batch save: %v", err)
-					if firstBinanceErr == nil {
-						firstBinanceErr = err
-					}
-				} else {
-					binanceRows += len(computedRows)
-				}
-				computedRows = computedRows[:0]
 			}
 			bufferedSyms = 0
 		}
 
-		coldBurst := len(upd.Added) > displayLegShedEntrantBurst
-		oddShardCycle := upd.Cycle%2 == 1
+		coldBurst := len(state.upd.Added) > displayLegShedEntrantBurst
+		oddShardCycle := state.upd.Cycle%2 == 1
 
-		for _, plan := range plans {
+		for _, plan := range state.plans {
+			if !plan.pollOfficial {
+				continue
+			}
 			if ctx.Err() != nil {
-				firstBinanceErr = ctx.Err()
+				state.firstBinanceErr = ctx.Err()
 				break
 			}
-			if err := s.fetcher.effectiveGate().CheckLocaldata(time.Now().UTC()); err != nil {
-				abortedByCooldown = true
-				firstBinanceErr = err
+			if err := s.fetcher.effectiveGate().CheckLocaldata(s.nowUTC()); err != nil {
+				state.abortedByCooldown = true
+				state.firstBinanceErr = err
 				break
 			}
 
-			// 1. Official /futures/data/* leg (when scheduled on shard, pool, or warm batch).
-			if plan.pollOfficial {
-				skipDisplay := oddShardCycle && (coldBurst || time.Since(cycleStart) > displayLegShedElapsedThreshold)
-				points, err := s.fetcher.FetchFlowStatsWithOptions(ctx, plan.symbol, plan.officialLimit, skipDisplay)
-				if err != nil {
-					if binancegate.IsCooldown(err) {
-						abortedByCooldown = true
-						firstBinanceErr = err
-						break
-					}
-					log.Printf("⚠️ local flow stats: %s official stats: %v", plan.symbol, err)
-					if firstBinanceErr == nil {
-						firstBinanceErr = err
-					}
-					if plan.isWarmTarget {
-						s.universe.RecordWarmBackfillFailure(plan.symbol)
-					}
-					// Do NOT skip FetchKlineFlow below: /fapi/v1/klines runs on an
-					// independent 2,400 wt/min quota (§2.1 #4, §6.4).
-				} else {
-					for _, p := range points {
-						r := flowRow("binance", plan.symbol, p)
-						if skipDisplay {
-							officialCoreRows = append(officialCoreRows, r)
-						} else {
-							officialFullRows = append(officialFullRows, r)
-						}
-					}
-					s.universe.MarkOfficialPolled(plan.symbol, cycleStart, plan.isWarmTarget)
-					if plan.isWarmTarget {
-						warmDoneCount++
-					}
-				}
-			}
-
-			// 2. Unsharded 5m kline order-flow leg for ALL active symbols.
-			// Pass wall-clock UTC fetch time (not frozen cycleStart) so newly closed
-			// [XX:55, HH:00) 5m candles are never discarded across 5m boundaries.
-			klines, err := s.fetcher.FetchKlineFlow(ctx, plan.symbol, plan.klineLimit, s.nowUTC())
+			skipDisplay := oddShardCycle && (coldBurst || time.Since(state.cycleStart) > displayLegShedElapsedThreshold)
+			points, err := s.fetcher.FetchFlowStatsWithOptions(ctx, plan.symbol, plan.officialLimit, skipDisplay)
 			if err != nil {
 				if binancegate.IsCooldown(err) {
-					abortedByCooldown = true
-					firstBinanceErr = err
+					state.abortedByCooldown = true
+					state.firstBinanceErr = err
 					break
 				}
-				log.Printf("⚠️ local flow stats: %s kline flow: %v", plan.symbol, err)
-				if firstBinanceErr == nil {
-					firstBinanceErr = err
+				log.Printf("⚠️ local flow stats: %s official stats: %v", plan.symbol, err)
+				if state.firstBinanceErr == nil {
+					state.firstBinanceErr = err
 				}
-			} else if len(klines) > 0 {
-				anchor := s.resolveContiguousCVDAnchor("binance", plan.symbol, klines[0].Ts)
-				cvds := AssignCVD(klines, anchor)
-				for i, kp := range klines {
-					net := kp.NetFlow
-					cvd := cvds[i]
-					computedRows = append(computedRows, store.FlowStatsSnapshot{
-						Exchange:     "binance",
-						Symbol:       plan.symbol,
-						Ts:           kp.Ts.Unix(),
-						NetFlowQuote: &net,
-						CVDQuote:     &cvd,
-					})
+				if plan.isWarmTarget {
+					s.universe.RecordWarmBackfillFailure(plan.symbol)
+				}
+			} else {
+				for _, p := range points {
+					r := flowRow("binance", plan.symbol, p)
+					if skipDisplay {
+						officialCoreRows = append(officialCoreRows, r)
+					} else {
+						officialFullRows = append(officialFullRows, r)
+					}
+				}
+				s.universe.MarkOfficialPolled(plan.symbol, state.cycleStart, plan.isWarmTarget)
+				if plan.isWarmTarget {
+					warmDoneCount++
 				}
 			}
 
 			bufferedSyms++
 			if bufferedSyms >= flowSaveSymbolBatchSize {
-				flushBinance()
+				flushOfficial()
 			}
 		}
-		flushBinance()
-	}()
-
-	wg.Wait()
+		flushOfficial()
+		wg.Wait()
+	}
 
 	// Persist updated FlowUniverse tenure, debounce, and remaining warm-backfill flags.
-	if cfgStore, ok := s.store.(SystemConfigStore); ok && len(batch) > 0 {
+	if cfgStore, ok := s.store.(SystemConfigStore); ok && len(state.batch) > 0 {
 		s.storeWriteMu.Lock()
 		err := s.universe.SaveToStore(cfgStore)
 		s.storeWriteMu.Unlock()
@@ -478,34 +535,40 @@ func (s *Service) refreshFlowDecoupled(ctx context.Context, mode FlowUniverseMod
 		}
 	}
 
-	wsStats := s.flushDecoupledBuckets(s.nowUTC())
+	// Drain any buckets that closed during Lane 2 as well.
+	lateWS := s.flushDecoupledBuckets(s.nowUTC())
+	wsStats := state.wsStats
+	wsStats.TotalRows += lateWS.TotalRows
+	wsStats.CompleteRows += lateWS.CompleteRows
+	wsStats.ZeroTradeComplete += lateWS.ZeroTradeComplete
+	wsStats.PartialRows += lateWS.PartialRows
 
-	evalSyms := upd.Active
+	evalSyms := state.upd.Active
 	if len(evalSyms) == 0 {
-		evalSyms = activeSymbols
+		evalSyms = state.activeSymbols
 	}
 	s.emitFlowTelemetry(s.nowUTC(), evalSyms, FlowCycleTelemetry{
-		Mode:              mode,
-		Cycle:             upd.Cycle + 1,
-		ShardIndex:        upd.ShardIndex,
-		PoolSymbols:       len(poolSymbols),
-		UniverseSymbols:   len(upd.Active),
-		ActiveSymbols:     len(activeSymbols),
-		OfficialPolled:    officialScheduled,
+		Mode:              state.mode,
+		Cycle:             state.upd.Cycle + 1,
+		ShardIndex:        state.upd.ShardIndex,
+		PoolSymbols:       len(state.poolSymbols),
+		UniverseSymbols:   len(state.upd.Active),
+		ActiveSymbols:     len(state.activeSymbols),
+		OfficialPolled:    state.officialScheduled,
 		WarmBackfillsDone: warmDoneCount,
-		WarmPending:       max(0, upd.PendingWarmBackfills-warmDoneCount),
-		AbortedByCooldown: abortedByCooldown,
-		BinanceRows:       binanceRows,
+		WarmPending:       max(0, state.upd.PendingWarmBackfills-warmDoneCount),
+		AbortedByCooldown: state.abortedByCooldown,
+		BinanceRows:       state.binanceRows,
 		OKXRows:           okxRows,
 		WSFlush:           wsStats,
-		CycleDurationMs:   time.Since(cycleStart).Milliseconds(),
+		CycleDurationMs:   s.nowUTC().Sub(state.cycleStart).Milliseconds(),
 	})
 
-	if abortedByCooldown && firstBinanceErr != nil {
-		return firstBinanceErr
+	if state.abortedByCooldown && state.firstBinanceErr != nil {
+		return state.firstBinanceErr
 	}
-	if binanceRows == 0 && firstBinanceErr != nil {
-		return firstBinanceErr
+	if state.binanceRows == 0 && state.firstBinanceErr != nil {
+		return state.firstBinanceErr
 	}
 	return nil
 }
@@ -561,7 +624,7 @@ func (s *Service) flushDecoupledBuckets(now time.Time) WSBucketFlushStats {
 		bEnd := bStart.Add(5 * time.Minute)
 		seen[bucketKey{symbol: b.Symbol, start: bStart}] = true
 
-		complete := cov.CoversSymbol(b.Symbol, bStart, bEnd)
+		complete := cov.CoversSymbolInOrder(b.Symbol, bStart, bEnd, b.FirstTrade, b.InOrder)
 		quoteVol, takerBuy := b.QuoteVolume, b.TakerBuyQuote
 		netSmall, netMid, netLarge := b.NetSmall, b.NetMid, b.NetLarge
 		rows = append(rows, store.FlowStatsSnapshot{

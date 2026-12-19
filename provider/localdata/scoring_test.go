@@ -1,8 +1,11 @@
 package localdata
 
 import (
+	"math"
 	"testing"
 	"time"
+
+	"nofx/store"
 )
 
 func snap(symbol string, price, changePct, quoteVol, high, low float64) SymbolSnapshot {
@@ -170,5 +173,94 @@ func TestScoreSnapshotsPoolTruncation(t *testing.T) {
 	scored := ScoreSnapshots(universe, nil, nil, cfg)
 	if len(scored) != 2 || scored[0].Symbol != "AAAUSDT" || scored[1].Symbol != "BBBUSDT" {
 		t.Fatalf("pool truncation wrong: %+v", scored)
+	}
+}
+
+func TestDeriveRoundDeltasRejects4hOutageGapAndWeightedScoreNeutralOnNilOI(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+
+	// 1. deriveRoundDeltas must reject a 4h outage gap (> 90m) rather than
+	// mislabeling a 4h move as "1h", while accepting [30m, 90m].
+	prev4h := []store.MarketSnapshot{batchRow(t0, "BTCUSDT", 100, 0, 1000)}
+	round := []store.MarketSnapshot{batchRow(t0.Add(4*time.Hour), "BTCUSDT", 120, 20, 1500)}
+	if p, oi := deriveRoundDeltas(round, prev4h); p != nil || oi != nil {
+		t.Fatalf("4h gap must yield nil/nil deltas, got price=%v oi=%v", p, oi)
+	}
+	prev91m := []store.MarketSnapshot{batchRow(t0.Add(4*time.Hour-91*time.Minute), "BTCUSDT", 100, 0, 1000)}
+	if p, oi := deriveRoundDeltas(round, prev91m); p != nil || oi != nil {
+		t.Fatalf("91m gap must yield nil/nil deltas, got price=%v oi=%v", p, oi)
+	}
+	prev60m := []store.MarketSnapshot{batchRow(t0.Add(3*time.Hour), "BTCUSDT", 100, 0, 1000)}
+	if p, oi := deriveRoundDeltas(round, prev60m); math.Abs(p["BTCUSDT"]-20) > 1e-9 || math.Abs(oi["BTCUSDT"]-50) > 1e-9 {
+		t.Fatalf("60m comparison wrong: price=%v oi=%v", p, oi)
+	}
+
+	// 2. SelectAI500Coins rejects LatestSnapshots() older than 15m.
+	now := t0.Add(4*time.Hour + 16*time.Minute)
+	p := NewProvider(&fakeRepo{batches: [][]store.MarketSnapshot{prev60m, round}})
+	p.nowFunc = func() time.Time { return now }
+	if staleSel, err := p.SelectAI500Coins(SelectionParams{}, 10); err != nil || len(staleSel) != 0 {
+		t.Fatalf("expected empty board for >15m stale snapshots, got len=%d err=%v", len(staleSel), err)
+	}
+
+	// 3. weightedScore imputes neutral 0.50 percentile when f.oiDelta1h == nil
+	// so unsampled #81+ coins match median-OI sampled coins and never outrank
+	// identical above-median OI coins via weight-renormalization boost.
+	oiVal := 20_000_000.0
+	mkCoin := func(sym string, changePct float64, sampled bool) SymbolSnapshot {
+		s := snap(sym, 100, changePct, 100_000_000, 105, 95)
+		if sampled {
+			s.OpenInterestVal = &oiVal
+		}
+		return s
+	}
+	universe := []SymbolSnapshot{
+		mkCoin("SAMPLEDHIGHUSDT", 10, true),  // OI +20% (pct 1.0)
+		mkCoin("SAMPLEDMEDUSDT", 10, true),   // OI +5%  (pct 2/3 -> wait: let's test 3 sampled + 1 unsampled)
+		mkCoin("SAMPLEDLOWUSDT", 10, true),   // OI -5%  (pct 1/3)
+		mkCoin("UNSAMPLEDUSDT", 10, false),   // OI nil  -> neutral 0.50
+		mkCoin("NEGATIVEDIRUSDT", -10, true), // negative 24h momentum -> DirectionBoth Side="short"
+	}
+	// With 4 sampled OI coins (-5%, 0%, +5%, +20%), let's make SAMPLEDMED sit between 0% and +5% or
+	// compare exact weightedScore math: 3 sampled (-5%=1/3, +5%=2/3, +20%=1.0) vs UNSAMPLED=0.50.
+	oiDelta := map[string]float64{
+		"SAMPLEDHIGHUSDT": 20,
+		"SAMPLEDMEDUSDT":  5,
+		"SAMPLEDLOWUSDT":  -5,
+		"NEGATIVEDIRUSDT": -10,
+	}
+	scored := ScoreSnapshots(universe, nil, oiDelta, DefaultScoreConfig)
+	scoreBySym := make(map[string]float64, len(scored))
+	for _, c := range scored {
+		scoreBySym[c.Symbol] = c.Score
+	}
+	if !(scoreBySym["SAMPLEDHIGHUSDT"] > scoreBySym["UNSAMPLEDUSDT"]) {
+		t.Fatalf("unsampled coin (%v) must not outrank identical-momentum high-OI sampled coin (%v)",
+			scoreBySym["UNSAMPLEDUSDT"], scoreBySym["SAMPLEDHIGHUSDT"])
+	}
+	// Also verify exact neutral 0.50 imputation via weightedScore directly:
+	fNil := symbolFeatures{symbol: "NIL", liquidity: 8, momentum24h: 10, volatility: 5, oiDelta1h: nil}
+	fMed := symbolFeatures{symbol: "MED", liquidity: 8, momentum24h: 10, volatility: 5, oiDelta1h: new(float64)}
+	pcts := factorPcts{
+		liq:   []float64{0.8, 0.8},
+		mom24: []float64{0.7, 0.7},
+		vol:   []float64{0.6, 0.6},
+		mom1h: []float64{0.0, 0.0},
+		oi:    []float64{0.0, 0.50},
+	}
+	sNil, okNil := weightedScore(fNil, pcts, 0, DefaultScoreWeights)
+	sMed, okMed := weightedScore(fMed, pcts, 1, DefaultScoreWeights)
+	if !okNil || !okMed || math.Abs(sNil-sMed) > 1e-9 {
+		t.Fatalf("nil OI score (%v) must equal median 0.50 OI score (%v)", sNil, sMed)
+	}
+
+	// 4. Non-funnel DirectionBoth derives Side from sign of mom24Raw.
+	freshSel := SelectFromSnapshots(universe, nil, oiDelta, SelectionParams{Direction: DirectionBoth}, 10)
+	sideBySym := make(map[string]string, len(freshSel))
+	for _, c := range freshSel {
+		sideBySym[c.Symbol] = c.Side
+	}
+	if sideBySym["SAMPLEDHIGHUSDT"] != "long" || sideBySym["NEGATIVEDIRUSDT"] != "short" {
+		t.Fatalf("DirectionBoth sides wrong: %+v", sideBySym)
 	}
 }
