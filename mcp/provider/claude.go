@@ -72,8 +72,8 @@ func (c *ClaudeClient) SetAPIKey(apiKey, customURL, customModel string) {
 		c.Log.Infof("🔧 [MCP] Claude API Key: %s...%s", apiKey[:4], apiKey[len(apiKey)-4:])
 	}
 	if customURL != "" {
-		c.BaseURL = customURL
-		c.Log.Infof("🔧 [MCP] Claude BaseURL: %s", customURL)
+		c.ApplyCustomAPIURL(customURL)
+		c.Log.Infof("🔧 [MCP] Claude BaseURL: %s (UseFullURL=%v)", c.BaseURL, c.UseFullURL)
 	}
 	if customModel != "" {
 		c.Model = customModel
@@ -87,9 +87,22 @@ func (c *ClaudeClient) SetAuthHeader(h http.Header) {
 	h.Set("anthropic-version", "2023-06-01")
 }
 
-// BuildUrl targets /messages instead of /chat/completions.
+// BuildUrl targets /messages instead of /chat/completions unless UseFullURL is set.
 func (c *ClaudeClient) BuildUrl() string {
+	if c.UseFullURL {
+		return c.BaseURL
+	}
 	return fmt.Sprintf("%s/messages", c.BaseURL)
+}
+
+func cachedSystemBlocks(systemPrompt string) []map[string]any {
+	return []map[string]any{
+		{
+			"type":          "text",
+			"text":          systemPrompt,
+			"cache_control": map[string]string{"type": "ephemeral"},
+		},
+	}
 }
 
 func (c *ClaudeClient) effectiveMaxTokens(override *int) int {
@@ -105,14 +118,17 @@ func (c *ClaudeClient) effectiveMaxTokens(override *int) int {
 // BuildMCPRequestBody builds the Anthropic wire format for the simple
 // CallWithMessages path (no tool support).
 func (c *ClaudeClient) BuildMCPRequestBody(systemPrompt, userPrompt string) map[string]any {
-	return map[string]any{
+	body := map[string]any{
 		"model":      c.Model,
 		"max_tokens": c.effectiveMaxTokens(nil),
-		"system":     systemPrompt,
 		"messages": []map[string]string{
 			{"role": "user", "content": userPrompt},
 		},
 	}
+	if systemPrompt != "" {
+		body["system"] = cachedSystemBlocks(systemPrompt)
+	}
+	return body
 }
 
 // BuildRequestBodyFromRequest converts a *Request into the Anthropic Messages
@@ -146,8 +162,10 @@ func (c *ClaudeClient) BuildRequestBodyFromRequest(req *mcp.Request) map[string]
 	body := map[string]any{
 		"model":      req.Model,
 		"max_tokens": c.effectiveMaxTokens(req.MaxTokens),
-		"system":     systemPrompt,
 		"messages":   anthropicMsgs,
+	}
+	if systemPrompt != "" {
+		body["system"] = cachedSystemBlocks(systemPrompt)
 	}
 
 	if len(anthropicTools) > 0 {
@@ -240,7 +258,7 @@ func (c *ClaudeClient) ParseMCPResponse(body []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return r.Content, nil
+	return mcp.FormatContentWithReasoning(r.Content, r.ReasoningContent), nil
 }
 
 // ParseMCPResponseFull extracts both text and tool calls from an Anthropic

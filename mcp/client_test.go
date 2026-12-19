@@ -658,3 +658,98 @@ func TestMCPClient_VendorPrefixedReasoningModelTruncationAndClearsStaleUsage(t *
 		}
 	})
 }
+
+func TestParseMCPResponseAndSSE_PreservesReasoningContentAsCoT(t *testing.T) {
+	c := NewClient(WithAPIKey("test-key"), WithMaxTokens(8192)).(*Client)
+
+	t.Run("ParseMCPResponse prepends <reasoning> block when ReasoningContent is set and content lacks one", func(t *testing.T) {
+		body := []byte(`{
+			"choices": [{
+				"finish_reason": "stop",
+				"message": {
+					"reasoning_content": "  Step 1: check trend.\nStep 2: verify OI.  ",
+					"content": "<decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\"}]</decision>"
+				}
+			}]
+		}`)
+		got, err := c.ParseMCPResponse(body)
+		if err != nil {
+			t.Fatalf("ParseMCPResponse failed: %v", err)
+		}
+		want := "<reasoning>\nStep 1: check trend.\nStep 2: verify OI.\n</reasoning>\n<decision>[{\"symbol\":\"BTCUSDT\",\"action\":\"wait\"}]</decision>"
+		if got != want {
+			t.Fatalf("ParseMCPResponse = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("ParseMCPResponse does not duplicate <reasoning> if Content already contains it", func(t *testing.T) {
+		body := []byte(`{
+			"choices": [{
+				"finish_reason": "stop",
+				"message": {
+					"reasoning_content": "internal thought",
+					"content": "<reasoning>explicit trace</reasoning>\n<decision>[]</decision>"
+				}
+			}]
+		}`)
+		got, err := c.ParseMCPResponse(body)
+		if err != nil {
+			t.Fatalf("ParseMCPResponse failed: %v", err)
+		}
+		if strings.Count(got, "<reasoning>") != 1 {
+			t.Fatalf("expected single <reasoning> block, got %q", got)
+		}
+		if got != "<reasoning>explicit trace</reasoning>\n<decision>[]</decision>" {
+			t.Fatalf("unexpected content: %q", got)
+		}
+	})
+
+	t.Run("ParseSSEStream accumulates delta.reasoning_content and wraps as <reasoning> CoT", func(t *testing.T) {
+		sse := strings.Join([]string{
+			`data: {"choices":[{"delta":{"reasoning_content":"  first thought "}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"reasoning_content":"second thought  "}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"<decision>"}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"[]</decision>"},"finish_reason":"stop"}]}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n")
+
+		var chunks []string
+		got, _, err := ParseSSEStream(strings.NewReader(sse), func(s string) {
+			chunks = append(chunks, s)
+		}, nil)
+		if err != nil {
+			t.Fatalf("ParseSSEStream failed: %v", err)
+		}
+		want := "<reasoning>\nfirst thought second thought\n</reasoning>\n<decision>[]</decision>"
+		if got != want {
+			t.Fatalf("ParseSSEStream = %q, want %q", got, want)
+		}
+		if len(chunks) != 4 || chunks[len(chunks)-1] != want {
+			t.Fatalf("unexpected streamed chunks: %+v", chunks)
+		}
+	})
+
+	t.Run("ParseSSEStream avoids duplicate <reasoning> if streamed content already includes it", func(t *testing.T) {
+		sse := strings.Join([]string{
+			`data: {"choices":[{"delta":{"reasoning_content":"hidden trace"}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"<reasoning>inline trace</reasoning><decision>[]</decision>"},"finish_reason":"stop"}]}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n")
+
+		got, _, err := ParseSSEStream(strings.NewReader(sse), nil, nil)
+		if err != nil {
+			t.Fatalf("ParseSSEStream failed: %v", err)
+		}
+		if strings.Count(got, "<reasoning>") != 1 {
+			t.Fatalf("expected single <reasoning> block, got %q", got)
+		}
+	})
+}

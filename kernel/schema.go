@@ -65,8 +65,8 @@ var DataDictionary = map[string]map[string]BilingualFieldDef{
 			NameZH:    "Total Equity",
 			NameEN:    "Total Equity",
 			Unit:      "USDT",
-			FormulaZH: "Available Balance + Unrealized PnL",
-			FormulaEN: "Available Balance + Unrealized PnL",
+			FormulaZH: "Wallet Balance (Available + Used Margin) + Unrealized PnL",
+			FormulaEN: "Wallet Balance (Available + Used Margin) + Unrealized PnL",
 			DescZH:    "Actual net value of the account, including unrealized P&L of all positions",
 			DescEN:    "Actual account value including all unrealized P&L from positions",
 		},
@@ -118,8 +118,8 @@ var DataDictionary = map[string]map[string]BilingualFieldDef{
 			NameZH:    "Realized PnL",
 			NameEN:    "Realized PnL",
 			Unit:      "USDT",
-			FormulaZH: "(Exit Price - Entry Price) / Entry Price × Leverage × Position Value",
-			FormulaEN: "(Exit Price - Entry Price) / Entry Price × Leverage × Position Value",
+			FormulaZH: "SideSign × (Exit Price - Entry Price) / Entry Price × Position Value (Long=+1, Short=-1)",
+			FormulaEN: "SideSign × (Exit Price - Entry Price) / Entry Price × Position Value (Long=+1, Short=-1)",
 			DescZH:    "Actual P&L of closed trades, including fees. Positive=profit, Negative=loss",
 			DescEN:    "Actual profit/loss of closed trades including fees. Positive=profit, Negative=loss",
 		},
@@ -127,8 +127,8 @@ var DataDictionary = map[string]map[string]BilingualFieldDef{
 			NameZH:    "PnL Percentage",
 			NameEN:    "PnL Percentage",
 			Unit:      "%",
-			FormulaZH: "(Exit - Entry) / Entry × Leverage × 100",
-			FormulaEN: "(Exit - Entry) / Entry × Leverage × 100",
+			FormulaZH: "SideSign × (Exit - Entry) / Entry × Leverage × 100 (Long=+1, Short=-1)",
+			FormulaEN: "SideSign × (Exit - Entry) / Entry × Leverage × 100 (Long=+1, Short=-1)",
 			DescZH:    "Return on a closed trade, +6.71% means 6.71% profit",
 			DescEN:    "Return on closed trade, +6.71% means 6.71% profit",
 		},
@@ -203,9 +203,9 @@ var DataDictionary = map[string]map[string]BilingualFieldDef{
 		"OI": {
 			NameZH: "Open Interest",
 			NameEN: "Open Interest",
-			Unit:   "USDT",
-			DescZH: "Total value of open contracts. Increasing OI = capital inflow, decreasing = outflow",
-			DescEN: "Total value of open contracts. Increasing OI = capital inflow, decreasing = outflow",
+			Unit:   "contracts (base asset; $ notional shown alongside)",
+			DescZH: "Total open contracts in base asset (with $ notional value). Increasing OI = capital inflow, decreasing = outflow",
+			DescEN: "Total open contracts in base asset (with $ notional value). Increasing OI = capital inflow, decreasing = outflow",
 		},
 		"OIChange": {
 			NameZH: "OI Change",
@@ -450,34 +450,36 @@ func GetSchemaPrompt(lang Language) string {
 	return getSchemaPromptEN()
 }
 
+var (
+	accountMetricKeys  = []string{"Equity", "Balance", "PnL", "Margin"}
+	tradeMetricKeys    = []string{"Entry", "Exit", "Profit", "PnL%", "HoldDuration"}
+	positionMetricKeys = []string{"UnrealizedPnL%", "PeakPnL%", "Drawdown", "Leverage", "Margin", "LiqPrice"}
+	marketDataKeys     = []string{"Volume", "OI", "OIChange"}
+)
+
+func formatSchemaDictionary(formatField func(string, BilingualFieldDef) string) string {
+	var prompt string
+	appendSection := func(heading string, keys []string, section map[string]BilingualFieldDef) {
+		prompt += heading
+		for _, key := range keys {
+			if field, ok := section[key]; ok {
+				prompt += formatField(key, field)
+			}
+		}
+	}
+
+	appendSection("### Account Metrics\n", accountMetricKeys, DataDictionary["AccountMetrics"])
+	appendSection("\n### Trade Metrics\n", tradeMetricKeys, DataDictionary["TradeMetrics"])
+	appendSection("\n### Position Metrics\n", positionMetricKeys, DataDictionary["PositionMetrics"])
+	appendSection("\n### Market Data\n", marketDataKeys, DataDictionary["MarketData"])
+	return prompt
+}
+
 // getSchemaPromptZH generates the Chinese prompt
 func getSchemaPromptZH() string {
 	prompt := "# 📖 Data Dictionary & Trading Rules\n\n"
 	prompt += "## 📊 Field Definitions\n\n"
-
-	// Account metrics
-	prompt += "### Account Metrics\n"
-	for key, field := range DataDictionary["AccountMetrics"] {
-		prompt += formatFieldDefZH(key, field)
-	}
-
-	// Trade metrics
-	prompt += "\n### Trade Metrics\n"
-	for key, field := range DataDictionary["TradeMetrics"] {
-		prompt += formatFieldDefZH(key, field)
-	}
-
-	// Position metrics
-	prompt += "\n### Position Metrics\n"
-	for key, field := range DataDictionary["PositionMetrics"] {
-		prompt += formatFieldDefZH(key, field)
-	}
-
-	// Market data
-	prompt += "\n### Market Data\n"
-	for key, field := range DataDictionary["MarketData"] {
-		prompt += formatFieldDefZH(key, field)
-	}
+	prompt += formatSchemaDictionary(formatFieldDefZH)
 
 	// OI interpretation
 	prompt += "\n## 💹 Open Interest (OI) Change Interpretation\n\n"
@@ -493,32 +495,9 @@ func getSchemaPromptZH() string {
 func getSchemaPromptEN() string {
 	prompt := "# 📖 Data Dictionary & Trading Rules\n\n"
 	prompt += "## 📊 Field Definitions\n\n"
+	prompt += formatSchemaDictionary(formatFieldDefEN)
 
-	// Account Metrics
-	prompt += "### Account Metrics\n"
-	for key, field := range DataDictionary["AccountMetrics"] {
-		prompt += formatFieldDefEN(key, field)
-	}
-
-	// Trade Metrics
-	prompt += "\n### Trade Metrics\n"
-	for key, field := range DataDictionary["TradeMetrics"] {
-		prompt += formatFieldDefEN(key, field)
-	}
-
-	// Position Metrics
-	prompt += "\n### Position Metrics\n"
-	for key, field := range DataDictionary["PositionMetrics"] {
-		prompt += formatFieldDefEN(key, field)
-	}
-
-	// Market Data
-	prompt += "\n### Market Data\n"
-	for key, field := range DataDictionary["MarketData"] {
-		prompt += formatFieldDefEN(key, field)
-	}
-
-	// OI Interpretation
+	// OI interpretation
 	prompt += "\n## 💹 Open Interest (OI) Change Interpretation\n\n"
 	prompt += "- **OI Up + Price Up**: " + OIInterpretation.OIUp_PriceUp.EN + "\n"
 	prompt += "- **OI Up + Price Down**: " + OIInterpretation.OIUp_PriceDown.EN + "\n"

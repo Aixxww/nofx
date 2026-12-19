@@ -178,7 +178,7 @@ func TestFetchMarketDataPanicRecoveryOverlapAndFunnelOIBackstop(t *testing.T) {
 // F-05(iv) & F-09 regression: SourceType "mixed" preserves BoardSide and
 // PatternTags in deterministic order instead of dropping them via a Go map.
 func TestMixedSourcePreservesBoardSideAndPatternsDeterministically(t *testing.T) {
-	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	oi := 20_000_000.0
 	prev := []store.MarketSnapshot{
 		{CapturedAt: now.Add(-time.Hour), Symbol: "LONGAUSDT", LastPrice: 106.0, QuoteVolume: 30_000_000, OpenInterest: &oi},
