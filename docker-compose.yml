@@ -4,6 +4,8 @@ services:
     build:
       context: .
       dockerfile: ./docker/Dockerfile.backend
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-dev}
     container_name: nofx-trading
     restart: unless-stopped
     stop_grace_period: 30s  # Allow the app 30 seconds for graceful shutdown
@@ -23,11 +25,16 @@ services:
     environment:
       - NOFX_API_BIND_ADDRESS=0.0.0.0
       - TZ=${TZ:-Asia/Shanghai}
-      - AI_MAX_TOKENS=8000
+      - AI_MAX_TOKENS=${AI_MAX_TOKENS:-8192}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
     networks:
       - nofx-network
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/api/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -46,6 +53,11 @@ services:
       - nofx-network
     depends_on:
       - nofx
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/health"]
       interval: 30s

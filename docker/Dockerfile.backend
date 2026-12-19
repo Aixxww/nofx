@@ -7,19 +7,22 @@
 # ═══════════════════════════════════════════════════════════════
 
 ARG GO_VERSION=1.26.10-alpine
-ARG ALPINE_VERSION=latest
+ARG ALPINE_VERSION=3.21
 ARG TA_LIB_VERSION=0.4.0
+ARG TA_LIB_SHA256=9ff41efcb1c011a4b4b6dfc91610b06e39b1d7973ed5d4dee55029a0ac4dc651
 
 # ──────────────────────────────────────────────────────────────
 # TA-Lib Build Stage (shared across builds)
 # ──────────────────────────────────────────────────────────────
 FROM alpine:${ALPINE_VERSION} AS ta-lib-builder
 ARG TA_LIB_VERSION
+ARG TA_LIB_SHA256
 
 RUN apk update && apk add --no-cache \
     wget tar make gcc g++ musl-dev autoconf automake
 
 RUN wget https://prdownloads.sourceforge.net/ta-lib/ta-lib-${TA_LIB_VERSION}-src.tar.gz && \
+    echo "${TA_LIB_SHA256}  ta-lib-${TA_LIB_VERSION}-src.tar.gz" | sha256sum -c - && \
     tar -xzf ta-lib-${TA_LIB_VERSION}-src.tar.gz && \
     cd ta-lib && \
     if [ "$(uname -m)" = "aarch64" ]; then \
@@ -47,20 +50,25 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+ARG GIT_COMMIT=dev
 RUN CGO_ENABLED=1 GOOS=linux \
     CGO_CFLAGS="-D_LARGEFILE64_SOURCE" \
-    go build -trimpath -ldflags="-s -w" -o nofx .
+    go build -trimpath -ldflags="-s -w -X nofx/config.BuildCommit=${GIT_COMMIT}" -o nofx .
 
 # ──────────────────────────────────────────────────────────────
 # Runtime Stage (Minimal Executable Environment)
 # ──────────────────────────────────────────────────────────────
 FROM alpine:${ALPINE_VERSION}
 
-RUN apk update && apk add --no-cache ca-certificates tzdata sqlite
+RUN apk update && apk add --no-cache ca-certificates tzdata sqlite su-exec && \
+    addgroup -S nofx && adduser -S -G nofx -h /app -s /sbin/nologin nofx
 
 COPY --from=ta-lib-builder /usr/local /usr/local
 WORKDIR /app
 COPY --from=backend-builder /app/nofx .
+COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
+    mkdir -p /app/data && chown -R nofx:nofx /app
 
 EXPOSE 8080
 
@@ -68,6 +76,7 @@ EXPOSE 8080
 ENV NOFX_API_BIND_ADDRESS=0.0.0.0
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/api/health || exit 1
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/api/health || exit 1
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["./nofx"]

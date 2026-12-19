@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,7 +21,26 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// handleKlines K-line data (supports multiple exchanges via coinank)
+func isCoinankFallbackEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("ENABLE_COINANK_FALLBACK"))
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
+func (s *Server) fetchBinanceKlines(symbol, interval string, limit int) ([]market.Kline, error) {
+	if s != nil && s.klinesBinanceFetch != nil {
+		return s.klinesBinanceFetch(symbol, interval, limit)
+	}
+	return market.GetKlinesFromBinance(symbol, interval, limit)
+}
+
+func (s *Server) fetchCoinankKlines(symbol, interval, exchange string, limit int) ([]market.Kline, error) {
+	if s != nil && s.klinesCoinankFetch != nil {
+		return s.klinesCoinankFetch(symbol, interval, exchange, limit)
+	}
+	return s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+}
+
+// handleKlines K-line data (authoritative exchange APIs; optional CoinAnk fallback default-off)
 func (s *Server) handleKlines(c *gin.Context) {
 	// Get query parameters
 	symbol := c.Query("symbol")
@@ -71,16 +91,27 @@ func (s *Server) handleKlines(c *gin.Context) {
 	default:
 		// Crypto exchanges. Binance is served straight from Binance's own
 		// public futures API (authoritative, no aggregator in between);
-		// CoinAnk remains as its fallback and still serves other exchanges.
+		// third-party CoinAnk fallback is default-OFF (ENABLE_COINANK_FALLBACK=true).
 		symbol = market.Normalize(symbol)
 		if exchangeLower == "binance" {
-			klines, err = market.GetKlinesFromBinance(symbol, interval, limit)
+			klines, err = s.fetchBinanceKlines(symbol, interval, limit)
 			if err != nil || len(klines) == 0 {
-				logger.Warnf("⚠️ Direct Binance klines unavailable for %s (err=%v, bars=%d); falling back to CoinAnk", symbol, err, len(klines))
-				klines, err = s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+				if isCoinankFallbackEnabled() {
+					logger.Warnf("⚠️ Direct Binance klines unavailable for %s (err=%v, bars=%d); falling back to CoinAnk", symbol, err, len(klines))
+					klines, err = s.fetchCoinankKlines(symbol, interval, exchange, limit)
+				} else if err == nil {
+					err = fmt.Errorf("direct Binance klines returned 0 bars for %s", symbol)
+				}
 			}
 		} else {
-			klines, err = s.getKlinesFromCoinank(symbol, interval, exchange, limit)
+			if isCoinankFallbackEnabled() {
+				klines, err = s.fetchCoinankKlines(symbol, interval, exchange, limit)
+			} else {
+				c.JSON(http.StatusServiceUnavailable, gin.H{
+					"error": fmt.Sprintf("klines for exchange %q require ENABLE_COINANK_FALLBACK=true", exchange),
+				})
+				return
+			}
 		}
 		if err != nil {
 			SafeInternalError(c, "Get klines", err)

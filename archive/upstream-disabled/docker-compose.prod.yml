@@ -1,15 +1,24 @@
-# NOFX Stable Release Deployment
-# Production-ready stable version
+# ARCHIVED UPSTREAM FILE — DO NOT USE ON THIS FORK (pulls ghcr.io/nofxaios/nofx)
+# NOFX Production Deployment
+# 用户部署专用 - 使用官方预构建镜像
+#
+# 一键部署命令:
+# curl -fsSL https://raw.githubusercontent.com/NoFxAiOS/nofx/main/install.sh | bash
+#
+# 或手动部署:
+# curl -O https://raw.githubusercontent.com/NoFxAiOS/nofx/main/docker-compose.prod.yml
+# docker compose -f docker-compose.prod.yml up -d
 
 services:
   nofx:
-    image: ghcr.io/nofxaios/nofx/nofx-backend:stable
+    image: ghcr.io/nofxaios/nofx/nofx-backend:latest
     container_name: nofx-trading
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
       - "${NOFX_BIND_ADDRESS:-127.0.0.1}:${NOFX_BACKEND_PORT:-8080}:8080"
     volumes:
+      # Data directory for database and logs
       - ./data:/app/data
       - /etc/localtime:/etc/localtime:ro
     env_file:
@@ -28,7 +37,7 @@ services:
       start_period: 60s
 
   nofx-frontend:
-    image: ghcr.io/nofxaios/nofx/nofx-frontend:stable
+    image: ghcr.io/nofxaios/nofx/nofx-frontend:latest
     container_name: nofx-frontend
     restart: unless-stopped
     ports:

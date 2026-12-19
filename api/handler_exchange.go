@@ -138,7 +138,7 @@ type CreateExchangeRequest struct {
 // handleGetExchangeConfigs Get exchange configurations
 func (s *Server) handleGetExchangeConfigs(c *gin.Context) {
 	userID := c.GetString("user_id")
-	logger.Infof("🔍 Querying exchange configs for user %s", userID)
+	logger.Debugf("🔍 Querying exchange configs for user %s", userID)
 	exchanges, err := s.store.Exchange().List(userID)
 	if err != nil {
 		SafeInternalError(c, "Failed to get exchange configs", err)
@@ -147,12 +147,12 @@ func (s *Server) handleGetExchangeConfigs(c *gin.Context) {
 
 	// If no exchanges in database, return empty array (user needs to create accounts)
 	if len(exchanges) == 0 {
-		logger.Infof("⚠️ No exchanges in database for user %s", userID)
+		logger.Debugf("⚠️ No exchanges in database for user %s", userID)
 		c.JSON(http.StatusOK, []SafeExchangeConfig{})
 		return
 	}
 
-	logger.Infof("✅ Found %d exchange configs", len(exchanges))
+	logger.Debugf("✅ Found %d exchange configs", len(exchanges))
 
 	// Convert to safe response structure, remove sensitive information
 	safeExchanges := make([]SafeExchangeConfig, 0, len(exchanges))

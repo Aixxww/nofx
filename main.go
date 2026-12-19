@@ -196,13 +196,9 @@ func main() {
 	auth.SetJWTSecret(cfg.JWTSecret)
 	logger.Info("🔑 JWT secret configured")
 
-	// WebSocket market monitor is NO LONGER USED
-	// All K-line data now comes from CoinAnk API instead of Binance WebSocket cache
-	// Commented out to reduce unnecessary connections:
-	// go market.NewWSMonitor(150).Start(nil)
-	// logger.Info("📊 WebSocket market monitor started")
-	// time.Sleep(500 * time.Millisecond)
-	logger.Info("📊 Using CoinAnk API for all market data (WebSocket cache disabled)")
+	// Legacy WebSocket market monitor (market.NewWSMonitor) is disabled;
+	// market data is served by localdata Binance snapshots and exchange APIs.
+	logger.Info("📊 Market data served by localdata Binance snapshots & exchange APIs (legacy WSMonitor disabled)")
 
 	// Telegram event notifications (P24b): the notifier is a notify.Sink;
 	// trader code emits fire-and-forget events and never waits on delivery.

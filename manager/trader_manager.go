@@ -206,7 +206,7 @@ func (tm *TraderManager) GetCompetitionData() (map[string]interface{}, error) {
 			cachedData[k] = v
 		}
 		tm.competitionCache.mu.RUnlock()
-		logger.Infof("📋 Returning competition data cache (cache age: %.1fs)", time.Since(tm.competitionCache.timestamp).Seconds())
+		logger.Debugf("📋 Returning competition data cache (cache age: %.1fs)", time.Since(tm.competitionCache.timestamp).Seconds())
 		return cachedData, nil
 	}
 	tm.competitionCache.mu.RUnlock()
@@ -218,14 +218,14 @@ func (tm *TraderManager) GetCompetitionData() (map[string]interface{}, error) {
 	for id, t := range tm.traders {
 		if t.GetShowInCompetition() {
 			allTraders = append(allTraders, t)
-			logger.Infof("📋 Competition data includes trader: %s (%s)", t.GetName(), id)
+			logger.Debugf("📋 Competition data includes trader: %s (%s)", t.GetName(), id)
 		} else {
-			logger.Infof("📋 Competition data excludes trader (hidden): %s (%s)", t.GetName(), id)
+			logger.Debugf("📋 Competition data excludes trader (hidden): %s (%s)", t.GetName(), id)
 		}
 	}
 	tm.mu.RUnlock()
 
-	logger.Infof("🔄 Refreshing competition data, trader count: %d", len(allTraders))
+	logger.Debugf("🔄 Refreshing competition data, trader count: %d", len(allTraders))
 
 	// Concurrently fetch trader data
 	traders := tm.getConcurrentTraderData(allTraders)
