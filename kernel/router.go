@@ -50,10 +50,18 @@ const (
 	RouteDispositionCappedBucketSlots       = "capped_bucket_slots"
 	RouteDispositionCappedSameSideBucket    = "capped_same_side_per_bucket"
 	RouteDispositionCappedSameSideHour      = "capped_same_side_per_hour"
+	RouteDispositionCappedBucketHour        = "capped_bucket_per_hour"
+	RouteDispositionCappedBucketDay         = "capped_bucket_per_day"
 
-	RouteCascadeBleedThresholdR = -0.50 // §3.3 & §7.1 #1: block 2nd same-side open when Slot 1 <= -0.50R
-	RouteProbationMaxSlots      = 1     // §3.3: LIVE_PROBATION max 1 concurrent slot
-	RouteFullMaxSlots           = 2     // §3.3: LIVE_FULL max 2 concurrent slots
+	RouteCascadeBleedThresholdR       = -0.50 // §3.3 & §7.1 #1: block 2nd same-side open when Slot 1 <= -0.50R
+	RouteProbationMaxSlots            = 1     // §3.3: LIVE_PROBATION max 1 concurrent slot
+	RouteFullMaxSlots                 = 2     // §3.3: LIVE_FULL max 2 concurrent slots
+	RouteRepeatedStopWindow           = 36 * time.Hour
+	RouteRepeatedStopThreshold        = 2
+	RouteRepeatedStopCooldownDuration = 24 * time.Hour
+	AmpRouterMaxOpensPerHour          = 1 // MOMENTUM-PREREG §5: max 1 open/UTC hour for amp_momentum
+	AmpRouterMaxOpensPerDayTotal      = 4 // MOMENTUM-PREREG §5: max 4 opens/UTC day across amp_momentum family
+	AmpRouterMaxOpensPerDayLeg        = 3 // MOMENTUM-PREREG §5: max 3 opens/UTC day per amp_momentum leg
 )
 
 // RouteOpenPosition describes one currently open live position or resting
@@ -102,7 +110,9 @@ type RouteArbitrationInput struct {
 	RawSignals              []RouteSignal
 	OpenPositions           []RouteOpenPosition
 	OpensThisHour           []RouteHourlyOpen
-	PostStopCooldowns       map[string]time.Time // keyed by P47CooldownKey(sym, dir) -> last stop_loss exit time
+	OpensToday              []RouteHourlyOpen      // optional UTC-day opens for per-family/leg daily quota enforcement
+	PostStopCooldowns       map[string]time.Time   // keyed by P47CooldownKey(sym, dir) -> last stop_loss exit time
+	RecentSymbolStops       map[string][]time.Time // optional stop timestamps per normalized symbol (or SYM|dir) for >=2 stops in 36h -> 24h cooldown
 }
 
 // RouteArbitrationOutput is the deterministic output of ArbitrateRoutes.
@@ -246,7 +256,32 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 	openSameSideByBucket := make(map[string]map[string]int)
 	bleedingByDir := map[string]bool{"long": false, "short": false}
 	opensThisHourByDir := map[string]int{"long": 0, "short": 0}
+	opensThisHourByBucket := make(map[string]int)
+	opensTodayByBucket := make(map[string]int)
+	opensTodayByBucketDir := make(map[string]map[string]int)
+	seenDayOpens := make(map[string]bool)
+	evalDay := evalHour.Truncate(24 * time.Hour)
 	hasBreadthStorm := false
+
+	recordDayOpen := func(sym, dir, bucketID string, ts time.Time) {
+		if bucketID == "" || ts.IsZero() {
+			return
+		}
+		h := ts.UTC().Truncate(time.Hour)
+		if !h.Truncate(24 * time.Hour).Equal(evalDay) {
+			return
+		}
+		key := bucketID + "|" + sym + "|" + dir + "|" + h.Format(time.RFC3339)
+		if seenDayOpens[key] {
+			return
+		}
+		seenDayOpens[key] = true
+		opensTodayByBucket[bucketID]++
+		if opensTodayByBucketDir[bucketID] == nil {
+			opensTodayByBucketDir[bucketID] = make(map[string]int)
+		}
+		opensTodayByBucketDir[bucketID][dir]++
+	}
 
 	addBookSlot := func(sym, dir, bucketID string, openedAt time.Time, hasR bool, unrealR float64) {
 		dir = strings.ToLower(strings.TrimSpace(dir))
@@ -265,7 +300,11 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 		}
 		if !openedAt.IsZero() && openedAt.UTC().Truncate(time.Hour).Equal(evalHour) {
 			opensThisHourByDir[dir]++
+			if bucketID != "" {
+				opensThisHourByBucket[bucketID]++
+			}
 		}
+		recordDayOpen(sym, dir, bucketID, openedAt)
 		if hasR && unrealR <= RouteCascadeBleedThresholdR {
 			bleedingByDir[dir] = true
 		}
@@ -282,15 +321,33 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 		addBookSlot(sym, pos.Direction, pos.BucketID, pos.OpenedAt, pos.HasUnrealizedR, pos.UnrealizedR)
 	}
 	for _, ho := range in.OpensThisHour {
-		if ho.EvalHour.IsZero() || ho.EvalHour.UTC().Truncate(time.Hour).Equal(evalHour) {
-			dir := strings.ToLower(strings.TrimSpace(ho.Direction))
+		hoHour := evalHour
+		if !ho.EvalHour.IsZero() {
+			hoHour = ho.EvalHour.UTC().Truncate(time.Hour)
+		}
+		dir := strings.ToLower(strings.TrimSpace(ho.Direction))
+		bID := strings.ToLower(strings.TrimSpace(ho.BucketID))
+		sym := market.Normalize(strings.TrimSpace(ho.Symbol))
+		recordDayOpen(sym, dir, bID, hoHour)
+		if hoHour.Equal(evalHour) {
 			// Avoid double-counting if already present in OpenPositions opened this hour.
-			sym := market.Normalize(strings.TrimSpace(ho.Symbol))
 			if inc, exists := incumbentBySym[sym]; exists && !inc.OpenedAt.IsZero() && inc.OpenedAt.UTC().Truncate(time.Hour).Equal(evalHour) {
 				continue
 			}
 			opensThisHourByDir[dir]++
+			if bID != "" {
+				opensThisHourByBucket[bID]++
+			}
 		}
+	}
+	for _, do := range in.OpensToday {
+		if do.EvalHour.IsZero() {
+			continue
+		}
+		dir := strings.ToLower(strings.TrimSpace(do.Direction))
+		bID := strings.ToLower(strings.TrimSpace(do.BucketID))
+		sym := market.Normalize(strings.TrimSpace(do.Symbol))
+		recordDayOpen(sym, dir, bID, do.EvalHour)
 	}
 
 	// Step A: Filter to live-enabled buckets & attach configured execution profiles.
@@ -343,9 +400,39 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 			continue
 		}
 
-		// Filter out signals under 6h cross-bucket post-stop-loss cooldown (§7.2 #2).
+		// Filter out signals under 6h cross-bucket post-stop-loss cooldown (§7.2 #2),
+		// escalating to 24h when the symbol suffers >= 2 stops within 36h (MOMENTUM-PREREG §5).
+		var latestStopIn36h time.Time
+		stopsIn36h := 0
+		if len(in.RecentSymbolStops) > 0 {
+			seenStops := make(map[int64]bool)
+			for _, key := range []string{sym, P47CooldownKey(sym, "long"), P47CooldownKey(sym, "short")} {
+				for _, stAt := range in.RecentSymbolStops[key] {
+					if stAt.IsZero() {
+						continue
+					}
+					u := stAt.UTC()
+					if !evalHour.Before(u) && evalHour.Sub(u) <= RouteRepeatedStopWindow && !seenStops[u.UnixNano()] {
+						seenStops[u.UnixNano()] = true
+						stopsIn36h++
+						if u.After(latestStopIn36h) {
+							latestStopIn36h = u
+						}
+					}
+				}
+			}
+		}
+
 		postStopChecked := make([]RouteSignal, 0, len(sigs))
 		for _, s := range sigs {
+			if stopsIn36h >= RouteRepeatedStopThreshold && !evalHour.Before(latestStopIn36h) &&
+				evalHour.Sub(latestStopIn36h) < RouteRepeatedStopCooldownDuration {
+				tie := RouteTieKey(in.TraderID, evalHour, s.BucketID, s.Symbol)
+				rem := RouteRepeatedStopCooldownDuration - evalHour.Sub(latestStopIn36h)
+				recordDecision(s, RouteDispositionBlockedPostStopCooldown,
+					fmt.Sprintf("24h escalated post-stop cooldown active (%d stops within 36h, %s remaining)", stopsIn36h, rem.Round(time.Minute)), tie)
+				continue
+			}
 			cdKey := P47CooldownKey(s.Symbol, s.Direction)
 			if stopAt, hasStop := in.PostStopCooldowns[cdKey]; hasStop && !evalHour.Before(stopAt) && evalHour.Sub(stopAt) < RoutePostStopCooldownDuration {
 				tie := RouteTieKey(in.TraderID, evalHour, s.BucketID, s.Symbol)
@@ -482,6 +569,30 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 				continue
 			}
 
+			if c.sig.BucketID == store.BucketIDAmpMomentum {
+				if opensThisHourByBucket[c.sig.BucketID] >= AmpRouterMaxOpensPerHour {
+					recordDecision(c.sig, RouteDispositionCappedBucketHour,
+						fmt.Sprintf("bucket %s already opened %d position(s) in hour %s (cap %d)",
+							c.sig.BucketID, opensThisHourByBucket[c.sig.BucketID], evalHour.Format(time.RFC3339), AmpRouterMaxOpensPerHour), c.tieKey)
+					allocated[idx] = true
+					continue
+				}
+				if opensTodayByBucket[c.sig.BucketID] >= AmpRouterMaxOpensPerDayTotal {
+					recordDecision(c.sig, RouteDispositionCappedBucketDay,
+						fmt.Sprintf("bucket %s already opened %d/%d positions on UTC day %s",
+							c.sig.BucketID, opensTodayByBucket[c.sig.BucketID], AmpRouterMaxOpensPerDayTotal, evalDay.Format("2006-01-02")), c.tieKey)
+					allocated[idx] = true
+					continue
+				}
+				if opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction] >= AmpRouterMaxOpensPerDayLeg {
+					recordDecision(c.sig, RouteDispositionCappedBucketDay,
+						fmt.Sprintf("bucket %s %s leg already opened %d/%d positions on UTC day %s",
+							c.sig.BucketID, c.sig.Direction, opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction], AmpRouterMaxOpensPerDayLeg, evalDay.Format("2006-01-02")), c.tieKey)
+					allocated[idx] = true
+					continue
+				}
+			}
+
 			sameSideOpenCount := openLongs
 			if c.sig.Direction == "short" {
 				sameSideOpenCount = openShorts
@@ -556,6 +667,27 @@ func compareArbitratedCandidates(a, b *arbitratedCandidate, openLongs, openShort
 		return 1
 	}
 
+	// Tier 2C (amp_momentum internal selection): rank competing amp_momentum
+	// candidates by ExpScore descending (tie-broken by Symbol ASC / TieKey) per MOMENTUM-PREREG §1 & §5.
+	if a.sig.BucketID == store.BucketIDAmpMomentum && b.sig.BucketID == store.BucketIDAmpMomentum {
+		ea, okA := extractSignalFeatureValue(a.sig, "exp_score")
+		eb, okB := extractSignalFeatureValue(b.sig, "exp_score")
+		if okA && okB {
+			if ea != eb {
+				if ea > eb {
+					return -1
+				}
+				return 1
+			}
+			if a.sig.Symbol != b.sig.Symbol {
+				if a.sig.Symbol < b.sig.Symbol {
+					return -1
+				}
+				return 1
+			}
+		}
+	}
+
 	// Tier 3: Deterministic hour-salted fnv64a tie-break
 	if a.tieKey != b.tieKey {
 		if a.tieKey < b.tieKey {
@@ -576,6 +708,18 @@ func compareArbitratedCandidates(a, b *arbitratedCandidate, openLongs, openShort
 		return 1
 	}
 	return 0
+}
+
+func extractSignalFeatureValue(sig RouteSignal, key string) (float64, bool) {
+	for i := range sig.Features {
+		if sig.Features[i].Key == key {
+			v := sig.Features[i].Value
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				return v, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // ComputeShadowDispositions labels a batch of shadow signals at one UTC hour

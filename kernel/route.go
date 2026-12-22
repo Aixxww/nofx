@@ -714,7 +714,7 @@ func FinalizeBucketCoverageTelemetry(
 
 // DefaultBucketEvaluators returns the registered pure bucket evaluators
 // (B1=p47_h1, B3=b3_overhang_short, B2=p47_h5, B5=b5_oi_flush, plus shadow
-// candidate tp1_aligned_continuation). All ship 100% default-off.
+// candidates tp1_aligned_continuation and amp_momentum). All ship 100% default-off.
 func DefaultBucketEvaluators() []BucketEvaluator {
 	return []BucketEvaluator{
 		NewB1H1Evaluator(),
@@ -722,6 +722,7 @@ func DefaultBucketEvaluators() []BucketEvaluator {
 		NewB2H5Evaluator(),
 		NewB5OIFlushEvaluator(),
 		NewTP1AlignedContinuationEvaluator(),
+		NewAmpMomentumEvaluator(),
 	}
 }
 
@@ -744,8 +745,8 @@ func ApplyBucketConfigToSignal(sig *RouteSignal, bcfg store.RouteBucketConfig, r
 	}
 	mode := bcfg.EffectiveMode()
 	sig.GovernanceMode = mode
-	sig.ExitMode = store.RouteExitModeP47TimeSL
-	sig.TimeExitHours = bcfg.EffectiveTimeExitHours()
+	sig.ExitMode = store.DefaultBucketExitMode(sig.BucketID)
+	sig.TimeExitHours = bcfg.EffectiveTimeExitHoursForBucket(sig.BucketID)
 	sig.MakerEntry = bcfg.EffectiveMakerEntry(sig.BucketID)
 	sig.VetoMode = bcfg.EffectiveVetoMode()
 

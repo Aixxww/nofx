@@ -54,6 +54,7 @@ type BucketShadowSignal struct {
 	TakeProfit           float64  `gorm:"column:take_profit;not null;default:0" json:"take_profit,omitempty"`
 	TargetR              float64  `gorm:"column:target_r;not null;default:0" json:"target_r,omitempty"`
 	BTCRegime            string   `gorm:"column:btc_regime;not null;default:''" json:"btc_regime,omitempty"`
+	ExitMode             string   `gorm:"column:exit_mode;not null;default:''" json:"exit_mode,omitempty"`
 	TimeExitHours        float64  `gorm:"column:time_exit_hours;not null;default:12" json:"time_exit_hours"`
 	MakerEntryConfigured bool     `gorm:"column:maker_entry_configured;not null;default:false" json:"maker_entry_configured"`
 	QuoteVolume24h       float64  `gorm:"column:quote_volume_24h;not null;default:0" json:"quote_volume_24h"`
@@ -74,6 +75,9 @@ type BucketShadowSignal struct {
 	TakerExitTimeUnix int64      `gorm:"column:taker_exit_time_unix;not null;default:0" json:"taker_exit_time_unix,omitempty"`
 	TakerGrossR       *float64   `gorm:"column:taker_gross_r" json:"taker_gross_r,omitempty"`
 	TakerNetR         *float64   `gorm:"column:taker_net_r" json:"taker_net_r,omitempty"`
+	TakerNetStressR   *float64   `gorm:"column:taker_net_stress_r" json:"taker_net_stress_r,omitempty"`
+	TakerGross12hR    *float64   `gorm:"column:taker_gross_12h_r" json:"taker_gross_12h_r,omitempty"`
+	TakerNet12hR      *float64   `gorm:"column:taker_net_12h_r" json:"taker_net_12h_r,omitempty"`
 	TakerMFER         *float64   `gorm:"column:taker_mfe_r" json:"taker_mfe_r,omitempty"`
 	TakerMAER         *float64   `gorm:"column:taker_mae_r" json:"taker_mae_r,omitempty"`
 	FundingR          float64    `gorm:"column:funding_r;not null;default:0" json:"funding_r"`
@@ -131,6 +135,9 @@ type BucketShadowGradeUpdate struct {
 	TakerExitTimeUnix int64
 	TakerGrossR       float64
 	TakerNetR         float64
+	TakerNetStressR   *float64
+	TakerGross12hR    *float64
+	TakerNet12hR      *float64
 	TakerMFER         float64
 	TakerMAER         float64
 	FundingR          float64
@@ -232,7 +239,7 @@ func (s *BucketShadowStore) UpsertSignal(sig *BucketShadowSignal) error {
 		{Name: "eval_hour_unix"},
 	}
 	updateCols := []string{
-		"rule_hash", "take_profit", "target_r", "btc_regime",
+		"rule_hash", "take_profit", "target_r", "btc_regime", "exit_mode",
 		"route_disposition", "co_buckets_json", "is_breadth_storm",
 		"veto_status", "features_json", "updated_at",
 	}
@@ -317,6 +324,9 @@ func (s *BucketShadowStore) MarkSignalGraded(id int64, g BucketShadowGradeUpdate
 		"taker_exit_time_unix": g.TakerExitTimeUnix,
 		"taker_gross_r":        g.TakerGrossR,
 		"taker_net_r":          g.TakerNetR,
+		"taker_net_stress_r":   g.TakerNetStressR,
+		"taker_gross_12h_r":    g.TakerGross12hR,
+		"taker_net_12h_r":      g.TakerNet12hR,
 		"taker_mfe_r":          g.TakerMFER,
 		"taker_mae_r":          g.TakerMAER,
 		"funding_r":            g.FundingR,

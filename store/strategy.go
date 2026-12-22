@@ -59,6 +59,7 @@ const (
 	BucketIDB3OverhangShort        = "b3_overhang_short"        // B3: Candidate Underwater Long Overhang Short (unvalidated proposal)
 	BucketIDB5OIFlush              = "b5_oi_flush"              // B5: Candidate Contract-OI Capitulation Flush Reversal (unvalidated proposal)
 	BucketIDTP1AlignedContinuation = "tp1_aligned_continuation" // Candidate TP1-Aligned Continuation (shadow-only unvalidated proposal)
+	BucketIDAmpMomentum            = "amp_momentum"             // Candidate Amplitude-Momentum Family (shadow-only unvalidated proposal)
 
 	RouteModeOff           = "off"
 	RouteModeShadow        = "shadow"
@@ -68,11 +69,13 @@ const (
 	RouteVetoModePureVeto = "pure_veto"
 	RouteVetoModeNone     = "none"
 
-	RouteExitModeP47TimeSL = "p47_time_sl"
+	RouteExitModeP47TimeSL        = "p47_time_sl"
+	RouteExitModeAmpLadderTrailV1 = "amp_ladder_trail_v1"
 
-	DefaultRouteTimeExitHours    = 12.0
-	DefaultRouteProbationRiskPct = 0.75
-	DefaultRouteFullRiskPct      = 1.50
+	DefaultRouteTimeExitHours       = 12.0
+	DefaultAmpMomentumTimeExitHours = 16.0
+	DefaultRouteProbationRiskPct    = 0.75
+	DefaultRouteFullRiskPct         = 1.50
 )
 
 // AllKnownRouteBucketIDs lists the canonical multi-route bucket identifiers in
@@ -83,17 +86,38 @@ var AllKnownRouteBucketIDs = []string{
 	BucketIDP47H5,
 	BucketIDB5OIFlush,
 	BucketIDTP1AlignedContinuation,
+	BucketIDAmpMomentum,
 }
 
 // DefaultBucketMakerEntry returns the design-specified default Post-Only (GTX)
 // maker-entry setting for a bucket when MakerEntry is omitted in JSON (§5.5:
-// true for B1/B3/B2, false for B5 flush reversal).
+// true for B1/B3/B2/TP1, false for B5 flush reversal and amp_momentum taker-canonical).
 func DefaultBucketMakerEntry(bucketID string) bool {
 	switch strings.ToLower(strings.TrimSpace(bucketID)) {
-	case BucketIDB5OIFlush:
+	case BucketIDB5OIFlush, BucketIDAmpMomentum:
 		return false
 	default:
 		return true
+	}
+}
+
+// DefaultBucketExitMode returns the canonical exit state-machine identifier for bucketID.
+func DefaultBucketExitMode(bucketID string) string {
+	switch strings.ToLower(strings.TrimSpace(bucketID)) {
+	case BucketIDAmpMomentum:
+		return RouteExitModeAmpLadderTrailV1
+	default:
+		return RouteExitModeP47TimeSL
+	}
+}
+
+// DefaultBucketTimeExitHours returns the bucket's default max holding horizon in hours.
+func DefaultBucketTimeExitHours(bucketID string) float64 {
+	switch strings.ToLower(strings.TrimSpace(bucketID)) {
+	case BucketIDAmpMomentum:
+		return DefaultAmpMomentumTimeExitHours
+	default:
+		return DefaultRouteTimeExitHours
 	}
 }
 
@@ -149,6 +173,16 @@ func (r RouteBucketConfig) EffectiveTimeExitHours() float64 {
 		return r.TimeExitHours
 	}
 	return DefaultRouteTimeExitHours
+}
+
+// EffectiveTimeExitHoursForBucket resolves the route's time-exit horizon using
+// bucketID's canonical default (16.0h for amp_momentum, 12.0h for baseline buckets)
+// when TimeExitHours is unset.
+func (r RouteBucketConfig) EffectiveTimeExitHoursForBucket(bucketID string) float64 {
+	if r.TimeExitHours > 0 {
+		return r.TimeExitHours
+	}
+	return DefaultBucketTimeExitHours(bucketID)
 }
 
 const (
