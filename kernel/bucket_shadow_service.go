@@ -40,8 +40,9 @@ const (
 	DefaultShadowTickInterval       = 30 * time.Second
 	DefaultShadowMaturityBuffer     = 12 * time.Minute // DefaultShadowMakerWindowMinutes + 2m: grade at >= t + 12h12m
 	DefaultShadowMaxGradesPerTick   = 15
-	DefaultShadowTakerRoundTripFee  = 0.0015  // 0.15% (15 bps) round-trip taker friction
-	DefaultShadowMakerRoundTripFee  = 0.00095 // 0.095% (9.5 bps): 2 bps Maker GTX entry + 5 bps Taker Market exit + 2.5 bps exit slippage
+	DefaultShadowTakerRoundTripFee       = 0.0015  // 0.15% (15 bps) round-trip taker friction
+	DefaultShadowTakerStressRoundTripFee = 0.0025  // 0.25% (25 bps) stress-slippage taker friction (MOMENTUM-PREREG §5)
+	DefaultShadowMakerRoundTripFee       = 0.00095 // 0.095% (9.5 bps): 2 bps Maker GTX entry + 5 bps Taker Market exit + 2.5 bps exit slippage
 	DefaultShadowMakerWindowMinutes = 10
 	DefaultShadow1hKlineLimit       = 180 // covers >=168 short maturity + ATR56 + ATR14 (Binance weight 1)
 	DefaultShadow1hIncrementalLimit = 3   // covers [evalHour-2h, evalHour-1h, evalHour(forming)]
@@ -590,12 +591,14 @@ func (s *BucketShadowService) warm1hCacheOnStartup(now time.Time) {
 		return
 	}
 	symInputs := BuildRouteSymbolInputs(uData)
+	needsBTCMacro := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] ||
+		s.cfg.EnabledBuckets[store.BucketIDAmpMomentum]
 	var mustInclude map[string]bool
-	if s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] {
+	if needsBTCMacro {
 		mustInclude = map[string]bool{"BTCUSDT": true}
 	}
 	_ = s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, mustInclude)
-	if s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] {
+	if needsBTCMacro {
 		symIdx := make(map[string]int, len(symInputs))
 		for i := range symInputs {
 			symIdx[market.Normalize(symInputs[i].Symbol)] = i
@@ -981,19 +984,21 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	}
 
 	tp1Enabled := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation]
+	ampEnabled := s.cfg.EnabledBuckets[store.BucketIDAmpMomentum]
+	needsBTCMacro := tp1Enabled || ampEnabled
 	retryDeadline := evalHour.Add(4*time.Minute + 30*time.Second)
 
 	// Warm / incrementally refresh rolling 180-bar closed-1h cache across all
 	// $10M+ eligible symbols (bounded N=4 workers) so B2 and B5 evaluate their
 	// exact locked ATR14/ATR56 target-cohort definitions across 100% of coils
-	// and 4h movers (MF-03), and always retain BTCUSDT when tp1 bucket is active.
+	// and 4h movers (MF-03), and always retain BTCUSDT when tp1 or amp_momentum is active.
 	var mustInclude1h map[string]bool
-	if tp1Enabled {
+	if needsBTCMacro {
 		mustInclude1h = map[string]bool{"BTCUSDT": true}
 	}
 	failed1hBySym := s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, mustInclude1h)
 
-	if tp1Enabled {
+	if needsBTCMacro {
 		if btc4hErr := s.populateBTC4hBars(evalHour, symInputs, symIdxByNorm); btc4hErr != nil && evalTime.Before(retryDeadline) {
 			report.Deferred = true
 			report.DeferReason = fmt.Sprintf("4h kline fetch failed for BTCUSDT: %v", btc4hErr)
@@ -1012,14 +1017,19 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	// candidates (including any symbol outside top-220 or whose 1h fetch failed).
 	pass1Candidates := make(map[string]bool)
 	tp1Pass1Candidates := make(map[string]bool)
+	ampPass1Candidates := make(map[string]bool)
 	extraToFetch := make(map[string]bool)
 	var tp1Evaluator BucketEvaluator
+	var ampEvaluator BucketEvaluator
 	for _, ev := range s.evaluators {
 		if !s.cfg.EnabledBuckets[ev.BucketID()] {
 			continue
 		}
 		if ev.BucketID() == store.BucketIDTP1AlignedContinuation {
 			tp1Evaluator = ev
+		}
+		if ev.BucketID() == store.BucketIDAmpMomentum {
+			ampEvaluator = ev
 		}
 		preOut := ev.Evaluate(RouteEvalInput{
 			EvalTime:  evalTime,
@@ -1033,6 +1043,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			if ev.BucketID() == store.BucketIDTP1AlignedContinuation {
 				tp1Pass1Candidates[normSym] = true
 			}
+			if ev.BucketID() == store.BucketIDAmpMomentum {
+				ampPass1Candidates[normSym] = true
+			}
 			if idx, ok := symIdxByNorm[normSym]; ok && len(symInputs[idx].Bars1h) == 0 && symInputs[idx].ATR14_1h <= 0 {
 				if _, alreadyFailed := failed1hBySym[normSym]; !alreadyFailed {
 					extraToFetch[normSym] = true
@@ -1044,8 +1057,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		for sym, kErr := range s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, extraToFetch) {
 			failed1hBySym[sym] = kErr
 		}
-		// Re-run TP1 Pass-1 with newly fetched 1h bars so 15m fetches remain strictly
-		// restricted to true closed-1h Pass-1 survivors.
+		// Re-run TP1 / amp_momentum Pass-1 with newly fetched 1h bars so 15m fetches
+		// remain strictly restricted to true closed-1h Pass-1 survivors.
 		if tp1Evaluator != nil {
 			tp1Pass1Candidates = make(map[string]bool)
 			preOut := tp1Evaluator.Evaluate(RouteEvalInput{
@@ -1056,6 +1069,18 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			})
 			for _, sig := range preOut.Signals {
 				tp1Pass1Candidates[market.Normalize(sig.Symbol)] = true
+			}
+		}
+		if ampEvaluator != nil {
+			ampPass1Candidates = make(map[string]bool)
+			preOut := ampEvaluator.Evaluate(RouteEvalInput{
+				EvalTime:  evalTime,
+				Symbols:   symInputs,
+				Cooldowns: cdSnapshot[ampEvaluator.BucketID()],
+				DeferATR:  true,
+			})
+			for _, sig := range preOut.Signals {
+				ampPass1Candidates[market.Normalize(sig.Symbol)] = true
 			}
 		}
 	}
@@ -1078,9 +1103,20 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	}
 
 	// Stage 1.5 (Audit M3): Fetch strictly closed 15m klines ONLY for surviving
-	// Pass-1 symbols of tp1_aligned_continuation.
-	if tp1Enabled && len(tp1Pass1Candidates) > 0 {
-		failed15mBySym := s.populate15mBarsForSurvivors(evalHour, symInputs, symIdxByNorm, tp1Pass1Candidates)
+	// Pass-1 symbols of tp1_aligned_continuation and Top-8-per-direction survivors of amp_momentum.
+	survivors15m := make(map[string]bool, len(tp1Pass1Candidates)+len(ampPass1Candidates))
+	if tp1Enabled {
+		for sym := range tp1Pass1Candidates {
+			survivors15m[sym] = true
+		}
+	}
+	if ampEnabled {
+		for sym := range ampPass1Candidates {
+			survivors15m[sym] = true
+		}
+	}
+	if len(survivors15m) > 0 {
+		failed15mBySym := s.populate15mBarsForSurvivors(evalHour, symInputs, symIdxByNorm, survivors15m)
 		if len(failed15mBySym) > 0 && evalTime.Before(retryDeadline) {
 			failed15mSyms := make([]string, 0, len(failed15mBySym))
 			for sym := range failed15mBySym {
@@ -1088,7 +1124,7 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			}
 			sort.Strings(failed15mSyms)
 			report.Deferred = true
-			report.DeferReason = fmt.Sprintf("15m kline fetch failed for tp1 pass-1 survivor(s) [%s]: %v",
+			report.DeferReason = fmt.Sprintf("15m kline fetch failed for pass-1 survivor(s) [%s]: %v",
 				strings.Join(failed15mSyms, ","), failed15mBySym[failed15mSyms[0]])
 			s.recordDeferral(report)
 			return report, nil
@@ -1253,6 +1289,7 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			TakeProfit:           sig.TakeProfit,
 			TargetR:              sig.TargetR,
 			BTCRegime:            sig.BTCRegime,
+			ExitMode:             sig.ExitMode,
 			TimeExitHours:        sig.TimeExitHours,
 			MakerEntryConfigured: sig.MakerEntry,
 			QuoteVolume24h:       sig.QuoteVolume24h,
@@ -1352,7 +1389,14 @@ func (s *BucketShadowService) GradePendingOnce(now time.Time) (int, error) {
 		makerSlackMs := int64(s.cfg.MakerWindowMinutes+5) * 60_000
 		endMs := startMs + int64(horizonHours*3600_000) + makerSlackMs
 
-		klines1m, kErr := s.cfg.Fetch1mKlines(row.Symbol, startMs, endMs, DefaultShadow1mKlineLimit)
+		reqLimit := DefaultShadow1mKlineLimit
+		if dynLimit := int(math.Ceil(horizonHours*60)) + s.cfg.MakerWindowMinutes + 15; dynLimit > reqLimit {
+			reqLimit = dynLimit
+		}
+		if reqLimit > 1500 {
+			reqLimit = 1500
+		}
+		klines1m, kErr := s.cfg.Fetch1mKlines(row.Symbol, startMs, endMs, reqLimit)
 		if kErr != nil {
 			logger.Warnf("⚠️ [BucketShadow] 1m kline fetch failed for signal id=%d (%s %s): %v",
 				row.ID, row.Symbol, row.BucketID, kErr)
@@ -1507,6 +1551,265 @@ func computeHoldFundingR(
 	return totalSignedRate / stopPct
 }
 
+type ampLadderPathResult struct {
+	reason            string
+	weightedExitPrice float64
+	terminalExitUnix  int64
+	grossR            float64
+	fundingR          float64
+	maxMFE            float64
+	minMAE            float64
+}
+
+// evalAmpLadderPath1m evaluates the deterministic 3-tranche partial + Chandelier
+// trailing exit state machine `amp_ladder_trail_v1` (MOMENTUM-PREREG.md §5):
+//  1. Active Stop First (`Low <= active_stop` long / `High >= active_stop` short);
+//     same-bar touch of active_stop and TP1/TP2 always resolves as active_stop first.
+//  2. TP1: 35% @ +1.50R; schedules active_stop >= +0.15R effective next 1m bar.
+//  3. TP2: 35% @ +3.00R; arms Chandelier runner trail effective next 1m bar.
+//  4. Runner (30%, uncapped): trail_mult = 1.10 once running MFE >= 5.00R else 1.50;
+//     active_stop(idx+1) = max_dir(active_stop(idx), +1.50R, Ext_idx - s*trail_mult*D).
+//  5. 6.0h Stagnation Exit (end of 360th 1m bar): if TP1 unhit and excursion < +0.50R,
+//     exit 100% at bar Close (`stagnation_exit_6h`).
+//  6. Horizon Max Time Exit: exit any remaining open weight (1.00, 0.65, or 0.30) at Close.
+func evalAmpLadderPath1m(
+	pathBars []market.Kline,
+	pathStartMs, pathEndMs, gradedAtMs int64,
+	minRequiredBars int,
+	entryPrice, stopDist float64,
+	entryUnix int64,
+	isLong bool,
+	enableStagnation6h bool,
+	fundingSnapshots []store.MarketSnapshot,
+	fundingIntervalHours int,
+) (ampLadderPathResult, bool) {
+	var zero ampLadderPathResult
+	const oneMinMs int64 = 60_000
+	if len(pathBars) == 0 || entryPrice <= 0 || stopDist <= 0 {
+		return zero, false
+	}
+	s := -1.0
+	if isLong {
+		s = 1.0
+	}
+	stopPct := stopDist / entryPrice
+	activeStop := entryPrice - s*stopDist
+	tp1Price := entryPrice + s*AmpLadderTP1R*stopDist
+	tp2Price := entryPrice + s*AmpLadderTP2R*stopDist
+	if stopPct <= 0 || activeStop <= 0 || tp1Price <= 0 || tp2Price <= 0 {
+		return zero, false
+	}
+
+	maxDir := func(a, b float64) float64 {
+		if isLong {
+			return math.Max(a, b)
+		}
+		return math.Min(a, b)
+	}
+
+	type ladderTranche struct {
+		weight    float64
+		exitPrice float64
+		exitUnix  int64
+	}
+	tranches := make([]ladderTranche, 0, 3)
+	remWeight := 1.00
+	tp1Hit := false
+	tp2Hit := false
+	closedEarly := false
+	terminalIdx := -1
+	reason := ""
+	extPrice := entryPrice
+	maxMFE := 0.0
+	minMAE := 0.0
+	stagEndMs := pathStartMs + int64(AmpLadderStagnationMinutes)*oneMinMs
+	stagChecked := !enableStagnation6h
+
+	for idx, b := range pathBars {
+		var favR, advR float64
+		if isLong {
+			favR = (b.High - entryPrice) / stopDist
+			advR = (b.Low - entryPrice) / stopDist
+		} else {
+			favR = (entryPrice - b.Low) / stopDist
+			advR = (entryPrice - b.High) / stopDist
+		}
+		if idx == 0 || favR > maxMFE {
+			maxMFE = favR
+		}
+		if closedEarly {
+			// Position already 100% flat; continue scanning solely for full-horizon right-tail MFE.
+			continue
+		}
+		if idx == 0 || advR < minMAE {
+			minMAE = advR
+		}
+
+		if isLong && b.High > extPrice {
+			extPrice = b.High
+		} else if !isLong && b.Low < extPrice {
+			extPrice = b.Low
+		}
+		barCloseUnix := (b.OpenTime + oneMinMs) / 1000
+
+		// 1. Active Stop First (never uses ratchets triggered on current bar idx).
+		hitStop := (isLong && b.Low <= activeStop) || (!isLong && b.High >= activeStop)
+		if hitStop {
+			tranches = append(tranches, ladderTranche{
+				weight:    remWeight,
+				exitPrice: activeStop,
+				exitUnix:  barCloseUnix,
+			})
+			switch {
+			case !tp1Hit:
+				reason = "stop_loss"
+				if minMAE > -1.0 {
+					minMAE = -1.0
+				}
+			case !tp2Hit:
+				reason = "tp1_be_stop"
+			default:
+				reason = "tp2_chandelier_stop"
+			}
+			remWeight = 0.0
+			closedEarly = true
+			terminalIdx = idx
+			if reason == "stop_loss" {
+				// Full -1.00R initial SL_0 invalidation terminates MFE accumulation
+				// immediately, matching baseline GradeShadowSignal1m (h1_long / tp1).
+				break
+			}
+			continue
+		}
+
+		nextActiveStop := activeStop
+
+		// 2. TP1: 35% weight @ +1.50R; ratchet stop to +0.15R effective at idx+1.
+		if !tp1Hit {
+			hitTP1 := (isLong && b.High >= tp1Price) || (!isLong && b.Low <= tp1Price)
+			if hitTP1 {
+				tp1Hit = true
+				tranches = append(tranches, ladderTranche{
+					weight:    AmpLadderTP1Weight,
+					exitPrice: tp1Price,
+					exitUnix:  barCloseUnix,
+				})
+				remWeight = 1.0 - AmpLadderTP1Weight // 0.65
+				if maxMFE < AmpLadderTP1R {
+					maxMFE = AmpLadderTP1R
+				}
+				beStop := entryPrice + s*AmpLadderPostTP1StopR*stopDist
+				nextActiveStop = maxDir(nextActiveStop, beStop)
+			}
+		}
+
+		// 3. TP2: 35% weight @ +3.00R; arm Chandelier trail effective at idx+1.
+		if !tp2Hit {
+			hitTP2 := (isLong && b.High >= tp2Price) || (!isLong && b.Low <= tp2Price)
+			if hitTP2 {
+				tp2Hit = true
+				tranches = append(tranches, ladderTranche{
+					weight:    AmpLadderTP2Weight,
+					exitPrice: tp2Price,
+					exitUnix:  barCloseUnix,
+				})
+				remWeight = AmpLadderRunnerWeight // 0.30 exact
+				if maxMFE < AmpLadderTP2R {
+					maxMFE = AmpLadderTP2R
+				}
+			}
+		}
+
+		// 4. Runner Chandelier Ratchet (30% weight, uncapped, active once TP2 hit).
+		if tp2Hit {
+			mfeRIdx := s * (extPrice - entryPrice) / stopDist
+			trailMult := AmpLadderChandelierMult
+			if mfeRIdx >= AmpLadderTightenAtMFER {
+				trailMult = AmpLadderChandelierTightR
+			}
+			floor15R := entryPrice + s*AmpLadderPostTP2FloorR*stopDist
+			chandStop := extPrice - s*trailMult*stopDist
+			nextActiveStop = maxDir(nextActiveStop, maxDir(floor15R, chandStop))
+		}
+
+		// 5. 6.0h Stagnation Exit (idx == 359 on contiguous 1m bars): if TP1 still unhit
+		//    and excursion < +0.50R, exit 100% at bar Close.
+		if !stagChecked && b.OpenTime+oneMinMs >= stagEndMs {
+			stagChecked = true
+			if !tp1Hit {
+				curR := s * (b.Close - entryPrice) / stopDist
+				if curR < AmpLadderStagnationMinR {
+					tranches = append(tranches, ladderTranche{
+						weight:    remWeight,
+						exitPrice: b.Close,
+						exitUnix:  barCloseUnix,
+					})
+					reason = "stagnation_exit_6h"
+					remWeight = 0.0
+					closedEarly = true
+					terminalIdx = idx
+					continue
+				}
+			}
+		}
+
+		activeStop = nextActiveStop
+	}
+
+	if closedEarly {
+		if len(pathBars) < minRequiredBars && !isContiguous1mPrefix(pathBars[:terminalIdx+1], pathStartMs, oneMinMs) {
+			return zero, false
+		}
+	} else {
+		if gradedAtMs < pathEndMs || len(pathBars) < minRequiredBars {
+			return zero, false
+		}
+		lastBar := pathBars[len(pathBars)-1]
+		lastCloseUnix := (lastBar.OpenTime + oneMinMs) / 1000
+		tranches = append(tranches, ladderTranche{
+			weight:    remWeight,
+			exitPrice: lastBar.Close,
+			exitUnix:  lastCloseUnix,
+		})
+		switch {
+		case !tp1Hit:
+			reason = "time_exit"
+		case !tp2Hit:
+			reason = "tp1_time_exit"
+		default:
+			reason = "tp2_runner_time_exit"
+		}
+	}
+
+	if len(tranches) == 0 {
+		return zero, false
+	}
+
+	grossR := 0.0
+	fundingR := 0.0
+	weightedExitPrice := 0.0
+	terminalExitUnix := tranches[len(tranches)-1].exitUnix
+	for _, tr := range tranches {
+		grossR += tr.weight * s * (tr.exitPrice - entryPrice) / stopDist
+		fundingR += tr.weight * computeHoldFundingR(fundingSnapshots, isLong, entryUnix, tr.exitUnix, stopPct, fundingIntervalHours)
+		weightedExitPrice += tr.weight * tr.exitPrice
+	}
+	if weightedExitPrice <= 0 || math.IsNaN(grossR) || math.IsInf(grossR, 0) ||
+		math.IsNaN(fundingR) || math.IsInf(fundingR, 0) {
+		return zero, false
+	}
+
+	return ampLadderPathResult{
+		reason:            reason,
+		weightedExitPrice: weightedExitPrice,
+		terminalExitUnix:  terminalExitUnix,
+		grossR:            grossR,
+		fundingR:          fundingR,
+		maxMFE:            maxMFE,
+		minMAE:            minMAE,
+	}, true
+}
+
 // GradeShadowSignal1m is a pure deterministic 1m path & Post-Only maker fill
 // grader implementing MULTI-ROUTE-DESIGN.md §5.4 (post-12-16 v1.1 upgrade):
 //   - Filters input 1m klines strictly to closed bars (`OpenTime + 60_000 <= gradedAt`).
@@ -1614,6 +1917,157 @@ func gradeShadowSignal1mWithInterval(
 	}
 	if len(takerBars) == 0 || takerBars[0].OpenTime >= t0Ms+5*oneMinMs {
 		return zero, false
+	}
+
+	useAmpLadder := strings.EqualFold(strings.TrimSpace(sig.ExitMode), store.RouteExitModeAmpLadderTrailV1) ||
+		(strings.TrimSpace(sig.ExitMode) == "" && strings.EqualFold(strings.TrimSpace(sig.BucketID), store.BucketIDAmpMomentum))
+	if useAmpLadder {
+		takerEntryPrice := takerBars[0].Open
+		takerStopPct := sig.StopDistance / takerEntryPrice
+		if takerEntryPrice <= 0 || takerStopPct <= 0 {
+			return zero, false
+		}
+		takerEntryUnix := takerBars[0].OpenTime / 1000
+		takerRes, okTaker := evalAmpLadderPath1m(
+			takerBars, t0Ms, tEndMs, gradedAtMs, minRequiredBars,
+			takerEntryPrice, sig.StopDistance, takerEntryUnix,
+			isLong, true, fundingSnapshots, fundingIntervalHours,
+		)
+		if !okTaker {
+			return zero, false
+		}
+		takerNetR := takerRes.grossR - (takerFee / takerStopPct) - takerRes.fundingR
+		stressFee := DefaultShadowTakerStressRoundTripFee
+		takerNetStressVal := takerRes.grossR - (stressFee / takerStopPct) - takerRes.fundingR
+		takerNetStressPtr := &takerNetStressVal
+
+		// 12h horizon sidecar metric for baseline bucket comparability (MOMENTUM-PREREG.md §5).
+		var takerGross12hPtr, takerNet12hPtr *float64
+		horizon12hMs := int64(math.Round(store.DefaultRouteTimeExitHours * 3600_000))
+		tEnd12hMs := t0Ms + horizon12hMs
+		minReq12h := int(math.Ceil(0.90*float64(store.DefaultRouteTimeExitHours*60) - 1e-9))
+		takerBars12h := make([]market.Kline, 0, len(takerBars))
+		for _, b := range takerBars {
+			if b.OpenTime >= t0Ms && b.OpenTime+oneMinMs <= tEnd12hMs {
+				takerBars12h = append(takerBars12h, b)
+			}
+		}
+		if len(takerBars12h) > 0 {
+			if res12h, ok12h := evalAmpLadderPath1m(
+				takerBars12h, t0Ms, tEnd12hMs, gradedAtMs, minReq12h,
+				takerEntryPrice, sig.StopDistance, takerEntryUnix,
+				isLong, true, fundingSnapshots, fundingIntervalHours,
+			); ok12h {
+				g12 := res12h.grossR
+				n12 := res12h.grossR - (takerFee / takerStopPct) - res12h.fundingR
+				takerGross12hPtr = &g12
+				takerNet12hPtr = &n12
+			}
+		}
+
+		// Secondary track: 10m Post-Only Maker simulation at sig.EntryRefPrice
+		// under identical amp_ladder_trail_v1 exit stages with 9.5 bps + tranche-weighted funding_r.
+		makerStopPct := sig.StopDistance / sig.EntryRefPrice
+		s := -1.0
+		if isLong {
+			s = 1.0
+		}
+		if makerStopPct <= 0 || (sig.EntryRefPrice-s*sig.StopDistance) <= 0 ||
+			(sig.EntryRefPrice+s*AmpLadderTP1R*sig.StopDistance) <= 0 ||
+			(sig.EntryRefPrice+s*AmpLadderTP2R*sig.StopDistance) <= 0 {
+			return zero, false
+		}
+		makerEndMs := t0Ms + int64(makerWindowMins)*oneMinMs
+		makerWinBars := make([]market.Kline, 0, makerWindowMins)
+		for _, b := range bars {
+			if b.OpenTime >= t0Ms && b.OpenTime+oneMinMs <= makerEndMs {
+				makerWinBars = append(makerWinBars, b)
+			}
+		}
+		if len(makerWinBars) == 0 || makerWinBars[0].OpenTime >= t0Ms+5*oneMinMs {
+			return zero, false
+		}
+
+		makerFilled := false
+		makerStatus := store.MakerSimStatusTimeout
+		var makerFillOpenMs int64
+		var makerFillUnix int64
+		var makerExitReason string
+		var makerExitPrice float64
+		var makerGrossPtr, makerNetPtr *float64
+
+		b0 := makerWinBars[0]
+		wouldCross := (isLong && b0.Open < sig.EntryRefPrice) || (!isLong && b0.Open > sig.EntryRefPrice)
+		if wouldCross {
+			makerStatus = store.MakerSimStatusWouldCross
+		} else {
+			for _, b := range makerWinBars {
+				touched := (isLong && b.Low <= sig.EntryRefPrice) || (!isLong && b.High >= sig.EntryRefPrice)
+				if touched {
+					makerFilled = true
+					makerStatus = store.MakerSimStatusFilled
+					makerFillOpenMs = b.OpenTime
+					makerFillUnix = b.OpenTime / 1000
+					break
+				}
+			}
+			if !makerFilled {
+				minMakerWinBars := int(math.Ceil(0.90*float64(makerWindowMins) - 1e-9))
+				if minMakerWinBars < 1 {
+					minMakerWinBars = 1
+				}
+				if gradedAtMs < makerEndMs || len(makerWinBars) < minMakerWinBars {
+					return zero, false
+				}
+			}
+		}
+
+		if makerFilled {
+			makerPathEndMs := makerFillOpenMs + horizonMs
+			makerBars := make([]market.Kline, 0, len(bars))
+			for _, b := range bars {
+				if b.OpenTime >= makerFillOpenMs && b.OpenTime+oneMinMs <= makerPathEndMs {
+					makerBars = append(makerBars, b)
+				}
+			}
+			makerRes, okMaker := evalAmpLadderPath1m(
+				makerBars, makerFillOpenMs, makerPathEndMs, gradedAtMs, minRequiredBars,
+				sig.EntryRefPrice, sig.StopDistance, makerFillUnix,
+				isLong, true, fundingSnapshots, fundingIntervalHours,
+			)
+			if !okMaker {
+				return zero, false
+			}
+			makerExitReason = makerRes.reason
+			makerExitPrice = makerRes.weightedExitPrice
+			mGross := makerRes.grossR
+			mNet := mGross - (makerFee / makerStopPct) - makerRes.fundingR
+			makerGrossPtr = &mGross
+			makerNetPtr = &mNet
+		}
+
+		return store.BucketShadowGradeUpdate{
+			TakerExitReason:   takerRes.reason,
+			TakerExitPrice:    takerRes.weightedExitPrice,
+			TakerExitTimeUnix: takerRes.terminalExitUnix,
+			TakerGrossR:       takerRes.grossR,
+			TakerNetR:         takerNetR,
+			TakerNetStressR:   takerNetStressPtr,
+			TakerGross12hR:    takerGross12hPtr,
+			TakerNet12hR:      takerNet12hPtr,
+			TakerMFER:         takerRes.maxMFE,
+			TakerMAER:         takerRes.minMAE,
+			FundingR:          takerRes.fundingR,
+			MakerSimFilled:    makerFilled,
+			MakerSimStatus:    makerStatus,
+			MakerFillTimeUnix: makerFillUnix,
+			MakerExitReason:   makerExitReason,
+			MakerExitPrice:    makerExitPrice,
+			MakerGrossR:       makerGrossPtr,
+			MakerNetR:         makerNetPtr,
+			GradedBars1m:      len(takerBars),
+			GradedAt:          gradedAt,
+		}, true
 	}
 
 	// 1. Score Taker Track anchored to takerBars[0].Open (HH:00:00 1m open).

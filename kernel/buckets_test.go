@@ -437,9 +437,10 @@ func TestAllBucketsPoisonRowZeroLookaheadAndConservation(t *testing.T) {
 				FlowBuckets: makeClosedRouteFlowBuckets(evalHour, 44, 5_000, 1.10, 1.10, nil),
 				Bars1h:      makeCustomCompleted1hBars(evalHour, 170, 100.0, 2.0, 2.0),
 			},
-			// BTC closed 4h/1h clock + TP1SYM firing tp1_aligned_continuation long
+			// BTC closed 4h/1h clock + TP1SYM firing tp1_aligned_continuation long + AMPSYM firing amp_momentum long
 			buildTP1BTCFixture(evalHour, TP1BTCRegimeUp),
 			buildTP1CandidateFixture(evalHour, defaultValidLongSpec("TP1SYM")),
+			buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("AMPSYM")),
 		}
 	}
 
