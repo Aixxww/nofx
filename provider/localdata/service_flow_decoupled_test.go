@@ -706,3 +706,359 @@ func TestNextBoundaryTimeAndTwoLaneCommit(t *testing.T) {
 		t.Fatalf("expected single OI-updated snapshot batch, got %+v err=%v", snaps, err)
 	}
 }
+
+func TestOKXLegStartsBeforeKlinesFinishAndAwaitsOnCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	latestClosed := now.Truncate(5 * time.Minute).Add(-5 * time.Minute)
+
+	var (
+		seq          atomic.Int64
+		firstOKXSeq  atomic.Int64
+		lastKlineSeq atomic.Int64
+		firstOISeq   atomic.Int64
+		klineCount   atomic.Int32
+		firstOKXOnce sync.Once
+	)
+	firstOKXSeen := make(chan struct{})
+
+	okxMux := http.NewServeMux()
+	okxMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		firstOKXOnce.Do(func() {
+			firstOKXSeq.Store(seq.Add(1))
+			close(firstOKXSeen)
+		})
+		if r.URL.Path == "/api/v5/rubik/stat/taker-volume-contract" {
+			fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%d","100","150"]]}`, latestClosed.UnixMilli())
+			return
+		}
+		if r.URL.Path == "/api/v5/rubik/stat/contracts/open-interest-history" {
+			fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%d","500","50000"]]}`, latestClosed.UnixMilli())
+			return
+		}
+		fmt.Fprintf(w, `{"code":"0","msg":"","data":[["%d","1.20"]]}`, latestClosed.UnixMilli())
+	})
+	okxSrv := httptest.NewServer(okxMux)
+	t.Cleanup(okxSrv.Close)
+
+	binMux := http.NewServeMux()
+	binMux.HandleFunc("/fapi/v1/exchangeInfo", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"symbols":[
+			{"symbol":"BTCUSDT","status":"TRADING","contractType":"PERPETUAL","quoteAsset":"USDT"},
+			{"symbol":"ETHUSDT","status":"TRADING","contractType":"PERPETUAL","quoteAsset":"USDT"}
+		]}`)
+	})
+	binMux.HandleFunc("/fapi/v1/ticker/24hr", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[
+			{"symbol":"BTCUSDT","lastPrice":"100000","priceChangePercent":"1.0","quoteVolume":"500000000","volume":"5000","highPrice":"101000","lowPrice":"99000"},
+			{"symbol":"ETHUSDT","lastPrice":"3000","priceChangePercent":"1.5","quoteVolume":"300000000","volume":"100000","highPrice":"3050","lowPrice":"2950"}
+		]`)
+	})
+	binMux.HandleFunc("/fapi/v1/premiumIndex", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[
+			{"symbol":"BTCUSDT","markPrice":"100000","lastFundingRate":"0.0001"},
+			{"symbol":"ETHUSDT","markPrice":"3000","lastFundingRate":"0.0001"}
+		]`)
+	})
+	binMux.HandleFunc("/fapi/v1/fundingInfo", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
+	binMux.HandleFunc("/fapi/v1/klines", func(w http.ResponseWriter, r *http.Request) {
+		if klineCount.Add(1) == 2 {
+			// Wait for the parallel OKX leg to issue its first request before
+			// returning the last kline response; fails fast if OKX was deferred to Lane 2B.
+			select {
+			case <-firstOKXSeen:
+			case <-time.After(3 * time.Second):
+				t.Errorf("OKX mock did not receive first request before last kline request")
+			}
+			lastKlineSeq.Store(seq.Add(1))
+		}
+		fmt.Fprintf(w, `[[%d,"100","101","99","100","10",%d,"1000",10,"6","650","0"]]`,
+			latestClosed.UnixMilli(), latestClosed.Add(5*time.Minute).UnixMilli()-1)
+	})
+	binMux.HandleFunc("/fapi/v1/openInterest", func(w http.ResponseWriter, r *http.Request) {
+		firstOISeq.CompareAndSwap(0, seq.Add(1))
+		fmt.Fprintf(w, `{"symbol":%q,"openInterest":"50000"}`, r.URL.Query().Get("symbol"))
+	})
+	binMux.HandleFunc("/futures/data/openInterestHist", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[{"symbol":%q,"sumOpenInterest":"50000","sumOpenInterestValue":"5000000000","timestamp":%d}]`,
+			r.URL.Query().Get("symbol"), latestClosed.UnixMilli())
+	})
+	binMux.HandleFunc("/futures/data/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[{"symbol":%q,"longShortRatio":"1.25","buySellRatio":"1.10","buyVol":"60","sellVol":"50","timestamp":%d}]`,
+			r.URL.Query().Get("symbol"), latestClosed.UnixMilli())
+	})
+	binSrv := httptest.NewServer(binMux)
+	t.Cleanup(binSrv.Close)
+
+	st, err := store.New(filepath.Join(t.TempDir(), "okx-parallel.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+	mds := st.MarketData()
+
+	cfg := DefaultServiceConfig
+	cfg.UniverseMode = FlowUniverseModeShadow
+	cfg.Universe.MinSize = 2
+	svc := NewService(mds, cfg)
+	svc.fetcher = testFetcher(binSrv.URL)
+	svc.okx = testOKXClient(okxSrv.URL)
+
+	svc.runCycle(context.Background())
+
+	okxS := firstOKXSeq.Load()
+	klS := lastKlineSeq.Load()
+	oiS := firstOISeq.Load()
+	if okxS <= 0 || klS <= 0 || okxS >= klS {
+		t.Fatalf("expected first OKX request (%d) before last kline request (%d)", okxS, klS)
+	}
+	if oiS <= 0 || okxS >= oiS {
+		t.Fatalf("expected first OKX request (%d) before Lane 2A openInterest (%d)", okxS, oiS)
+	}
+	if got := svc.LastTelemetry().Latest.OKXRows; got != 2 {
+		t.Fatalf("expected telemetry OKXRows = 2, got %d", got)
+	}
+
+	t.Run("cooldown_abort_unconditionally_waits_for_okx", func(t *testing.T) {
+		cdStore, err := store.New(filepath.Join(t.TempDir(), "okx-cooldown.db"))
+		if err != nil {
+			t.Fatalf("store.New: %v", err)
+		}
+		defer cdStore.Close()
+		cdMDS := cdStore.MarketData()
+		_ = cdMDS.SaveSnapshots([]store.MarketSnapshot{
+			{CapturedAt: now, Symbol: "BTCUSDT", LastPrice: 100000, QuoteVolume: 500_000_000},
+		})
+
+		cdBin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "10")
+			w.WriteHeader(http.StatusTeapot) // 418 triggers immediate Binance cooldown abort
+			fmt.Fprint(w, `{"code":-1003,"msg":"Way too much request weight"}`)
+		}))
+		t.Cleanup(cdBin.Close)
+
+		cdSvc := NewService(cdMDS, cfg)
+		cdSvc.fetcher = testFetcher(cdBin.URL)
+		cdSvc.okx = testOKXClient(okxSrv.URL)
+
+		if err := cdSvc.RefreshFlowOnce(context.Background()); err == nil {
+			t.Fatalf("expected cooldown error from RefreshFlowOnce")
+		}
+		tel := cdSvc.LastTelemetry().Latest
+		if !tel.AbortedByCooldown || tel.OKXRows != 1 {
+			t.Fatalf("expected AbortedByCooldown=true with OKXRows=1 after unconditional okxWG.Wait, got %+v", tel)
+		}
+	})
+}
+
+func TestShadowPoolAlternatingParityDisplayLegShedding(t *testing.T) {
+	now := time.Now().UTC()
+	ts0 := now.Truncate(5 * time.Minute).Add(-10 * time.Minute)
+	ts1 := ts0.Add(5 * time.Minute)
+
+	// Select a warm-entrant pool symbol with parity shard 1 so that on cycle 0
+	// (Cycle%2 == 0) ShardForSymbol != 0 is true, proving !isWarmTarget protects it.
+	warmSym := ""
+	for i := 0; i < 100; i++ {
+		cand := fmt.Sprintf("WARM%02dUSDT", i)
+		if ShardForSymbol(cand, 2) == 1 {
+			warmSym = cand
+			break
+		}
+	}
+	if warmSym == "" {
+		t.Fatal("failed to find parity-1 warm symbol")
+	}
+
+	var (
+		poolEntries []store.AI500PoolEntry
+		snaps       []store.MarketSnapshot
+		poolSyms    []string
+		parity0Cnt  int
+		parity1Cnt  int
+	)
+	for i := 0; i < 50; i++ {
+		sym := fmt.Sprintf("POOL%02dUSDT", i)
+		poolSyms = append(poolSyms, sym)
+		if ShardForSymbol(sym, 2) == 0 {
+			parity0Cnt++
+		} else {
+			parity1Cnt++
+		}
+		poolEntries = append(poolEntries, store.AI500PoolEntry{
+			ComputedAt: now,
+			Symbol:     sym,
+			Rank:       i + 1,
+			Score:      90 - float64(i)*0.1,
+		})
+		// $6M < $10M EnterQuoteVolume so these 50 symbols stay pool-only (not warm targets).
+		snaps = append(snaps, store.MarketSnapshot{
+			CapturedAt:  now,
+			Symbol:      sym,
+			LastPrice:   10,
+			QuoteVolume: 6_000_000,
+		})
+	}
+	if parity0Cnt == 0 || parity1Cnt == 0 {
+		t.Fatalf("expected non-empty FNV-1a parity split across 50 pool symbols, got %d / %d", parity0Cnt, parity1Cnt)
+	}
+	// Add warmSym to both AI500Pool and high-QV snapshots ($25M >= $10M -> enters FlowUniverse as warm target on cycle 1).
+	poolEntries = append(poolEntries, store.AI500PoolEntry{
+		ComputedAt: now,
+		Symbol:     warmSym,
+		Rank:       51,
+		Score:      80,
+	})
+	snaps = append(snaps, store.MarketSnapshot{
+		CapturedAt:  now,
+		Symbol:      warmSym,
+		LastPrice:   20,
+		QuoteVolume: 25_000_000,
+	})
+
+	var (
+		mu       sync.Mutex
+		legCalls = map[string]map[string]int{} // symbol -> endpoint path -> hits in current cycle
+	)
+	resetCounts := func() {
+		mu.Lock()
+		legCalls = map[string]map[string]int{}
+		mu.Unlock()
+	}
+	noteLeg := func(sym, path string) {
+		mu.Lock()
+		if legCalls[sym] == nil {
+			legCalls[sym] = map[string]int{}
+		}
+		legCalls[sym][path]++
+		mu.Unlock()
+	}
+
+	binMux := http.NewServeMux()
+	binMux.HandleFunc("/futures/data/openInterestHist", func(w http.ResponseWriter, r *http.Request) {
+		sym := r.URL.Query().Get("symbol")
+		noteLeg(sym, r.URL.Path)
+		fmt.Fprintf(w, `[
+			{"symbol":%q,"sumOpenInterest":"1000","sumOpenInterestValue":"10000","timestamp":%d},
+			{"symbol":%q,"sumOpenInterest":"1010","sumOpenInterestValue":"10100","timestamp":%d}
+		]`, sym, ts0.UnixMilli(), sym, ts1.UnixMilli())
+	})
+	for _, p := range []string{
+		"/futures/data/globalLongShortAccountRatio",
+		"/futures/data/topLongShortAccountRatio",
+		"/futures/data/topLongShortPositionRatio",
+	} {
+		path := p
+		binMux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			sym := r.URL.Query().Get("symbol")
+			noteLeg(sym, r.URL.Path)
+			fmt.Fprintf(w, `[
+				{"symbol":%q,"longShortRatio":"1.35","timestamp":%d},
+				{"symbol":%q,"longShortRatio":"1.40","timestamp":%d}
+			]`, sym, ts0.UnixMilli(), sym, ts1.UnixMilli())
+		})
+	}
+	binMux.HandleFunc("/futures/data/takerlongshortRatio", func(w http.ResponseWriter, r *http.Request) {
+		sym := r.URL.Query().Get("symbol")
+		noteLeg(sym, r.URL.Path)
+		fmt.Fprintf(w, `[
+			{"symbol":%q,"buySellRatio":"1.15","buyVol":"57.5","sellVol":"50","timestamp":%d},
+			{"symbol":%q,"buySellRatio":"1.20","buyVol":"60.0","sellVol":"50","timestamp":%d}
+		]`, sym, ts0.UnixMilli(), sym, ts1.UnixMilli())
+	})
+	binMux.HandleFunc("/fapi/v1/klines", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[[%d,"10","11","9","10","100",%d,"1000",10,"60","600","0"]]`,
+			ts1.UnixMilli(), ts1.Add(5*time.Minute).UnixMilli()-1)
+	})
+	binSrv := httptest.NewServer(binMux)
+	t.Cleanup(binSrv.Close)
+
+	st, err := store.New(filepath.Join(t.TempDir(), "pool-parity.db"))
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	defer st.Close()
+	mds := st.MarketData()
+
+	if err := mds.SavePool(poolEntries); err != nil {
+		t.Fatalf("SavePool: %v", err)
+	}
+	if err := mds.SaveSnapshots(snaps); err != nil {
+		t.Fatalf("SaveSnapshots: %v", err)
+	}
+
+	cfg := DefaultServiceConfig
+	cfg.UniverseMode = FlowUniverseModeShadow
+	cfg.Universe.MinSize = 1
+	cfg.Universe.MaxWarmBackfillsPerCycle = 5
+	svc := NewService(mds, cfg)
+	svc.fetcher = testFetcher(binSrv.URL)
+	svc.okx = testOKXClient(dynamicOKX(t).URL)
+
+	// Cycle 1 (upd.Cycle == 0):
+	// - warmSym (parity 1, isWarmTarget=true) MUST fetch all 5 legs (not shed).
+	// - Steady-state pool symbols with parity 0 fetch 5 legs; parity 1 skip the 2 display legs (3 core legs).
+	resetCounts()
+	if err := svc.RefreshFlowOnce(context.Background()); err != nil {
+		t.Fatalf("cycle 1: %v", err)
+	}
+	mu.Lock()
+	if got := len(legCalls[warmSym]); got != 5 {
+		mu.Unlock()
+		t.Fatalf("cycle 1 warm pool target %s fetched %d legs, want all 5", warmSym, got)
+	}
+	for _, sym := range poolSyms {
+		calls := legCalls[sym]
+		if ShardForSymbol(sym, 2) == 0 {
+			if len(calls) != 5 || calls["/futures/data/topLongShortAccountRatio"] != 1 || calls["/futures/data/takerlongshortRatio"] != 1 {
+				mu.Unlock()
+				t.Fatalf("cycle 1 parity-0 pool symbol %s expected 5 legs, got %v", sym, calls)
+			}
+		} else {
+			if len(calls) != 3 || calls["/futures/data/topLongShortAccountRatio"] != 0 || calls["/futures/data/takerlongshortRatio"] != 0 {
+				mu.Unlock()
+				t.Fatalf("cycle 1 parity-1 pool symbol %s expected 3 core legs (2 display skipped), got %v", sym, calls)
+			}
+		}
+	}
+	mu.Unlock()
+
+	// Cycle 2 (upd.Cycle == 1):
+	// - Halves alternate: parity-1 symbols now fetch all 5 legs (backfilling ts0 & ts1 display fields),
+	//   while parity-0 symbols skip the 2 display legs without overwriting Cycle 1's display columns with NULL.
+	resetCounts()
+	if err := svc.RefreshFlowOnce(context.Background()); err != nil {
+		t.Fatalf("cycle 2: %v", err)
+	}
+	mu.Lock()
+	for _, sym := range poolSyms {
+		calls := legCalls[sym]
+		if ShardForSymbol(sym, 2) == 1 {
+			if len(calls) != 5 || calls["/futures/data/topLongShortAccountRatio"] != 1 || calls["/futures/data/takerlongshortRatio"] != 1 {
+				mu.Unlock()
+				t.Fatalf("cycle 2 parity-1 pool symbol %s expected 5 legs, got %v", sym, calls)
+			}
+		} else {
+			if len(calls) != 3 || calls["/futures/data/topLongShortAccountRatio"] != 0 || calls["/futures/data/takerlongshortRatio"] != 0 {
+				mu.Unlock()
+				t.Fatalf("cycle 2 parity-0 pool symbol %s expected 3 core legs (2 display skipped), got %v", sym, calls)
+			}
+		}
+	}
+	mu.Unlock()
+
+	// Verify DB state across all 50 pool symbols: both parity halves must have non-nil
+	// display columns (parity-0 preserved from cycle 1; parity-1 backfilled on cycle 2).
+	for _, sym := range poolSyms {
+		rows, err := mds.FlowStatsSince("binance", sym, ts0.Add(-time.Minute))
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("%s rows = %d err=%v, want 2", sym, len(rows), err)
+		}
+		for _, r := range rows {
+			if r.TopLSAccount == nil || r.TakerLSRatio == nil || r.GlobalLSAccount == nil || r.TopLSPosition == nil {
+				t.Fatalf("%s ts=%d missing core or preserved/backfilled display cols: %+v", sym, r.Ts, r)
+			}
+		}
+	}
+}
