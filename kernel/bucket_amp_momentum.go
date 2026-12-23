@@ -11,8 +11,9 @@ import (
 )
 
 // ============================================================================
-// Bucket `amp_momentum` (Shadow Pre-Registration Frozen 2026-12-22)
-// Source: MOMENTUM-PREREG.md (FrozenRuleHash 6840d614a145)
+// Bucket `amp_momentum` v2 (Shadow Pre-Registration Frozen 2026-12-23)
+// Source: MOMENTUM-PREREG-V2.md (FrozenRuleHash b32b015bf1a4; supersedes v1 6840d614a145)
+// Review: MOMENTUM-GATE-REVIEW.md (§6 v2 constant diff)
 // Design: MOMENTUM-PATTERN-DESIGN.md (v1.0)
 //
 // ⚠️ SHADOW-ONLY UNVALIDATED CANDIDATE:
@@ -28,7 +29,7 @@ const (
 	// Universe, liquidity, turnover & hygiene gates (§1)
 	AmpMinQuoteVolumeUSD        = 10_000_000.0
 	AmpMinOIValueUSD            = 5_000_000.0
-	AmpMinTurnoverRatio         = 1.50
+	AmpMinTurnoverRatio         = 0.75    // v2: 1.50 -> 0.75 [telemetry-derived + unverified-proposal]
 	AmpMaxAbsBasis              = 0.0040  // |(MarkPrice - LastPrice)/MarkPrice| <= 40 bps both sides
 	AmpShortMinBasisExclusive   = -0.0030 // (MarkPrice - LastPrice)/MarkPrice > -30 bps for short
 	AmpOILookback1h             = 1 * time.Hour
@@ -46,56 +47,58 @@ const (
 	AmpOppositeCooldownDuration = 8 * time.Hour
 
 	// BTC secondary macro guards (§2)
-	AmpCounterRegimeRS24AbsMin = 15.0 // long in BTC down >= +15.0; short in BTC up <= -15.0
-	AmpCounterRegimeRS4AbsMin  = 5.0  // long in BTC down >= +5.0; short in BTC up <= -5.0
+	AmpCounterRegimeRS24AbsMin = 10.0 // v2: 15.0 -> 10.0 [telemetry-derived + unverified-proposal]
+	AmpCounterRegimeRS4AbsMin  = 3.5  // v2: 5.0 -> 3.5 [telemetry-derived + unverified-proposal]
 	AmpBTC1hShockAbsPct        = 2.0  // |btc_chg_1h| >= 2.0% against direction
 	AmpBTC1hShockATRMult       = 1.80 // |btc_chg_1h| >= 1.80 * btc_atr14_1h_pct against direction
 
 	// Stage 3 Hard Disqualifiers / Exhaustion vetoes (§3.1 — evaluated first)
-	AmpExhaustMaxAmp24Pct         = 55.0
-	AmpExhaustMaxDist1hATR        = 3.20
-	AmpExhaustMaxDist15mATR       = 1.80
-	AmpExhaustLongMaxChg24Pct     = 42.0
-	AmpExhaustLongMaxChg4Pct      = 22.0
-	AmpExhaustLongMaxRSI1h        = 80.0
-	AmpExhaustShortMinChg24Pct    = -35.0
-	AmpExhaustShortMinChg4Pct     = -18.0
-	AmpExhaustShortMinRSI1h       = 20.0
-	AmpClimaxMinRVOL1h            = 5.0
-	AmpClimaxMaxOIChg1h           = -0.020
-	AmpClimaxMaxOppWick1h         = 0.45
-	AmpStaircaseDirBars1h         = 5
-	AmpStaircaseLookback15mBars   = 20
-	AmpStaircaseTouchATR15mMult   = 0.50
-	AmpPinbarLookback1hBars       = 3
-	AmpPinbarWickATR1hMult        = 1.50
-	AmpCrowdStage1AbsFunding      = 0.0005 // long >= +0.0005; short <= -0.0005
-	AmpCrowdStage2AbsFunding      = 0.0003 // long >= +0.0003; short <= -0.0003
-	AmpCrowdMaxOpposingLSDiff     = 0.50   // long: global - top >= +0.50; short: top - global >= +0.50
+	AmpExhaustMaxAmp24Pct          = 55.0
+	AmpExhaustMaxDist1hATR         = 3.20
+	AmpExhaustMaxDist15mATR        = 1.80
+	AmpExhaustLongMaxChg24Pct      = 42.0
+	AmpExhaustLongMaxChg4Pct       = 22.0
+	AmpExhaustLongMaxRSI1h         = 80.0
+	AmpExhaustShortMinChg24Pct     = -35.0
+	AmpExhaustShortMinChg4Pct      = -18.0
+	AmpExhaustShortMinRSI1h        = 20.0
+	AmpClimaxMinRVOL1h             = 5.0
+	AmpClimaxMaxOIChg1h            = -0.020
+	AmpClimaxMaxOppWick1h          = 0.45
+	AmpStaircaseDirBars1h          = 5
+	AmpStaircaseLookback15mBars    = 20
+	AmpStaircaseTouchATR15mMult    = 0.50
+	AmpPinbarLookback1hBars        = 3
+	AmpPinbarWickATR1hMult         = 1.50
+	AmpCrowdStage1AbsFunding       = 0.0005 // long >= +0.0005; short <= -0.0005
+	AmpCrowdStage2AbsFunding       = 0.0003 // long >= +0.0003; short <= -0.0003
+	AmpCrowdMaxOpposingLSDiff      = 0.50   // long: global - top >= +0.50 (unchanged)
+	AmpCrowdShortMaxOpposingLSDiff = 1.00   // v2 short: top - global >= +1.00 [telemetry-derived + repo-30d-evidence + unverified-proposal]
 
 	// Stage 1 IGNITION (§3.2)
 	AmpStage1MinAmp24Pct      = 12.0
-	AmpStage1MaxAmp24Pct      = 28.0
-	AmpStage1MaxPrior20AmpPct = 16.0
+	AmpStage1MaxAmp24Pct      = 36.0 // v2: 28.0 -> 36.0 [design-evidence-derived + unverified-proposal]
+	AmpStage1MaxPrior20AmpPct = 20.0 // v2: 16.0 -> 20.0 [design-evidence-derived + unverified-proposal]
 	AmpStage1MinVolExp        = 0.85
 	AmpStage1MaxVolExp        = 1.60
 	AmpStage1MinRVOL1h        = 2.20
 	AmpStage1MinRVOL4h        = 1.80
-	AmpStage1MinOIChg4h       = 0.030
+	AmpStage1MinOIChg4h       = 0.030  // long Stage 1 floor (unchanged)
+	AmpShortMinOIChg4h        = -0.015 // v2 short Stage 1 & Stage 2 floor [unverified-proposal]
 	AmpStage1LongMinChg24Pct  = 6.0
 	AmpStage1LongMaxChg24Pct  = 20.0
 	AmpStage1ShortMinChg24Pct = -18.0
 	AmpStage1ShortMaxChg24Pct = -6.0
-	AmpStage1MinDirChg4Pct    = 4.0
-	AmpStage1MaxDirChg4Pct    = 14.0
+	AmpStage1MinDirChg4Pct    = 3.0  // v2: 4.0 -> 3.0 [unverified-proposal]
+	AmpStage1MaxDirChg4Pct    = 18.0 // v2: 14.0 -> 18.0 [unverified-proposal]
 	AmpStage1MinAbsRS4Pct     = 3.0
 	AmpStage1MinRPos24        = 0.72
 
 	// Stage 2 ACCELERATION (§3.3)
-	AmpStage2MinVolExpExclusive   = 1.15 // vol_exp in (1.15, 2.60]
+	AmpStage2MinVolExp            = 1.00 // v2: >1.15 -> >=1.00 (vol_exp in [1.00, 2.60]) [unverified-proposal]
 	AmpStage2MaxVolExp            = 2.60
 	AmpStage2MinRVOL4h            = 1.60
-	AmpStage2MinOIChg4h           = 0.040
+	AmpStage2MinOIChg4h           = 0.040 // long Stage 2 floor (unchanged; short uses AmpShortMinOIChg4h = -0.015)
 	AmpStage2BandAMinAmp24Pct     = 18.0
 	AmpStage2MaxAmp24Pct          = 55.0
 	AmpStage2BandBMinAmp24Excl    = 28.0
@@ -105,12 +108,12 @@ const (
 	AmpStage2ShortMinChg24        = -35.0
 	AmpStage2ShortBandAMaxChg24Ex = -18.0
 	AmpStage2ShortBandBMaxChg24   = -12.0
-	AmpStage2LongMinChg4          = 3.0
+	AmpStage2LongMinChg4          = 1.0 // v2: 3.0 -> 1.0 [unverified-proposal]
 	AmpStage2LongMaxChg4          = 22.0
 	AmpStage2ShortMinChg4         = -18.0
-	AmpStage2ShortMaxChg4         = -3.0
+	AmpStage2ShortMaxChg4         = -1.0 // v2: -3.0 -> -1.0 [unverified-proposal]
 	AmpStage2MinAbsRS24Pct        = 12.0
-	AmpStage2MinAbsRS4Pct         = 2.5
+	AmpStage2MinAbsRS4Pct         = 1.0 // v2: 2.5 -> 1.0 [unverified-proposal]
 	AmpStage2MinRPos24            = 0.65
 
 	// Trigger B: pullback_reclaim (§4.1 / §4.2 — Stage 1 or Stage 2, preferred)
@@ -119,16 +122,17 @@ const (
 	AmpTrigBShortMinChg1hPct    = -3.5
 	AmpTrigBShortMaxChg1hPct    = 2.5
 	AmpTrigBMaxOppWick1h        = 0.35
-	AmpTrigBTouchATR15mMult     = 0.35
+	AmpTrigBLookback15mBars     = 6    // v2: 4x15m -> 6x15m (90m) [build-report-derived + unverified-proposal]
+	AmpTrigBTouchATR15mMult     = 0.50 // v2: 0.35 -> 0.50 [build-report-derived + unverified-proposal]
 	AmpTrigBMaxRetrace12hRatio  = 0.45
 	AmpTrigBReclaimVolPrevMult  = 1.20
 	AmpTrigBPullbackVolSMA20Max = 0.85
 	AmpTrigBLongMinDist15mATR   = -0.30
-	AmpTrigBLongMaxDist15mATR   = 0.95
-	AmpTrigBShortMinDist15mATR  = -0.95
+	AmpTrigBLongMaxDist15mATR   = 1.20  // v2: 0.95 -> 1.20 [build-report-derived + unverified-proposal]
+	AmpTrigBShortMinDist15mATR  = -1.20 // v2: -0.95 -> -1.20 [build-report-derived + unverified-proposal]
 	AmpTrigBShortMaxDist15mATR  = 0.30
-	AmpTrigBLongMaxRSI1h        = 72.0
-	AmpTrigBShortMinRSI1h       = 28.0
+	AmpTrigBLongMaxRSI1h        = 75.0 // v2: 72.0 -> 75.0 [build-report-derived + unverified-proposal]
+	AmpTrigBShortMinRSI1h       = 25.0 // v2: 28.0 -> 25.0 [build-report-derived + unverified-proposal]
 	AmpTrigBMinOIChg1h          = -0.010
 	AmpTrigBLongMinTakerBuy1h   = 0.51
 	AmpTrigBShortMaxTakerBuy1h  = 0.49
@@ -188,18 +192,22 @@ const (
 	ReasonAmpExhaustionVeto           = "amp_exhaustion_veto"
 	ReasonAmpPass1Top8Cap             = "amp_pass1_top8_cap"
 	ReasonAmpInsufficientRoomR        = "amp_insufficient_room_r"
+	ReasonAmpDormantChg24             = "amp_dormant_chg24"
+	ReasonAmpStageNotMatched          = "amp_stage_not_matched"
+	ReasonAmpTrig1hNotMatched         = "amp_trig1h_not_matched"
+	ReasonAmpTrig15mNotMatched        = "amp_trig15m_not_matched"
 )
 
-const ampMomentumCanonicalSpec = "AMP1:amp_momentum:prereg_20261222:" +
-	"clock=utc_hour_closed_only;excl=[BTCUSDT,ETHUSDT];qv>=10000000;oival>=5000000;qv_oi_ratio>=1.50;" +
+const ampMomentumCanonicalSpec = "AMP2:amp_momentum:prereg_v2_20261223:" +
+	"clock=utc_hour_closed_only;excl=[BTCUSDT,ETHUSDT];qv>=10000000;oival>=5000000;qv_oi_ratio>=0.75;" +
 	"stale<=10m_hist15m_flowoi25m_ls2h;maturity>=60L_168S;basis_abs<=0.0040;short_basis>-0.0030;pass1_top8_per_dir;" +
-	"btc4h_secondary:(all4_armed,long_in_down:rs24>=+15.0&&rs4>=+5.0,short_in_up:rs24<=-15.0&&rs4<=-5.0,btc1h_shock_veto:|btc1h|>=2.0pct_or_1.8atr14);" +
-	"exhaustion_veto:(amp24>55.0,chg24>+42.0L_<-35.0S,chg4>+22.0L_<-18.0S,|c-ema20_1h|/atr14_1h>3.20,|dist15m_atr|>1.80,rsi14_1h>80L_<20S,climax:(rvol1h>=5.0&&(oi1h<=-0.020||opp_wick1h>0.45)),staircase_5x1h_no_15m_0.5atr,pinbar3h_1.5atr_unreclaimed,fund>=+0.0005L_<=-0.0005S_acc:+0.0003L_-0.0003S,ls_crowd_opp>=0.50);" +
-	"stage1_ignition:(chg24_in[+6.0,+20.0]L_[-18.0,-6.0]S,amp24_in[12.0,28.0],base:(amp_prior20<=16.0||vol_exp_in[0.85,1.60]),chg4_in[+4.0,+14.0]L_[-14.0,-4.0]S,|rs4|>=3.0,rvol1h>=2.20_or_rvol4h>=1.80,oi4h>=+0.030,rpos24>=0.72);" +
-	"stage2_accel:(pullback_only,((chg24_in(+20.0,+42.0]L_[-35.0,-18.0)S&&amp24_in[18.0,55.0])||(amp24_in(28.0,55.0]&&chg24_in[+14.0,+42.0]L_[-35.0,-12.0]S)),ema20_50_1h_aligned,vol_exp_in(1.15,2.60],rvol4h>=1.60,oi4h>=+0.040,|rs24|>=12.0,|rs4|>=2.5,chg4_dir>=3.0,rpos24>=0.65);" +
-	"trigB_pb_reclaim:(preferred,chg1h_in[-2.5,+3.5]L_[-3.5,+2.5]S,opp_wick1h<=0.35,touch4x15m_ema20_0.35atr,retrace<=0.45_range12h,c1h_ema20_ok,reclaim15m:(c_gt_ema20_open_prevhi_mirror),vol15m_reclaim>=1.20prev_or_pb<=0.85sma20,dist15m_in[-0.30,+0.95]L_[-0.95,+0.30]S,rsi14_1h<=72L_>=28S,oi1h>=-0.010,tbr1h>=0.51L_<=0.49S,nf4h_aligned_36of48);" +
+	"btc4h_secondary:(all4_armed,long_in_down:rs24>=+10.0&&rs4>=+3.5,short_in_up:rs24<=-10.0&&rs4<=-3.5,btc1h_shock_veto:|btc1h|>=2.0pct_or_1.8atr14);" +
+	"exhaustion_veto:(amp24>55.0,chg24>+42.0L_<-35.0S,chg4>+22.0L_<-18.0S,|c-ema20_1h|/atr14_1h>3.20,|dist15m_atr|>1.80,rsi14_1h>80L_<20S,climax:(rvol1h>=5.0&&(oi1h<=-0.020||opp_wick1h>0.45)),staircase_5x1h_no_15m_0.5atr,pinbar3h_1.5atr_unreclaimed,fund>=+0.0005L_<=-0.0005S_acc:+0.0003L_-0.0003S,ls_crowd_opp>=0.50L_1.00S);" +
+	"stage1_ignition:(chg24_in[+6.0,+20.0]L_[-18.0,-6.0]S,amp24_in[12.0,36.0],base:(amp_prior20<=20.0||vol_exp_in[0.85,1.60]),chg4_in[+3.0,+18.0]L_[-18.0,-3.0]S,|rs4|>=3.0,rvol1h>=2.20_or_rvol4h>=1.80,oi4h>=+0.030L_-0.015S,rpos24>=0.72);" +
+	"stage2_accel:(pullback_only,((chg24_in(+20.0,+42.0]L_[-35.0,-18.0)S&&amp24_in[18.0,55.0])||(amp24_in(28.0,55.0]&&chg24_in[+14.0,+42.0]L_[-35.0,-12.0]S)),ema20_50_1h_aligned,vol_exp_in[1.00,2.60],rvol4h>=1.60,oi4h>=+0.040L_-0.015S,|rs24|>=12.0,|rs4|>=1.0,chg4_dir>=1.0,rpos24>=0.65);" +
+	"trigB_pb_reclaim:(preferred,chg1h_in[-2.5,+3.5]L_[-3.5,+2.5]S,opp_wick1h<=0.35,touch6x15m_ema20_0.50atr,retrace<=0.45_range12h,c1h_ema20_ok,reclaim15m:(c1_gt_ema20_open_prevhi_or_c2_gt_ema20_open_prev3hi_held_c1_gt_ema20_mirror),vol15m_reclaim>=1.20prev_or_pb6<=0.85sma20,dist15m_in[-0.30,+1.20]L_[-1.20,+0.30]S,rsi14_1h<=75L_>=25S,oi1h>=-0.010,tbr1h>=0.51L_<=0.49S,nf4h_aligned_36of48);" +
 	"trigA_cont:(stage1_only,break_12h_hl,chg1h_in[+2.0,+7.0]L_[-7.0,-2.0]S,body_eff>=0.55,opp_wick1h<=0.25,dist15m_in[+0.10,+1.25]L_[-1.25,-0.10]S,rsi14_1h<=74L_>=26S,tbr1h>=0.55L_<=0.45S,nf1h_10of12_nf4h_36of48_aligned);" +
-	"stop:(trigB=max(pb4x15m_ext+0.25atr15m,0.90*atr14_1h),trigA=max(2bar1h_ext+0.15atr14_1h,1.10*atr14_1h),stop_pct_in[0.020,0.100],room_r_1h4h>=1.80);" +
+	"stop:(trigB=max(pb6x15m_ext+0.25atr15m,0.90*atr14_1h),trigA=max(2bar1h_ext+0.15atr14_1h,1.10*atr14_1h),stop_pct_in[0.020,0.100],room_r_1h4h>=1.80);" +
 	"exit_amp_ladder_trail_v1:(1m_sl_first,tp1=0.35@1.50R_sl_to_+0.15R_next1m,tp2=0.35@3.00R_sl_to_max1.50R_chandelier1.50R_tight1.10R_at5R_next1m,stag6h_lt_0.50R_if_no_tp1,max_hold=16.0h,fee_taker=0.0015_stress=0.0025_maker=0.00095);" +
 	"cooldown:(same_dir=12h_hour,opp_dir=8h_hour,post_stop=6h_2stops36h=24h);caps:(router_slots=1_prob_2_port,1_per_hr,4_per_day_total_3_per_leg)"
 
@@ -696,9 +704,9 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 				btcState.Chg1hPct > -AmpBTC1hShockATRMult*btcState.ATR14_1hPct {
 				candDir = "long"
 			} else if basis > AmpShortMinBasisExclusive &&
-				oiChg4h >= AmpStage1MinOIChg4h && nf4h < 0 &&
+				oiChg4h >= AmpShortMinOIChg4h && nf4h < 0 &&
 				curSnap.FundingRate > -AmpCrowdStage1AbsFunding &&
-				(topLSPos-globalLS) < AmpCrowdMaxOpposingLSDiff &&
+				(topLSPos-globalLS) < AmpCrowdShortMaxOpposingLSDiff &&
 				btcState.Chg1hPct < AmpBTC1hShockAbsPct &&
 				btcState.Chg1hPct < AmpBTC1hShockATRMult*btcState.ATR14_1hPct {
 				candDir = "short"
@@ -875,7 +883,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			isShort = true
 		} else {
 			markReadyNow()
-			addSuppression(sym, "", ReasonRouteRuleNotMatched,
+			addSuppression(sym, "", ReasonAmpDormantChg24,
 				fmt.Sprintf("chg_24h=%+.2f%% inside (-6.0%%, +6.0%%) dormant band", chg24h))
 			continue
 		}
@@ -1002,7 +1010,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 					fmt.Sprintf("funding_rate=%.6f <= %.6f", curSnap.FundingRate, -AmpCrowdStage1AbsFunding))
 				continue
 			}
-			if (topLSPos - globalLS) >= AmpCrowdMaxOpposingLSDiff {
+			if (topLSPos - globalLS) >= AmpCrowdShortMaxOpposingLSDiff {
 				markReadyNow()
 				addSuppression(sym, "short", ReasonAmpExhaustionVeto,
 					fmt.Sprintf("short crowding veto: top_minus_global_ls=%+.3f", topLSPos-globalLS))
@@ -1028,10 +1036,14 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		}
 
 		stage := 0
+		minOI4hS1 := AmpStage1MinOIChg4h
+		if isShort {
+			minOI4hS1 = AmpShortMinOIChg4h
+		}
 		stage1Common := amp24hPct >= AmpStage1MinAmp24Pct && amp24hPct <= AmpStage1MaxAmp24Pct &&
 			(ampPrior20hPct <= AmpStage1MaxPrior20AmpPct || (volExp >= AmpStage1MinVolExp && volExp <= AmpStage1MaxVolExp)) &&
 			(rvol1h >= AmpStage1MinRVOL1h || rvol4h >= AmpStage1MinRVOL4h) &&
-			oiChg4h >= AmpStage1MinOIChg4h &&
+			oiChg4h >= minOI4hS1 &&
 			rpos24 >= AmpStage1MinRPos24
 		if stage1Common {
 			if !isShort {
@@ -1050,9 +1062,13 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		}
 
 		if stage == 0 {
-			stage2Common := volExp > AmpStage2MinVolExpExclusive && volExp <= AmpStage2MaxVolExp &&
+			minOI4hS2 := AmpStage2MinOIChg4h
+			if isShort {
+				minOI4hS2 = AmpShortMinOIChg4h
+			}
+			stage2Common := volExp >= AmpStage2MinVolExp && volExp <= AmpStage2MaxVolExp &&
 				rvol4h >= AmpStage2MinRVOL4h &&
-				oiChg4h >= AmpStage2MinOIChg4h &&
+				oiChg4h >= minOI4hS2 &&
 				rpos24 >= AmpStage2MinRPos24
 			if stage2Common {
 				if !isShort {
@@ -1097,7 +1113,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 
 		if stage == 0 {
 			markReadyNow()
-			addSuppression(sym, dir, ReasonRouteRuleNotMatched,
+			addSuppression(sym, dir, ReasonAmpStageNotMatched,
 				fmt.Sprintf("neither Stage1 Ignition nor Stage2 Acceleration matched (chg24=%+.2f%% chg4=%+.2f%% amp24=%.2f%% rvol1h=%.2f rvol4h=%.2f oi4h=%+.4f)",
 					chg24h, chg4h, amp24hPct, rvol1h, rvol4h, oiChg4h))
 			continue
@@ -1167,7 +1183,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 		if !trigB1hOK {
 			if !trigA1hPossible {
 				markReadyNow()
-				addSuppression(sym, dir, ReasonRouteRuleNotMatched,
+				addSuppression(sym, dir, ReasonAmpTrig1hNotMatched,
 					fmt.Sprintf("1h/flow trigger gates not matched (stage=%d chg1h=%+.2f%% tbr1h=%.3f nf4h=%+.0f)",
 						stage, chg1h, takerBuyRatio1h, nf4h))
 				continue
@@ -1181,7 +1197,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			}
 			if (!isShort && nf1h <= 0) || (isShort && nf1h >= 0) {
 				markReadyNow()
-				addSuppression(sym, dir, ReasonRouteRuleNotMatched,
+				addSuppression(sym, dir, ReasonAmpTrig1hNotMatched,
 					fmt.Sprintf("Trigger A net_flow_1h=%+.2f unaligned for %s", nf1h, dir))
 				continue
 			}
@@ -1381,10 +1397,10 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			need21stBarMissing := false
 
 			if c.trigB1hOK {
-				// Trailing 4 closed 15m bars [evalHour-1h, evalHour)
-				win4_15m := closed15m[m15-4 : m15]
-				pbLow, pbHigh := win4_15m[0].Low, win4_15m[0].High
-				for _, b := range win4_15m[1:] {
+				// Trailing 6 closed 15m bars [evalHour-90m, evalHour) (§4.1 / §4.2 v2)
+				win6_15m := closed15m[m15-AmpTrigBLookback15mBars : m15]
+				pbLow, pbHigh := win6_15m[0].Low, win6_15m[0].High
+				for _, b := range win6_15m[1:] {
 					if b.Low < pbLow {
 						pbLow = b.Low
 					}
@@ -1417,25 +1433,38 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 
 				last15 := closed15m[m15-1]
 				prev15 := closed15m[m15-2]
+				prev2_15 := closed15m[m15-3]
+				ema20Prev15m := ema20Series15m[m15-2]
 
 				structAndReclaimOK := false
+				reclaimNow := false
+				reclaimPrevHeld := false
 				if !c.isShort {
 					touchOK := pbLow <= ema20_15m+AmpTrigBTouchATR15mMult*atr14_15m
 					retraceOK := (hi6 - pbLow) <= AmpTrigBMaxRetrace12hRatio*range12h
-					reclaimOK := last15.Close > ema20_15m && last15.Close > last15.Open && last15.Close > prev15.High
+					reclaimNow = last15.Close > ema20_15m && last15.Close > last15.Open && last15.Close > prev15.High
+					reclaimPrevHeld = prev15.Close > ema20Prev15m && prev15.Close > prev15.Open &&
+						prev15.Close > prev2_15.High && last15.Close > ema20_15m
+					reclaimOK := reclaimNow || reclaimPrevHeld
 					distOK := dist15mATR >= AmpTrigBLongMinDist15mATR && dist15mATR <= AmpTrigBLongMaxDist15mATR
 					structAndReclaimOK = touchOK && retraceOK && reclaimOK && distOK
 				} else {
 					touchOK := pbHigh >= ema20_15m-AmpTrigBTouchATR15mMult*atr14_15m
 					retraceOK := (pbHigh - lo6) <= AmpTrigBMaxRetrace12hRatio*range12h
-					reclaimOK := last15.Close < ema20_15m && last15.Close < last15.Open && last15.Close < prev15.Low
+					reclaimNow = last15.Close < ema20_15m && last15.Close < last15.Open && last15.Close < prev15.Low
+					reclaimPrevHeld = prev15.Close < ema20Prev15m && prev15.Close < prev15.Open &&
+						prev15.Close < prev2_15.Low && last15.Close < ema20_15m
+					reclaimOK := reclaimNow || reclaimPrevHeld
 					distOK := dist15mATR >= AmpTrigBShortMinDist15mATR && dist15mATR <= AmpTrigBShortMaxDist15mATR
 					structAndReclaimOK = touchOK && retraceOK && reclaimOK && distOK
 				}
 
 				if structAndReclaimOK {
-					volOK := last15.Volume > 0 && prev15.Volume > 0 &&
+					volSurgeNow := reclaimNow && last15.Volume > 0 && prev15.Volume > 0 &&
 						last15.Volume >= AmpTrigBReclaimVolPrevMult*prev15.Volume
+					volSurgePrev := reclaimPrevHeld && prev15.Volume > 0 && prev2_15.Volume > 0 &&
+						prev15.Volume >= AmpTrigBReclaimVolPrevMult*prev2_15.Volume
+					volOK := volSurgeNow || volSurgePrev
 					if !volOK {
 						if m15 < 21 || closed15m[m15-21].Time != evalHourMs-21*fifteenMinMs {
 							need21stBarMissing = true
@@ -1453,7 +1482,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 							if vol20Valid && smaVol20 > 0 {
 								counterSum := 0.0
 								counterCnt := 0
-								for _, b := range closed15m[m15-4 : m15-1] { // 15m[-4..-2]
+								for _, b := range closed15m[m15-AmpTrigBLookback15mBars : m15-1] { // 15m[-6..-2]
 									if (!c.isShort && b.Close < b.Open) || (c.isShort && b.Close > b.Open) {
 										counterSum += b.Volume
 										counterCnt++
@@ -1508,7 +1537,7 @@ func (e *AmpMomentumEvaluator) Evaluate(in RouteEvalInput) RouteEvalOutput {
 			markSurvivorReady(c, true)
 
 			if entryMode == 0 {
-				addSuppression(c.sym, c.dir, ReasonRouteRuleNotMatched,
+				addSuppression(c.sym, c.dir, ReasonAmpTrig15mNotMatched,
 					fmt.Sprintf("no entry trigger fired (stage=%d dist15m_atr=%+.3f)", c.stage, dist15mATR))
 				continue
 			}

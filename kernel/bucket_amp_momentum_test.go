@@ -697,8 +697,8 @@ func TestAmpMomentum_FrozenRuleHashAndStagesTriggersFeaturesOrder(t *testing.T) 
 	if ev.BucketID() != store.BucketIDAmpMomentum {
 		t.Fatalf("BucketID = %q, want %q", ev.BucketID(), store.BucketIDAmpMomentum)
 	}
-	if ev.RuleHash() != "6840d614a145" {
-		t.Fatalf("FrozenRuleHash mismatch: got %q, want %q", ev.RuleHash(), "6840d614a145")
+	if ev.RuleHash() != "b32b015bf1a4" {
+		t.Fatalf("FrozenRuleHash mismatch: got %q, want %q", ev.RuleHash(), "b32b015bf1a4")
 	}
 	if !ev.IsUnvalidatedCandidate() {
 		t.Fatalf("amp_momentum MUST report IsUnvalidatedCandidate() == true")
@@ -796,26 +796,34 @@ func TestAmpMomentum_BTCMacroAllFourStatesCounterRegimeAnd1hShockBreaker(t *test
 
 	// 1. Both legs remain ARMED across all 4 BTC regimes when counter-regime RS escalation passes!
 	//    - In BTC "down" (btc_24h = -2.22%, btc_4h = -1.12%):
-	//      S1LPBUSDT has chg_24h = +13.0% -> rs24 = +15.22% >= +15.0% AND rs4 = +8.65 - (-1.12) = +9.77% >= +5.0% -> FIRES!
-	//      Now test a weaker long in BTC "down" with chg_24h = +11.5% -> rs24 = +13.72% < +15.0% -> VETOED by ReasonAmpBTCMacroVeto!
+	//      S1LPBUSDT has chg_24h = +13.0% -> rs24 = +15.22% >= +10.0% AND rs4 = +8.65 - (-1.12) = +9.77% >= +3.5% -> FIRES!
+	//      MIDLONGUSDT has chg_24h = +11.33% -> rs24 = +13.55% >= +10.0% (v2 unlocked [10%, 15%) decoupler!) -> FIRES!
+	//      WEAKLONGUSDT has chg_24h = +6.60% -> rs24 = +8.82% < +10.0% -> VETOED by ReasonAmpBTCMacroVeto!
 	btcDown := buildAmpBTCFixture(evalHour, TP1BTCRegimeDown)
 	strongLongInDown := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("STRONGLONGUSDT"))
+	midLongInDown := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("MIDLONGUSDT"))
+	for i := range midLongInDown.Bars1h {
+		if midLongInDown.Bars1h[i].Time == evalHour.Add(-25*time.Hour).UnixMilli() {
+			midLongInDown.Bars1h[i].Close = 101.5
+			midLongInDown.Klines1h[i].Close = 101.5
+		}
+	}
 	weakLongInDown := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("WEAKLONGUSDT"))
-	// Raise c24 on WEAKLONGUSDT from 100 -> 101.5 so chg_24h = +11.33%, rs24 = +13.55% < +15.0%
+	// Raise c24 on WEAKLONGUSDT from 100 -> 106.0 so chg_24h = +6.60% (>= +6.0%), rs24 = +8.82% < +10.0%
 	for i := range weakLongInDown.Bars1h {
 		if weakLongInDown.Bars1h[i].Time == evalHour.Add(-25*time.Hour).UnixMilli() {
-			weakLongInDown.Bars1h[i].Close = 101.5
-			weakLongInDown.Klines1h[i].Close = 101.5
+			weakLongInDown.Bars1h[i].Close = 106.0
+			weakLongInDown.Klines1h[i].Close = 106.0
 		}
 	}
 	shortInDown := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBShortSpec("SHORTINDOWNUSDT"))
 
 	outDown := ev.Evaluate(RouteEvalInput{
 		EvalTime: evalHour,
-		Symbols:  []RouteSymbolInput{btcDown, strongLongInDown, weakLongInDown, shortInDown},
+		Symbols:  []RouteSymbolInput{btcDown, strongLongInDown, midLongInDown, weakLongInDown, shortInDown},
 	})
-	if !outDown.Telemetry.ConservationOK || len(outDown.Signals) != 2 {
-		t.Fatalf("BTC down expected STRONGLONGUSDT + SHORTINDOWNUSDT (2 signals), got %+v reasons=%v",
+	if !outDown.Telemetry.ConservationOK || len(outDown.Signals) != 3 {
+		t.Fatalf("BTC down expected STRONGLONGUSDT + MIDLONGUSDT + SHORTINDOWNUSDT (3 signals), got %+v reasons=%v",
 			outDown.Signals, outDown.ReasonCounts)
 	}
 	if outDown.ReasonCounts[ReasonAmpBTCMacroVeto] != 1 {
@@ -834,18 +842,25 @@ func TestAmpMomentum_BTCMacroAllFourStatesCounterRegimeAnd1hShockBreaker(t *test
 	}
 
 	// 3. In BTC "up" (btc_24h = +2.97%, btc_4h = +1.17%):
-	//    - Stage 1 Short (chg_24h = -12.0% -> rs24 = -14.97% > -15.0%) MUST be vetoed by counter-regime RS escalation!
-	//    - Stage 2 Short (chg_24h = -24.0% -> rs24 = -26.97% <= -15.0%, rs4 = -10.69% <= -5.0%) MUST FIRE!
+	//    - WEAKSHORTUSDT (c24 = 94.0, entry = 88.0 -> chg_24h = -6.38%, rs24 = -9.35% > -10.0%) MUST be vetoed!
+	//    - MIDSHORTUSDT (chg_24h = -12.0% -> rs24 = -14.97% <= -10.0%, rs4 = -9.50% <= -3.5%) FIRES in v2!
+	//    - STRONGSHORTUSDT (chg_24h = -21.0% -> rs24 = -23.97% <= -10.0%) FIRES!
 	btcUp := buildAmpBTCFixture(evalHour, TP1BTCRegimeUp)
 	weakShortInUp := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBShortSpec("WEAKSHORTUSDT"))
+	for i := range weakShortInUp.Bars1h {
+		if weakShortInUp.Bars1h[i].Time == evalHour.Add(-25*time.Hour).UnixMilli() {
+			weakShortInUp.Bars1h[i].Close = 94.0
+			weakShortInUp.Klines1h[i].Close = 94.0
+		}
+	}
+	midShortInUp := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBShortSpec("MIDSHORTUSDT"))
 	strongShortInUp := buildAmpCandidateFixture(evalHour, defaultAmpStage2TrigBShortSpec("STRONGSHORTUSDT"))
 	outUp := ev.Evaluate(RouteEvalInput{
 		EvalTime: evalHour,
-		Symbols:  []RouteSymbolInput{btcUp, weakShortInUp, strongShortInUp},
+		Symbols:  []RouteSymbolInput{btcUp, weakShortInUp, midShortInUp, strongShortInUp},
 	})
-	if len(outUp.Signals) != 1 || outUp.Signals[0].Symbol != "STRONGSHORTUSDT" ||
-		outUp.ReasonCounts[ReasonAmpBTCMacroVeto] != 1 {
-		t.Fatalf("BTC up expected only STRONGSHORTUSDT to pass counter-regime RS escalation, got signals=%+v reasons=%v",
+	if len(outUp.Signals) != 2 || outUp.ReasonCounts[ReasonAmpBTCMacroVeto] != 1 {
+		t.Fatalf("BTC up expected MIDSHORTUSDT + STRONGSHORTUSDT to pass v2 counter-regime RS escalation, got signals=%+v reasons=%v",
 			outUp.Signals, outUp.ReasonCounts)
 	}
 
@@ -888,10 +903,10 @@ func TestAmpMomentum_HardDisqualifiersHygieneStopRoomCooldownsAndTop8Budget(t *t
 	evalHour := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	btc := buildAmpBTCFixture(evalHour, TP1BTCRegimeRange)
 
-	// 1. Low turnover (QV/OI = 12M / 10M = 1.20 < 1.50)
+	// 1. Low turnover (QV/OI = 10.5M / 15M = 0.70 < 0.75 v2 floor)
 	lowTurnSpec := defaultAmpStage1TrigBLongSpec("LOWTURNUSDT")
-	lowTurnSpec.QuoteVolume24h = 12_000_000
-	lowTurnSpec.OIValueUSD = 10_000_000
+	lowTurnSpec.QuoteVolume24h = 10_500_000
+	lowTurnSpec.OIValueUSD = 15_000_000
 
 	// 2. Basis dislocation (|basis| = 0.0045 > 0.0040)
 	badBasisSpec := defaultAmpStage1TrigBLongSpec("BADBASISUSDT")
@@ -1054,7 +1069,7 @@ func TestGradeShadowSignal1m_AmpLadderTrailV1AllPathsFeesFundingAndZeroRegressio
 
 	baseSig := store.BucketShadowSignal{
 		BucketID:      store.BucketIDAmpMomentum,
-		RuleHash:      "6840d614a145",
+		RuleHash:      "b32b015bf1a4",
 		Symbol:        "AMPUSDT",
 		Direction:     "long",
 		EvalHourUnix:  t0.Unix(),
@@ -1566,7 +1581,7 @@ func TestBucketShadowService_AmpMomentumDualLockInertnessTop8Fetch15mAnd16hSQLit
 		t.Fatalf("ListSignalsByBucket: len=%d err=%v", len(rows), err)
 	}
 	for _, r := range rows {
-		if r.Status != store.BucketShadowStatusGraded || r.RuleHash != "6840d614a145" ||
+		if r.Status != store.BucketShadowStatusGraded || r.RuleHash != "b32b015bf1a4" ||
 			r.ExitMode != store.RouteExitModeAmpLadderTrailV1 || r.TimeExitHours != 16.0 ||
 			r.TakerExitReason != "tp2_runner_time_exit" || r.TakerGrossR == nil || *r.TakerGrossR <= 2.5 ||
 			r.TakerNetStressR == nil || r.TakerGross12hR == nil || r.TakerNet12hR == nil {
@@ -1649,5 +1664,242 @@ func TestAmpMomentum_TriggerBPrecedenceOverTriggerAAndMissingOICoverageDegradati
 		out.Telemetry.TargetCohortEligibleN != 2 || out.Telemetry.TargetCohortReadyN != 1 ||
 		math.Abs(out.Telemetry.GlobalDataReadyPct-50.0) > 1e-6 || !out.Telemetry.CoverageCompromised {
 		t.Fatalf("missing OI must degrade global and target-cohort readiness to 50%% (compromised=true): %+v", out.Telemetry)
+	}
+}
+
+func TestAmpMomentumV2_AllSection6DiffsAndGranularTelemetrySubCodes(t *testing.T) {
+	ev := NewAmpMomentumEvaluator()
+	evalHour := time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC)
+	btcRange := buildAmpBTCFixture(evalHour, TP1BTCRegimeRange)
+	const fifteenMinMs int64 = 15 * 60 * 1000
+	const hourMs int64 = 3600 * 1000
+
+	// 1. Turnover 0.80 (>= 0.75 v2, was < 1.50 v1) -> FIRES
+	turn080Spec := defaultAmpStage1TrigBLongSpec("TURN080USDT")
+	turn080Spec.QuoteVolume24h = 20_000_000
+	turn080Spec.OIValueUSD = 25_000_000 // 0.80x
+	turn080 := buildAmpCandidateFixture(evalHour, turn080Spec)
+
+	// 2. Dead Zone A unlocked: Stage 1 with amp_24h ~ 32.5% in (28%, 36%] and amp_prior20h ~ 19.1% in (16%, 20%]
+	dzA := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("DZAS1USDT"))
+	n1h := len(dzA.Bars1h)
+	dzA.Bars1h[n1h-15].Low = 89.0
+	dzA.Klines1h[n1h-15].Low = 89.0
+	dzA.Bars1h[n1h-6].High = 106.0
+	dzA.Klines1h[n1h-6].High = 106.0
+	dzA.Bars1h[n1h-1].High = 118.0
+	dzA.Bars1h[n1h-1].Low = 101.0
+	dzA.Klines1h[n1h-1].High = 118.0
+	dzA.Klines1h[n1h-1].Low = 101.0
+
+	// 3. Dead Zone B unlocked: Stage 1 fast 4h base breakout with chg_4h = +16.49% in (14%, 18%] (c4 = 97.0 -> 113.0)
+	dzB := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("DZBS1USDT"))
+	dzB.Bars1h[n1h-5].Close = 97.0
+	dzB.Bars1h[n1h-5].Low = 96.0
+	dzB.Klines1h[n1h-5].Close = 97.0
+	dzB.Klines1h[n1h-5].Low = 96.0
+
+	// 4. Dead Zone C unlocked: Short with mildly negative 4h OI (-1.2% >= -1.5%) AND high whale-vs-retail L/S (top - global = +0.82 in [0.50, 1.00))
+	dzCSpec := defaultAmpStage1TrigBShortSpec("DZCSHORTUSDT")
+	dzCSpec.OIChg4h = -0.012
+	dzCSpec.GlobalLS = 1.00
+	dzCSpec.TopLSPos = 1.82 // top - global = +0.82 (< 1.00 v2, >= 0.50 v1)
+	dzCShort := buildAmpCandidateFixture(evalHour, dzCSpec)
+
+	// 4b. Short L/S crowding boundary >= 1.00 MUST still trigger ReasonAmpExhaustionVeto!
+	shortCrowdVetoSpec := defaultAmpStage1TrigBShortSpec("SHORTCROWD100USDT")
+	shortCrowdVetoSpec.OIChg4h = -0.010
+	shortCrowdVetoSpec.GlobalLS = 1.00
+	shortCrowdVetoSpec.TopLSPos = 2.02 // top - global = +1.02 >= 1.00
+	shortCrowdVeto := buildAmpCandidateFixture(evalHour, shortCrowdVetoSpec)
+
+	// 5. Stage 2 vol_exp >= 1.00 (<= 1.15) AND Stage 2 cooling 4h return (+1.14% in [1.0%, 3.0%)) & rs_4h (+2.16% in [1.0%, 2.5%))
+	s2Cool := buildAmpCandidateFixture(evalHour, defaultAmpStage2TrigBLongSpec("S2COOL4HVOLEXPUSDT"))
+	for i := 0; i < n1h-1; i++ {
+		mid := 0.5 * (s2Cool.Bars1h[i].Open + s2Cool.Bars1h[i].Close)
+		s2Cool.Bars1h[i].High = math.Max(s2Cool.Bars1h[i].Open, s2Cool.Bars1h[i].Close) + 1.8
+		s2Cool.Bars1h[i].Low = math.Min(s2Cool.Bars1h[i].Open, s2Cool.Bars1h[i].Close) - 1.8
+		if s2Cool.Bars1h[i].High-s2Cool.Bars1h[i].Low < 3.6 {
+			s2Cool.Bars1h[i].High = mid + 1.8
+			s2Cool.Bars1h[i].Low = mid - 1.8
+		}
+		s2Cool.Klines1h[i].High = s2Cool.Bars1h[i].High
+		s2Cool.Klines1h[i].Low = s2Cool.Bars1h[i].Low
+	}
+	s2Cool.Bars1h[n1h-5].Close = 122.6
+	s2Cool.Bars1h[n1h-5].Open = 122.2
+	s2Cool.Bars1h[n1h-5].High = 124.4
+	s2Cool.Bars1h[n1h-5].Low = 120.8
+	s2Cool.Klines1h[n1h-5].Close = 122.6
+	s2Cool.Klines1h[n1h-5].Open = 122.2
+	s2Cool.Klines1h[n1h-5].High = 124.4
+	s2Cool.Klines1h[n1h-5].Low = 120.8
+
+	// 6. Dead Zone D unlocked: Trigger B with 6x15m touch at 15m[-5] (+0.42 ATR15m, outside 4x15m & >0.35 ATR),
+	//    prior-bar reclaim on 15m[-2] (> High[-3], Vol[-2] >= 1.20*Vol[-3]), quiet pause hold on 15m[-1] (> EMA20_15m,
+	//    Close[-1] < Open[-1] and <= High[-2]), dist15m ~ +1.05 in (0.95, 1.20], and RSI14_1h = 74.44 in (72.0, 75.0]!
+	dist130 := 1.30
+	dzDSpec := defaultAmpStage1TrigBLongSpec("DZDTRIGBUSDT")
+	dzDSpec.Dist15mOverride = &dist130
+	dzD := buildAmpCandidateFixture(evalHour, dzDSpec)
+	// Boost steady upward closes with two controlled dips so Wilder RSI14_1h lands in (72.0, 75.0]
+	for k := 24; k >= 2; k-- {
+		var p float64
+		if k >= 5 {
+			p = 100.0 + float64(25-k)*0.25 // k=5 -> c4 = 105.0 (chg_4h = +7.62%)
+			if k == 9 {
+				p -= 1.05
+			}
+		} else {
+			// k=4: 107.2, k=3: 106.0 (dip), k=2: 111.5 -> k=1: 113.0 (chg_1h = +1.35% in [-2.5%, +3.5%])
+			switch k {
+			case 4:
+				p = 107.2
+			case 3:
+				p = 103.50
+			case 2:
+				p = 111.5
+			}
+		}
+		idx := n1h - k
+		op := p - 0.20
+		if k == 3 {
+			op = 105.50 // red pullback 1h bar
+		}
+		dzD.Bars1h[idx].Open = op
+		dzD.Bars1h[idx].Close = p
+		dzD.Bars1h[idx].High = math.Max(op, p) + 1.40
+		dzD.Bars1h[idx].Low = math.Min(op, p) - 1.40
+		dzD.Klines1h[idx].Open = dzD.Bars1h[idx].Open
+		dzD.Klines1h[idx].Close = dzD.Bars1h[idx].Close
+		dzD.Klines1h[idx].High = dzD.Bars1h[idx].High
+		dzD.Klines1h[idx].Low = dzD.Bars1h[idx].Low
+	}
+	rsiCheck, okRSI := computeWilderRSI14(dzD.Bars1h)
+	if !okRSI || rsiCheck <= 72.0 || rsiCheck > 75.0 {
+		t.Fatalf("fixture RSI14_1h setup expected in (72.0, 75.0], got %.2f (ok=%v)", rsiCheck, okRSI)
+	}
+	// Reshape trailing 6 15m bars:
+	//   - 15m[-6], 15m[-5]: dip touching EMA20_15m + 0.44*ATR15m (between 0.35 and 0.50!), while [-4..-1] stay > EMA20 + 0.55*ATR!
+	//   - 15m[-3]: setup bar above EMA20 + 0.55*ATR (High = base15 + 0.85)
+	//   - 15m[-2]: green reclaim bar Close > High[-3], Vol[-2] = 1600 >= 1.20 * Vol[-3] (1000)
+	//   - 15m[-1]: red/pause digestion bar holding Close = 113.0 > EMA20_15m (dist ~ +1.08), Close < Open, Close < High[-2], Vol[-1] = 900 (< 1.20*1600)
+	m15 := len(dzD.Bars15m)
+	emaSeries15, _ := computeEMASeriesFull(dzD.Bars15m, 20)
+	baseEMA := emaSeries15[m15-5]
+	// [-5] (index m15-5): Low = baseEMA + 0.42 (touches <= EMA20 + 0.50*ATR, > EMA20 + 0.35*ATR!)
+	dzD.Bars15m[m15-5] = market.KlineBar{
+		Time: evalHour.UnixMilli() - 5*fifteenMinMs,
+		Open: baseEMA + 0.70, High: baseEMA + 0.80, Low: baseEMA + 0.42, Close: baseEMA + 0.60, Volume: 950,
+	}
+	// [-4] (index m15-4): Low = baseEMA + 0.62 (does NOT touch <= EMA20 + 0.50*ATR!)
+	dzD.Bars15m[m15-4] = market.KlineBar{
+		Time: evalHour.UnixMilli() - 4*fifteenMinMs,
+		Open: baseEMA + 0.65, High: baseEMA + 0.82, Low: baseEMA + 0.62, Close: baseEMA + 0.72, Volume: 950,
+	}
+	// [-3] (index m15-3): High = baseEMA + 0.85, Low = baseEMA + 0.65
+	dzD.Bars15m[m15-3] = market.KlineBar{
+		Time: evalHour.UnixMilli() - 3*fifteenMinMs,
+		Open: baseEMA + 0.72, High: baseEMA + 0.85, Low: baseEMA + 0.65, Close: baseEMA + 0.75, Volume: 1000,
+	}
+	// [-2] (index m15-2): Reclaim candle! Close = 113.15 > High[-3], High = 113.35, Vol = 1600 >= 1.20 * 1000
+	dzD.Bars15m[m15-2] = market.KlineBar{
+		Time: evalHour.UnixMilli() - 2*fifteenMinMs,
+		Open: baseEMA + 0.76, High: 113.35, Low: baseEMA + 0.70, Close: 113.15, Volume: 1600,
+	}
+	// [-1] (index m15-1): Pause bar holding above EMA20_15m! Open = 113.12, Close = 113.00 (< Open, < High[-2]!), Low = baseEMA + 0.80, Vol = 900
+	dzD.Bars15m[m15-1] = market.KlineBar{
+		Time: evalHour.UnixMilli() - 1*fifteenMinMs,
+		Open: 113.12, High: 113.20, Low: baseEMA + 0.80, Close: 113.00, Volume: 900,
+	}
+
+	// 7. Granular sub-stage telemetry reason codes (1 symbol for each of the 4 new sub-codes!):
+	//   7a. amp_dormant_chg24: |chg_24h| = +1.80% in (-6%, +6%)
+	dormant := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("SUBDORMANTUSDT"))
+	for i := range dormant.Bars1h {
+		if dormant.Bars1h[i].Time == evalHour.UnixMilli()-25*hourMs {
+			dormant.Bars1h[i].Close = 111.0
+			dormant.Klines1h[i].Close = 111.0
+		}
+	}
+	//   7b. amp_stage_not_matched: chg_24h = +13% (long), but RVOL_1h = 0.9 & RVOL_4h = 0.9 (fails Stage 1 & Stage 2)
+	noStageSpec := defaultAmpStage1TrigBLongSpec("SUBNOSTAGEUSDT")
+	noStageSpec.RVOL1h = 0.90
+	noStageSpec.RVOL4h = 0.90
+	noStage := buildAmpCandidateFixture(evalHour, noStageSpec)
+
+	//   7c. amp_trig1h_not_matched: passes Stage 1 long, but taker_buy_ratio_1h = 0.40 (< 0.51 Trig B and < 0.55 Trig A)
+	noTrig1hSpec := defaultAmpStage1TrigBLongSpec("SUBNOTRIG1HUSDT")
+	noTrig1hSpec.TakerBuyRatio1h = 0.40
+	noTrig1h := buildAmpCandidateFixture(evalHour, noTrig1hSpec)
+
+	//   7d. amp_trig15m_not_matched: passes Stage 1 + 1h Trig B preconditions, but dist_ema20_15m_atr = +1.45 (> +1.20 Trig B max, <= 1.80 exhaustion)
+	dist145 := 1.45
+	noTrig15mSpec := defaultAmpStage1TrigBLongSpec("SUBNOTRIG15MUSDT")
+	noTrig15mSpec.Dist15mOverride = &dist145
+	noTrig15m := buildAmpCandidateFixture(evalHour, noTrig15mSpec)
+
+	out := ev.Evaluate(RouteEvalInput{
+		EvalTime: evalHour,
+		Symbols: []RouteSymbolInput{
+			btcRange,
+			turn080, dzA, dzB, dzCShort, shortCrowdVeto, s2Cool, dzD,
+			dormant, noStage, noTrig1h, noTrig15m,
+		},
+	})
+	if !out.Telemetry.ConservationOK {
+		t.Fatalf("conservation check failed: %+v reasons=%v", out.Telemetry, out.ReasonCounts)
+	}
+	if out.ReasonCounts[ReasonRouteRuleNotMatched] != 0 {
+		t.Fatalf("expected 0 opaque route_rule_not_matched in full evaluation, got %v", out.ReasonCounts)
+	}
+	if out.ReasonCounts[ReasonAmpDormantChg24] != 1 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 ||
+		out.ReasonCounts[ReasonAmpTrig1hNotMatched] != 1 ||
+		out.ReasonCounts[ReasonAmpTrig15mNotMatched] != 1 ||
+		out.ReasonCounts[ReasonAmpExhaustionVeto] != 1 {
+		t.Fatalf("expected exact granular telemetry sub-code counts (1 each), got %v", out.ReasonCounts)
+	}
+
+	wantFired := []string{"TURN080USDT", "DZAS1USDT", "DZBS1USDT", "DZCSHORTUSDT", "S2COOL4HVOLEXPUSDT", "DZDTRIGBUSDT"}
+	if len(out.Signals) != len(wantFired) {
+		t.Fatalf("expected %d v2 unlocked signals (%v), got %d: %+v (reasons=%v)",
+			len(wantFired), wantFired, len(out.Signals), out.Signals, out.ReasonCounts)
+	}
+	firedSet := make(map[string]RouteSignal, len(out.Signals))
+	for _, s := range out.Signals {
+		firedSet[s.Symbol] = s
+	}
+	for _, sym := range wantFired {
+		if _, ok := firedSet[sym]; !ok {
+			t.Fatalf("expected %s to fire under v2 constants, missing from signals=%+v reasons=%v", sym, out.Signals, out.ReasonCounts)
+		}
+	}
+	// Verify DZDTRIGBUSDT dist_ema20_15m_atr sits strictly in the new (0.95, 1.20] corridor,
+	// and S2COOL4HVOLEXPUSDT chg_4h & rs_4h_vs_btc sit strictly inside [1.0, 3.0) and [1.0, 2.5)!
+	if d15, ok := extractSignalFeatureValue(firedSet["DZDTRIGBUSDT"], "dist_ema20_15m_atr"); !ok || d15 <= 0.95 || d15 > 1.20 {
+		t.Fatalf("expected DZDTRIGBUSDT dist_ema20_15m_atr in (0.95, 1.20], got %v (ok=%v)", d15, ok)
+	}
+	if c4, ok := extractSignalFeatureValue(firedSet["S2COOL4HVOLEXPUSDT"], "chg_4h"); !ok || c4 < 1.0 || c4 >= 3.0 {
+		t.Fatalf("expected S2COOL4HVOLEXPUSDT chg_4h in [1.0, 3.0), got %v (ok=%v)", c4, ok)
+	}
+	if rs4, ok := extractSignalFeatureValue(firedSet["S2COOL4HVOLEXPUSDT"], "rs_4h_vs_btc"); !ok || rs4 < 1.0 || rs4 >= 2.5 {
+		t.Fatalf("expected S2COOL4HVOLEXPUSDT rs_4h_vs_btc in [1.0, 2.5), got %v (ok=%v)", rs4, ok)
+	}
+
+	// Verify DeferATR pre-1h overflow (>220 QV rank) coarse screen also admits v2 short (oi_chg_4h = -0.012, top-global = +0.82)!
+	dzCPre1h := dzCShort
+	dzCPre1h.Bars1h = nil
+	dzCPre1h.Klines1h = nil
+	dzCPre1h.Bars15m = nil
+	outDefer := ev.Evaluate(RouteEvalInput{
+		EvalTime: evalHour,
+		DeferATR: true,
+		Symbols:  []RouteSymbolInput{btcRange, dzCPre1h},
+	})
+	if !outDefer.Telemetry.ConservationOK || len(outDefer.Signals) != 1 ||
+		outDefer.Signals[0].Symbol != "DZCSHORTUSDT" || outDefer.Signals[0].Direction != "short" {
+		t.Fatalf("DeferATR pre-1h overflow screen must admit v2 short (oi4h=-1.2%%, ls=+0.82), got signals=%+v reasons=%v",
+			outDefer.Signals, outDefer.ReasonCounts)
 	}
 }
