@@ -11,9 +11,9 @@ import (
 )
 
 // ============================================================================
-// Bucket `amp_momentum` v2 (Shadow Pre-Registration Frozen 2026-12-23)
-// Source: MOMENTUM-PREREG-V2.md (FrozenRuleHash b32b015bf1a4; supersedes v1 6840d614a145)
-// Review: MOMENTUM-GATE-REVIEW.md (§6 v2 constant diff)
+// Bucket `amp_momentum` v3 (Shadow Pre-Registration Frozen 2026-12-25 — Final Pre-Sample Freeze)
+// Source: MOMENTUM-PREREG-V3.md (FrozenRuleHash 756f8e8940a9; supersedes v2 b32b015bf1a4 & v1 6840d614a145)
+// Review: MOMENTUM-V3-REVIEW.md (§3.1 v3 constant diff)
 // Design: MOMENTUM-PATTERN-DESIGN.md (v1.0)
 //
 // ⚠️ SHADOW-ONLY UNVALIDATED CANDIDATE:
@@ -72,7 +72,7 @@ const (
 	AmpPinbarWickATR1hMult         = 1.50
 	AmpCrowdStage1AbsFunding       = 0.0005 // long >= +0.0005; short <= -0.0005
 	AmpCrowdStage2AbsFunding       = 0.0003 // long >= +0.0003; short <= -0.0003
-	AmpCrowdMaxOpposingLSDiff      = 0.50   // long: global - top >= +0.50 (unchanged)
+	AmpCrowdMaxOpposingLSDiff      = 0.75   // v3 long: global - top >= +0.75 (was 0.50; short 1.00 unchanged)
 	AmpCrowdShortMaxOpposingLSDiff = 1.00   // v2 short: top - global >= +1.00 [telemetry-derived + repo-30d-evidence + unverified-proposal]
 
 	// Stage 1 IGNITION (§3.2)
@@ -81,24 +81,24 @@ const (
 	AmpStage1MaxPrior20AmpPct = 20.0 // v2: 16.0 -> 20.0 [design-evidence-derived + unverified-proposal]
 	AmpStage1MinVolExp        = 0.85
 	AmpStage1MaxVolExp        = 1.60
-	AmpStage1MinRVOL1h        = 2.20
-	AmpStage1MinRVOL4h        = 1.80
-	AmpStage1MinOIChg4h       = 0.030  // long Stage 1 floor (unchanged)
+	AmpStage1MinRVOL1h        = 1.60   // v3: 2.20 -> 1.60
+	AmpStage1MinRVOL4h        = 1.30   // v3: 1.80 -> 1.30
+	AmpStage1MinOIChg4h       = 0.000  // v3: 0.030 -> 0.000 long Stage 1 floor (also DeferATR pre-1h long screen)
 	AmpShortMinOIChg4h        = -0.015 // v2 short Stage 1 & Stage 2 floor [unverified-proposal]
 	AmpStage1LongMinChg24Pct  = 6.0
 	AmpStage1LongMaxChg24Pct  = 20.0
 	AmpStage1ShortMinChg24Pct = -18.0
 	AmpStage1ShortMaxChg24Pct = -6.0
-	AmpStage1MinDirChg4Pct    = 3.0  // v2: 4.0 -> 3.0 [unverified-proposal]
+	AmpStage1MinDirChg4Pct    = 1.5  // v3: 3.0 -> 1.5 (v1: 4.0 -> v2: 3.0)
 	AmpStage1MaxDirChg4Pct    = 18.0 // v2: 14.0 -> 18.0 [unverified-proposal]
-	AmpStage1MinAbsRS4Pct     = 3.0
+	AmpStage1MinAbsRS4Pct     = 1.5  // v3: 3.0 -> 1.5
 	AmpStage1MinRPos24        = 0.72
 
 	// Stage 2 ACCELERATION (§3.3)
 	AmpStage2MinVolExp            = 1.00 // v2: >1.15 -> >=1.00 (vol_exp in [1.00, 2.60]) [unverified-proposal]
 	AmpStage2MaxVolExp            = 2.60
-	AmpStage2MinRVOL4h            = 1.60
-	AmpStage2MinOIChg4h           = 0.040 // long Stage 2 floor (unchanged; short uses AmpShortMinOIChg4h = -0.015)
+	AmpStage2MinRVOL4h            = 1.15  // v3: 1.60 -> 1.15
+	AmpStage2MinOIChg4h           = 0.005 // v3: 0.040 -> 0.005 long Stage 2 floor (short uses AmpShortMinOIChg4h = -0.015)
 	AmpStage2BandAMinAmp24Pct     = 18.0
 	AmpStage2MaxAmp24Pct          = 55.0
 	AmpStage2BandBMinAmp24Excl    = 28.0
@@ -133,9 +133,9 @@ const (
 	AmpTrigBShortMaxDist15mATR  = 0.30
 	AmpTrigBLongMaxRSI1h        = 75.0 // v2: 72.0 -> 75.0 [build-report-derived + unverified-proposal]
 	AmpTrigBShortMinRSI1h       = 25.0 // v2: 28.0 -> 25.0 [build-report-derived + unverified-proposal]
-	AmpTrigBMinOIChg1h          = -0.010
-	AmpTrigBLongMinTakerBuy1h   = 0.51
-	AmpTrigBShortMaxTakerBuy1h  = 0.49
+	AmpTrigBMinOIChg1h          = -0.015 // v3: -0.010 -> -0.015
+	AmpTrigBLongMinTakerBuy1h   = 0.47   // v3: 0.51 -> 0.47
+	AmpTrigBShortMaxTakerBuy1h  = 0.53   // v3: 0.49 -> 0.53
 
 	// Trigger A: continuation (§4.1 / §4.2 — Stage 1 IGNITION ONLY)
 	AmpTrigAMinDirChg1hPct     = 2.0
@@ -198,14 +198,14 @@ const (
 	ReasonAmpTrig15mNotMatched        = "amp_trig15m_not_matched"
 )
 
-const ampMomentumCanonicalSpec = "AMP2:amp_momentum:prereg_v2_20261223:" +
+const ampMomentumCanonicalSpec = "AMP3:amp_momentum:prereg_v3_20261225:" +
 	"clock=utc_hour_closed_only;excl=[BTCUSDT,ETHUSDT];qv>=10000000;oival>=5000000;qv_oi_ratio>=0.75;" +
 	"stale<=10m_hist15m_flowoi25m_ls2h;maturity>=60L_168S;basis_abs<=0.0040;short_basis>-0.0030;pass1_top8_per_dir;" +
 	"btc4h_secondary:(all4_armed,long_in_down:rs24>=+10.0&&rs4>=+3.5,short_in_up:rs24<=-10.0&&rs4<=-3.5,btc1h_shock_veto:|btc1h|>=2.0pct_or_1.8atr14);" +
-	"exhaustion_veto:(amp24>55.0,chg24>+42.0L_<-35.0S,chg4>+22.0L_<-18.0S,|c-ema20_1h|/atr14_1h>3.20,|dist15m_atr|>1.80,rsi14_1h>80L_<20S,climax:(rvol1h>=5.0&&(oi1h<=-0.020||opp_wick1h>0.45)),staircase_5x1h_no_15m_0.5atr,pinbar3h_1.5atr_unreclaimed,fund>=+0.0005L_<=-0.0005S_acc:+0.0003L_-0.0003S,ls_crowd_opp>=0.50L_1.00S);" +
-	"stage1_ignition:(chg24_in[+6.0,+20.0]L_[-18.0,-6.0]S,amp24_in[12.0,36.0],base:(amp_prior20<=20.0||vol_exp_in[0.85,1.60]),chg4_in[+3.0,+18.0]L_[-18.0,-3.0]S,|rs4|>=3.0,rvol1h>=2.20_or_rvol4h>=1.80,oi4h>=+0.030L_-0.015S,rpos24>=0.72);" +
-	"stage2_accel:(pullback_only,((chg24_in(+20.0,+42.0]L_[-35.0,-18.0)S&&amp24_in[18.0,55.0])||(amp24_in(28.0,55.0]&&chg24_in[+14.0,+42.0]L_[-35.0,-12.0]S)),ema20_50_1h_aligned,vol_exp_in[1.00,2.60],rvol4h>=1.60,oi4h>=+0.040L_-0.015S,|rs24|>=12.0,|rs4|>=1.0,chg4_dir>=1.0,rpos24>=0.65);" +
-	"trigB_pb_reclaim:(preferred,chg1h_in[-2.5,+3.5]L_[-3.5,+2.5]S,opp_wick1h<=0.35,touch6x15m_ema20_0.50atr,retrace<=0.45_range12h,c1h_ema20_ok,reclaim15m:(c1_gt_ema20_open_prevhi_or_c2_gt_ema20_open_prev3hi_held_c1_gt_ema20_mirror),vol15m_reclaim>=1.20prev_or_pb6<=0.85sma20,dist15m_in[-0.30,+1.20]L_[-1.20,+0.30]S,rsi14_1h<=75L_>=25S,oi1h>=-0.010,tbr1h>=0.51L_<=0.49S,nf4h_aligned_36of48);" +
+	"exhaustion_veto:(amp24>55.0,chg24>+42.0L_<-35.0S,chg4>+22.0L_<-18.0S,|c-ema20_1h|/atr14_1h>3.20,|dist15m_atr|>1.80,rsi14_1h>80L_<20S,climax:(rvol1h>=5.0&&(oi1h<=-0.020||opp_wick1h>0.45)),staircase_5x1h_no_15m_0.5atr,pinbar3h_1.5atr_unreclaimed,fund>=+0.0005L_<=-0.0005S_acc:+0.0003L_-0.0003S,ls_crowd_opp>=0.75L_1.00S);" +
+	"stage1_ignition:(chg24_in[+6.0,+20.0]L_[-18.0,-6.0]S,amp24_in[12.0,36.0],base:(amp_prior20<=20.0||vol_exp_in[0.85,1.60]),chg4_in[+1.5,+18.0]L_[-18.0,-1.5]S,|rs4|>=1.5,rvol1h>=1.60_or_rvol4h>=1.30,oi4h>=0.000L_-0.015S,rpos24>=0.72);" +
+	"stage2_accel:(pullback_only,((chg24_in(+20.0,+42.0]L_[-35.0,-18.0)S&&amp24_in[18.0,55.0])||(amp24_in(28.0,55.0]&&chg24_in[+14.0,+42.0]L_[-35.0,-12.0]S)),ema20_50_1h_aligned,vol_exp_in[1.00,2.60],rvol4h>=1.15,oi4h>=+0.005L_-0.015S,|rs24|>=12.0,|rs4|>=1.0,chg4_dir>=1.0,rpos24>=0.65);" +
+	"trigB_pb_reclaim:(preferred,chg1h_in[-2.5,+3.5]L_[-3.5,+2.5]S,opp_wick1h<=0.35,touch6x15m_ema20_0.50atr,retrace<=0.45_range12h,c1h_ema20_ok,reclaim15m:(c1_gt_ema20_open_prevhi_or_c2_gt_ema20_open_prev3hi_held_c1_gt_ema20_mirror),vol15m_reclaim>=1.20prev_or_pb6<=0.85sma20,dist15m_in[-0.30,+1.20]L_[-1.20,+0.30]S,rsi14_1h<=75L_>=25S,oi1h>=-0.015,tbr1h>=0.47L_<=0.53S,nf4h_aligned_36of48);" +
 	"trigA_cont:(stage1_only,break_12h_hl,chg1h_in[+2.0,+7.0]L_[-7.0,-2.0]S,body_eff>=0.55,opp_wick1h<=0.25,dist15m_in[+0.10,+1.25]L_[-1.25,-0.10]S,rsi14_1h<=74L_>=26S,tbr1h>=0.55L_<=0.45S,nf1h_10of12_nf4h_36of48_aligned);" +
 	"stop:(trigB=max(pb6x15m_ext+0.25atr15m,0.90*atr14_1h),trigA=max(2bar1h_ext+0.15atr14_1h,1.10*atr14_1h),stop_pct_in[0.020,0.100],room_r_1h4h>=1.80);" +
 	"exit_amp_ladder_trail_v1:(1m_sl_first,tp1=0.35@1.50R_sl_to_+0.15R_next1m,tp2=0.35@3.00R_sl_to_max1.50R_chandelier1.50R_tight1.10R_at5R_next1m,stag6h_lt_0.50R_if_no_tp1,max_hold=16.0h,fee_taker=0.0015_stress=0.0025_maker=0.00095);" +

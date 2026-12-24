@@ -697,8 +697,8 @@ func TestAmpMomentum_FrozenRuleHashAndStagesTriggersFeaturesOrder(t *testing.T) 
 	if ev.BucketID() != store.BucketIDAmpMomentum {
 		t.Fatalf("BucketID = %q, want %q", ev.BucketID(), store.BucketIDAmpMomentum)
 	}
-	if ev.RuleHash() != "b32b015bf1a4" {
-		t.Fatalf("FrozenRuleHash mismatch: got %q, want %q", ev.RuleHash(), "b32b015bf1a4")
+	if ev.RuleHash() != "756f8e8940a9" {
+		t.Fatalf("FrozenRuleHash mismatch: got %q, want %q", ev.RuleHash(), "756f8e8940a9")
 	}
 	if !ev.IsUnvalidatedCandidate() {
 		t.Fatalf("amp_momentum MUST report IsUnvalidatedCandidate() == true")
@@ -944,9 +944,9 @@ func TestAmpMomentum_HardDisqualifiersHygieneStopRoomCooldownsAndTop8Budget(t *t
 	stage2FundSpec.FundingRate = 0.00035
 	stage2FundSpec.HasFundingOverride = true
 
-	// 10. Retail-vs-whale L/S crowding veto: global_ls - top_ls = 1.65 - 1.10 = +0.55 >= +0.50
+	// 10. Retail-vs-whale L/S crowding veto: global_ls - top_ls = 1.90 - 1.10 = +0.80 >= +0.75 (v3 ceiling)
 	lsCrowdSpec := defaultAmpStage1TrigBLongSpec("LSCROWDUSDT")
-	lsCrowdSpec.GlobalLS = 1.65
+	lsCrowdSpec.GlobalLS = 1.90
 	lsCrowdSpec.TopLSPos = 1.10
 
 	// 11. Insufficient RoomR: opposing 5-bar fractal only 1.2R away (< 1.80R)
@@ -1069,7 +1069,7 @@ func TestGradeShadowSignal1m_AmpLadderTrailV1AllPathsFeesFundingAndZeroRegressio
 
 	baseSig := store.BucketShadowSignal{
 		BucketID:      store.BucketIDAmpMomentum,
-		RuleHash:      "b32b015bf1a4",
+		RuleHash:      "756f8e8940a9",
 		Symbol:        "AMPUSDT",
 		Direction:     "long",
 		EvalHourUnix:  t0.Unix(),
@@ -1581,7 +1581,7 @@ func TestBucketShadowService_AmpMomentumDualLockInertnessTop8Fetch15mAnd16hSQLit
 		t.Fatalf("ListSignalsByBucket: len=%d err=%v", len(rows), err)
 	}
 	for _, r := range rows {
-		if r.Status != store.BucketShadowStatusGraded || r.RuleHash != "b32b015bf1a4" ||
+		if r.Status != store.BucketShadowStatusGraded || r.RuleHash != "756f8e8940a9" ||
 			r.ExitMode != store.RouteExitModeAmpLadderTrailV1 || r.TimeExitHours != 16.0 ||
 			r.TakerExitReason != "tp2_runner_time_exit" || r.TakerGrossR == nil || *r.TakerGrossR <= 2.5 ||
 			r.TakerNetStressR == nil || r.TakerGross12hR == nil || r.TakerNet12hR == nil {
@@ -1901,5 +1901,262 @@ func TestAmpMomentumV2_AllSection6DiffsAndGranularTelemetrySubCodes(t *testing.T
 		outDefer.Signals[0].Symbol != "DZCSHORTUSDT" || outDefer.Signals[0].Direction != "short" {
 		t.Fatalf("DeferATR pre-1h overflow screen must admit v2 short (oi4h=-1.2%%, ls=+0.82), got signals=%+v reasons=%v",
 			outDefer.Signals, outDefer.ReasonCounts)
+	}
+}
+
+func TestAmpMomentumV3_PinnedConstantsAndBoundaryBehaviorAllFiveGroups(t *testing.T) {
+	ev := NewAmpMomentumEvaluator()
+	if ev.RuleHash() != "756f8e8940a9" {
+		t.Fatalf("v3 FrozenRuleHash mismatch: got %q, want %q", ev.RuleHash(), "756f8e8940a9")
+	}
+
+	// 0. Pin all 11 changed Go constants across the 5 v3 entry-gate groups + unchanged short companions.
+	pinned := []struct {
+		name string
+		got  float64
+		want float64
+	}{
+		{"AmpStage1MinRVOL1h", AmpStage1MinRVOL1h, 1.60},
+		{"AmpStage1MinRVOL4h", AmpStage1MinRVOL4h, 1.30},
+		{"AmpStage2MinRVOL4h", AmpStage2MinRVOL4h, 1.15},
+		{"AmpStage1MinOIChg4h", AmpStage1MinOIChg4h, 0.000},
+		{"AmpStage2MinOIChg4h", AmpStage2MinOIChg4h, 0.005},
+		{"AmpShortMinOIChg4h", AmpShortMinOIChg4h, -0.015},
+		{"AmpStage1MinDirChg4Pct", AmpStage1MinDirChg4Pct, 1.5},
+		{"AmpStage1MinAbsRS4Pct", AmpStage1MinAbsRS4Pct, 1.5},
+		{"AmpTrigBLongMinTakerBuy1h", AmpTrigBLongMinTakerBuy1h, 0.47},
+		{"AmpTrigBShortMaxTakerBuy1h", AmpTrigBShortMaxTakerBuy1h, 0.53},
+		{"AmpTrigBMinOIChg1h", AmpTrigBMinOIChg1h, -0.015},
+		{"AmpCrowdMaxOpposingLSDiff", AmpCrowdMaxOpposingLSDiff, 0.75},
+		{"AmpCrowdShortMaxOpposingLSDiff", AmpCrowdShortMaxOpposingLSDiff, 1.00},
+	}
+	for _, p := range pinned {
+		if p.got != p.want {
+			t.Fatalf("pinned constant %s = %v, want %v", p.name, p.got, p.want)
+		}
+	}
+
+	evalHour := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	btcRange := buildAmpBTCFixture(evalHour, TP1BTCRegimeRange)
+	btcUp := buildAmpBTCFixture(evalHour, TP1BTCRegimeUp)
+	btcUpState := evaluateAmpBTCMacroState([]RouteSymbolInput{btcUp}, evalHour)
+	if !btcUpState.OK {
+		t.Fatalf("expected valid btcUpState")
+	}
+
+	evalSingle := func(btc RouteSymbolInput, sym RouteSymbolInput) RouteEvalOutput {
+		t.Helper()
+		out := ev.Evaluate(RouteEvalInput{
+			EvalTime: evalHour.Add(15 * time.Second),
+			Symbols:  []RouteSymbolInput{btc, sym},
+		})
+		if !out.Telemetry.ConservationOK {
+			t.Fatalf("conservation check failed on %s: %+v reasons=%v", sym.Symbol, out.Telemetry, out.ReasonCounts)
+		}
+		return out
+	}
+
+	// Group 1: Stage 1 & Stage 2 RVOL floors (S1: RVOL_1h >= 1.60 OR RVOL_4h >= 1.30; S2: RVOL_4h >= 1.15)
+	g1S1Rvol1hPass := defaultAmpStage1TrigBLongSpec("G1S1RV1PASSUSDT")
+	g1S1Rvol1hPass.RVOL1h = 1.60
+	g1S1Rvol1hPass.RVOL4h = 1.20 // < 1.30 -> passes S1 solely via RVOL_1h == 1.60
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g1S1Rvol1hPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 1 S1 RVOL_1h=1.60 (RVOL_4h=1.20) must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g1S1Rvol4hPass := defaultAmpStage1TrigBLongSpec("G1S1RV4PASSUSDT")
+	g1S1Rvol4hPass.RVOL1h = 1.20 // < 1.60 -> passes S1 solely via RVOL_4h >= 1.30
+	g1S1Rvol4hPass.RVOL4h = 1.301
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g1S1Rvol4hPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 1 S1 RVOL_4h=1.301 (RVOL_1h=1.20) must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g1S1RvolFail := defaultAmpStage1TrigBLongSpec("G1S1RVFAILUSDT")
+	g1S1RvolFail.RVOL1h = 1.59 // < 1.60
+	g1S1RvolFail.RVOL4h = 1.29 // < 1.30
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g1S1RvolFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 1 S1 RVOL_1h=1.59 & RVOL_4h=1.29 must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	g1S2Rvol4hPass := defaultAmpStage2TrigBLongSpec("G1S2RV4PASSUSDT")
+	g1S2Rvol4hPass.RVOL1h = 1.10
+	g1S2Rvol4hPass.RVOL4h = 1.151
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g1S2Rvol4hPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 1 S2 RVOL_4h=1.151 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g1S2Rvol4hFail := defaultAmpStage2TrigBLongSpec("G1S2RV4FAILUSDT")
+	g1S2Rvol4hFail.RVOL1h = 1.10
+	g1S2Rvol4hFail.RVOL4h = 1.14 // < 1.15
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g1S2Rvol4hFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 1 S2 RVOL_4h=1.14 must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	// Group 2: Long oi_chg_4h floors (S1 >= 0.000, S2 >= +0.005) + DeferATR overflow pre-1h long screen auto-alignment
+	g2S1OIPass := defaultAmpStage1TrigBLongSpec("G2S1OIPASSUSDT")
+	g2S1OIPass.OIChg4h = 0.000 // exact 0.0% floor
+	g2S1OIPassFix := buildAmpCandidateFixture(evalHour, g2S1OIPass)
+	if out := evalSingle(btcRange, g2S1OIPassFix); len(out.Signals) != 1 {
+		t.Fatalf("Group 2 S1 Long oi_chg_4h=0.000 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g2S1OIFail := defaultAmpStage1TrigBLongSpec("G2S1OIFAILUSDT")
+	g2S1OIFail.OIChg4h = -0.0005 // < 0.000
+	g2S1OIFailFix := buildAmpCandidateFixture(evalHour, g2S1OIFail)
+	if out := evalSingle(btcRange, g2S1OIFailFix); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 2 S1 Long oi_chg_4h=-0.0005 must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	g2S2OIPass := defaultAmpStage2TrigBLongSpec("G2S2OIPASSUSDT")
+	g2S2OIPass.OIChg4h = 0.0051 // >= +0.005
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g2S2OIPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 2 S2 Long oi_chg_4h=+0.0051 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g2S2OIFail := defaultAmpStage2TrigBLongSpec("G2S2OIFAILUSDT")
+	g2S2OIFail.OIChg4h = 0.0049 // < +0.005 (and chg_24h=+24% is outside S1 <=20%)
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g2S2OIFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 2 S2 Long oi_chg_4h=+0.0049 must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	// Confirm DeferATR && hasNo1hInput pre-1h long screen (line ~690) auto-aligns with oi_chg_4h >= 0.000 & glob-top < 0.75
+	deferPass := g2S1OIPassFix
+	deferPass.Symbol = "DEFERLONGPASSUSDT"
+	deferPass.FlowBuckets = makeClosedRouteFlowBuckets(evalHour, 44, 15_000.0, 1.74, 1.00, nil) // glob-top = +0.74 < 0.75
+	deferPass.Bars1h, deferPass.Klines1h, deferPass.Bars15m = nil, nil, nil
+
+	deferFailOI := g2S1OIFailFix
+	deferFailOI.Symbol = "DEFERLONGOIFAILUSDT"
+	deferFailOI.Bars1h, deferFailOI.Klines1h, deferFailOI.Bars15m = nil, nil, nil
+
+	deferFailLS := deferPass
+	deferFailLS.Symbol = "DEFERLONGLSFAILUSDT"
+	deferFailLS.FlowBuckets = makeClosedRouteFlowBuckets(evalHour, 44, 15_000.0, 1.75, 1.00, nil) // glob-top = +0.75 >= 0.75
+
+	outDeferLong := ev.Evaluate(RouteEvalInput{
+		EvalTime: evalHour,
+		DeferATR: true,
+		Symbols:  []RouteSymbolInput{btcRange, deferPass, deferFailOI, deferFailLS},
+	})
+	if !outDeferLong.Telemetry.ConservationOK || len(outDeferLong.Signals) != 1 ||
+		outDeferLong.Signals[0].Symbol != "DEFERLONGPASSUSDT" || outDeferLong.Signals[0].Direction != "long" ||
+		outDeferLong.ReasonCounts[ReasonRouteRuleNotMatched] != 2 {
+		t.Fatalf("DeferATR pre-1h long screen auto-alignment mismatch: signals=%+v reasons=%v",
+			outDeferLong.Signals, outDeferLong.ReasonCounts)
+	}
+
+	// Group 3: Stage 1 4h directional return (1.5%) & |rs_4h| (1.5%) floors
+	setChg4Pct := func(fix *RouteSymbolInput, chg4Pct float64) {
+		n := len(fix.Bars1h)
+		c4 := fix.LastPrice / (1.0 + chg4Pct/100.0)
+		fix.Bars1h[n-5].Close = c4
+		fix.Klines1h[n-5].Close = c4
+		if fix.Bars1h[n-5].High < math.Max(fix.Bars1h[n-5].Open, c4) {
+			fix.Bars1h[n-5].High = math.Max(fix.Bars1h[n-5].Open, c4) + 0.2
+			fix.Klines1h[n-5].High = fix.Bars1h[n-5].High
+		}
+		if fix.Bars1h[n-5].Low > math.Min(fix.Bars1h[n-5].Open, c4) {
+			fix.Bars1h[n-5].Low = math.Min(fix.Bars1h[n-5].Open, c4) - 0.2
+			fix.Klines1h[n-5].Low = fix.Bars1h[n-5].Low
+		}
+	}
+
+	g3Chg4Pass := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("G3CHG4PASSUSDT"))
+	setChg4Pct(&g3Chg4Pass, 1.52) // >= +1.50% (in BTC range where btc_chg_4h < 0, rs_4h > +1.9%)
+	if out := evalSingle(btcRange, g3Chg4Pass); len(out.Signals) != 1 {
+		t.Fatalf("Group 3 S1 chg_4h=+1.52%% must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g3Chg4Fail := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("G3CHG4FAILUSDT"))
+	setChg4Pct(&g3Chg4Fail, 1.48) // < +1.50%
+	if out := evalSingle(btcRange, g3Chg4Fail); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 3 S1 chg_4h=+1.48%% must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	g3RS4Pass := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("G3RS4PASSUSDT"))
+	setChg4Pct(&g3RS4Pass, btcUpState.Chg4hPct+1.52) // chg_4h > +2.6%, rs_4h = +1.52% >= +1.50%
+	if out := evalSingle(btcUp, g3RS4Pass); len(out.Signals) != 1 {
+		t.Fatalf("Group 3 S1 rs_4h=+1.52%% must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g3RS4Fail := buildAmpCandidateFixture(evalHour, defaultAmpStage1TrigBLongSpec("G3RS4FAILUSDT"))
+	setChg4Pct(&g3RS4Fail, btcUpState.Chg4hPct+1.48) // chg_4h > +2.6% (passes chg_4h), rs_4h = +1.48% < +1.50%
+	if out := evalSingle(btcUp, g3RS4Fail); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpStageNotMatched] != 1 {
+		t.Fatalf("Group 3 S1 rs_4h=+1.48%% must fail amp_stage_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	// Group 4: Trigger B 1h TakerBuyRatio (Long >= 0.47, Short <= 0.53) & oi_chg_1h >= -0.015
+	// (Note: default Trigger B fixtures have |chg_1h| = 1.00% < 2.00%, so Trigger A cannot fire.)
+	g4LongTBRPass := defaultAmpStage1TrigBLongSpec("G4LTBRPASSUSDT")
+	g4LongTBRPass.TakerBuyRatio1h = 0.47
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4LongTBRPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 4 Long Trigger B TBR=0.47 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g4LongTBRFail := defaultAmpStage1TrigBLongSpec("G4LTBRFAILUSDT")
+	g4LongTBRFail.TakerBuyRatio1h = 0.469 // < 0.47
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4LongTBRFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpTrig1hNotMatched] != 1 {
+		t.Fatalf("Group 4 Long Trigger B TBR=0.469 must fail amp_trig1h_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	g4ShortTBRPass := defaultAmpStage1TrigBShortSpec("G4STBRPASSUSDT")
+	g4ShortTBRPass.TakerBuyRatio1h = 0.53
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4ShortTBRPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 4 Short Trigger B TBR=0.53 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g4ShortTBRFail := defaultAmpStage1TrigBShortSpec("G4STBRFAILUSDT")
+	g4ShortTBRFail.TakerBuyRatio1h = 0.531 // > 0.53
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4ShortTBRFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpTrig1hNotMatched] != 1 {
+		t.Fatalf("Group 4 Short Trigger B TBR=0.531 must fail amp_trig1h_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	g4OI1hPass := defaultAmpStage1TrigBLongSpec("G4OI1HPASSUSDT")
+	g4OI1hPass.OIChg1h = -0.0149 // >= -0.015
+	g4OI1hPass.HasOIChg1hOverride = true
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4OI1hPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 4 Trigger B oi_chg_1h=-0.0149 must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g4OI1hFail := defaultAmpStage1TrigBLongSpec("G4OI1HFAILUSDT")
+	g4OI1hFail.OIChg1h = -0.0151 // < -0.015
+	g4OI1hFail.HasOIChg1hOverride = true
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g4OI1hFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpTrig1hNotMatched] != 1 {
+		t.Fatalf("Group 4 Trigger B oi_chg_1h=-0.0151 must fail amp_trig1h_not_matched, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
+	}
+
+	// Group 5: Long L/S crowding ceiling (global - top < 0.75 passes; >= 0.75 triggers ReasonAmpExhaustionVeto)
+	g5LSPass := defaultAmpStage1TrigBLongSpec("G5LSPASSUSDT")
+	g5LSPass.GlobalLS = 1.74
+	g5LSPass.TopLSPos = 1.00 // +0.74 < 0.75
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g5LSPass)); len(out.Signals) != 1 {
+		t.Fatalf("Group 5 Long global-top=+0.74 (<0.75) must pass, got reasons=%v", out.ReasonCounts)
+	}
+
+	g5LSFail := defaultAmpStage1TrigBLongSpec("G5LSFAILUSDT")
+	g5LSFail.GlobalLS = 1.75
+	g5LSFail.TopLSPos = 1.00 // +0.75 >= 0.75
+	if out := evalSingle(btcRange, buildAmpCandidateFixture(evalHour, g5LSFail)); len(out.Signals) != 0 ||
+		out.ReasonCounts[ReasonAmpExhaustionVeto] != 1 {
+		t.Fatalf("Group 5 Long global-top=+0.75 (>=0.75) must trigger amp_exhaustion_veto, got signals=%+v reasons=%v",
+			out.Signals, out.ReasonCounts)
 	}
 }
