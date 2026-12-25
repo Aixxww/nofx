@@ -592,7 +592,8 @@ func (s *BucketShadowService) warm1hCacheOnStartup(now time.Time) {
 	}
 	symInputs := BuildRouteSymbolInputs(uData)
 	needsBTCMacro := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] ||
-		s.cfg.EnabledBuckets[store.BucketIDAmpMomentum]
+		s.cfg.EnabledBuckets[store.BucketIDAmpMomentum] ||
+		s.cfg.EnabledBuckets[store.BucketIDPosRetestMomentum]
 	var mustInclude map[string]bool
 	if needsBTCMacro {
 		mustInclude = map[string]bool{"BTCUSDT": true}
@@ -985,7 +986,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 
 	tp1Enabled := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation]
 	ampEnabled := s.cfg.EnabledBuckets[store.BucketIDAmpMomentum]
-	needsBTCMacro := tp1Enabled || ampEnabled
+	prmEnabled := s.cfg.EnabledBuckets[store.BucketIDPosRetestMomentum]
+	needsBTCMacro := tp1Enabled || ampEnabled || prmEnabled
 	retryDeadline := evalHour.Add(4*time.Minute + 30*time.Second)
 
 	// Warm / incrementally refresh rolling 180-bar closed-1h cache across all
@@ -1018,9 +1020,11 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	pass1Candidates := make(map[string]bool)
 	tp1Pass1Candidates := make(map[string]bool)
 	ampPass1Candidates := make(map[string]bool)
+	prmPass1Candidates := make(map[string]bool)
 	extraToFetch := make(map[string]bool)
 	var tp1Evaluator BucketEvaluator
 	var ampEvaluator BucketEvaluator
+	var prmEvaluator BucketEvaluator
 	for _, ev := range s.evaluators {
 		if !s.cfg.EnabledBuckets[ev.BucketID()] {
 			continue
@@ -1030,6 +1034,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		}
 		if ev.BucketID() == store.BucketIDAmpMomentum {
 			ampEvaluator = ev
+		}
+		if ev.BucketID() == store.BucketIDPosRetestMomentum {
+			prmEvaluator = ev
 		}
 		preOut := ev.Evaluate(RouteEvalInput{
 			EvalTime:  evalTime,
@@ -1046,6 +1053,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			if ev.BucketID() == store.BucketIDAmpMomentum {
 				ampPass1Candidates[normSym] = true
 			}
+			if ev.BucketID() == store.BucketIDPosRetestMomentum {
+				prmPass1Candidates[normSym] = true
+			}
 			if idx, ok := symIdxByNorm[normSym]; ok && len(symInputs[idx].Bars1h) == 0 && symInputs[idx].ATR14_1h <= 0 {
 				if _, alreadyFailed := failed1hBySym[normSym]; !alreadyFailed {
 					extraToFetch[normSym] = true
@@ -1057,8 +1067,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		for sym, kErr := range s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, extraToFetch) {
 			failed1hBySym[sym] = kErr
 		}
-		// Re-run TP1 / amp_momentum Pass-1 with newly fetched 1h bars so 15m fetches
-		// remain strictly restricted to true closed-1h Pass-1 survivors.
+		// Re-run TP1 / amp_momentum / pos_retest_momentum Pass-1 with newly fetched 1h bars
+		// so 15m fetches remain strictly restricted to true closed-1h Pass-1 survivors.
 		if tp1Evaluator != nil {
 			tp1Pass1Candidates = make(map[string]bool)
 			preOut := tp1Evaluator.Evaluate(RouteEvalInput{
@@ -1083,6 +1093,18 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 				ampPass1Candidates[market.Normalize(sig.Symbol)] = true
 			}
 		}
+		if prmEvaluator != nil {
+			prmPass1Candidates = make(map[string]bool)
+			preOut := prmEvaluator.Evaluate(RouteEvalInput{
+				EvalTime:  evalTime,
+				Symbols:   symInputs,
+				Cooldowns: cdSnapshot[prmEvaluator.BucketID()],
+				DeferATR:  true,
+			})
+			for _, sig := range preOut.Signals {
+				prmPass1Candidates[market.Normalize(sig.Symbol)] = true
+			}
+		}
 	}
 
 	if len(failed1hBySym) > 0 {
@@ -1103,8 +1125,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	}
 
 	// Stage 1.5 (Audit M3): Fetch strictly closed 15m klines ONLY for surviving
-	// Pass-1 symbols of tp1_aligned_continuation and Top-8-per-direction survivors of amp_momentum.
-	survivors15m := make(map[string]bool, len(tp1Pass1Candidates)+len(ampPass1Candidates))
+	// Pass-1 symbols of tp1_aligned_continuation and Top-8-per-direction survivors
+	// of amp_momentum and pos_retest_momentum.
+	survivors15m := make(map[string]bool, len(tp1Pass1Candidates)+len(ampPass1Candidates)+len(prmPass1Candidates))
 	if tp1Enabled {
 		for sym := range tp1Pass1Candidates {
 			survivors15m[sym] = true
@@ -1112,6 +1135,11 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	}
 	if ampEnabled {
 		for sym := range ampPass1Candidates {
+			survivors15m[sym] = true
+		}
+	}
+	if prmEnabled {
+		for sym := range prmPass1Candidates {
 			survivors15m[sym] = true
 		}
 	}
@@ -2165,6 +2193,11 @@ func gradeShadowSignal1mWithInterval(
 	takerEntryUnix := takerBars[0].OpenTime / 1000
 	takerFundingR := computeHoldFundingR(fundingSnapshots, isLong, takerEntryUnix, takerExitUnix, takerStopPct, fundingIntervalHours)
 	takerNetR := takerGrossR - (takerFee / takerStopPct) - takerFundingR
+	var takerNetStressPtr *float64
+	if strings.EqualFold(strings.TrimSpace(sig.BucketID), store.BucketIDPosRetestMomentum) {
+		stressVal := takerGrossR - (DefaultShadowTakerStressRoundTripFee / takerStopPct) - takerFundingR
+		takerNetStressPtr = &stressVal
+	}
 
 	// 2. Score Simulated Post-Only (GTX) Maker Track against resting limit sig.EntryRefPrice.
 	makerStopPct := sig.StopDistance / sig.EntryRefPrice
@@ -2296,6 +2329,7 @@ func gradeShadowSignal1mWithInterval(
 		TakerExitTimeUnix: takerExitUnix,
 		TakerGrossR:       takerGrossR,
 		TakerNetR:         takerNetR,
+		TakerNetStressR:   takerNetStressPtr,
 		TakerMFER:         maxMFE,
 		TakerMAER:         minMAE,
 		FundingR:          takerFundingR,

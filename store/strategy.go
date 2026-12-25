@@ -60,6 +60,7 @@ const (
 	BucketIDB5OIFlush              = "b5_oi_flush"              // B5: Candidate Contract-OI Capitulation Flush Reversal (unvalidated proposal)
 	BucketIDTP1AlignedContinuation = "tp1_aligned_continuation" // Candidate TP1-Aligned Continuation (shadow-only unvalidated proposal)
 	BucketIDAmpMomentum            = "amp_momentum"             // Candidate Amplitude-Momentum Family (shadow-only unvalidated proposal)
+	BucketIDPosRetestMomentum      = "pos_retest_momentum"      // Candidate Positioning-Divergence Retest Momentum PRM1 (shadow-only unvalidated proposal)
 
 	RouteModeOff           = "off"
 	RouteModeShadow        = "shadow"
@@ -87,14 +88,15 @@ var AllKnownRouteBucketIDs = []string{
 	BucketIDB5OIFlush,
 	BucketIDTP1AlignedContinuation,
 	BucketIDAmpMomentum,
+	BucketIDPosRetestMomentum,
 }
 
 // DefaultBucketMakerEntry returns the design-specified default Post-Only (GTX)
 // maker-entry setting for a bucket when MakerEntry is omitted in JSON (§5.5:
-// true for B1/B3/B2/TP1, false for B5 flush reversal and amp_momentum taker-canonical).
+// true for B1/B3/B2/TP1, false for B5 flush reversal, amp_momentum, and pos_retest_momentum taker-canonical).
 func DefaultBucketMakerEntry(bucketID string) bool {
 	switch strings.ToLower(strings.TrimSpace(bucketID)) {
-	case BucketIDB5OIFlush, BucketIDAmpMomentum:
+	case BucketIDB5OIFlush, BucketIDAmpMomentum, BucketIDPosRetestMomentum:
 		return false
 	default:
 		return true

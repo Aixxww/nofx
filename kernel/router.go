@@ -62,6 +62,9 @@ const (
 	AmpRouterMaxOpensPerHour          = 1 // MOMENTUM-PREREG §5: max 1 open/UTC hour for amp_momentum
 	AmpRouterMaxOpensPerDayTotal      = 4 // MOMENTUM-PREREG §5: max 4 opens/UTC day across amp_momentum family
 	AmpRouterMaxOpensPerDayLeg        = 3 // MOMENTUM-PREREG §5: max 3 opens/UTC day per amp_momentum leg
+	PRMRouterMaxOpensPerHour          = 1 // MOMENTUM-ROUTING-PREREG §2.3: max 1 open/UTC hour for pos_retest_momentum
+	PRMRouterMaxOpensPerDayTotal      = 4 // MOMENTUM-ROUTING-PREREG §2.3: max 4 opens/UTC day across pos_retest_momentum family
+	PRMRouterMaxOpensPerDayLeg        = 3 // MOMENTUM-ROUTING-PREREG §2.3: max 3 opens/UTC day per pos_retest_momentum leg
 )
 
 // RouteOpenPosition describes one currently open live position or resting
@@ -569,25 +572,33 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 				continue
 			}
 
-			if c.sig.BucketID == store.BucketIDAmpMomentum {
-				if opensThisHourByBucket[c.sig.BucketID] >= AmpRouterMaxOpensPerHour {
+			if c.sig.BucketID == store.BucketIDAmpMomentum || c.sig.BucketID == store.BucketIDPosRetestMomentum {
+				maxPerHour := AmpRouterMaxOpensPerHour
+				maxPerDayTotal := AmpRouterMaxOpensPerDayTotal
+				maxPerDayLeg := AmpRouterMaxOpensPerDayLeg
+				if c.sig.BucketID == store.BucketIDPosRetestMomentum {
+					maxPerHour = PRMRouterMaxOpensPerHour
+					maxPerDayTotal = PRMRouterMaxOpensPerDayTotal
+					maxPerDayLeg = PRMRouterMaxOpensPerDayLeg
+				}
+				if opensThisHourByBucket[c.sig.BucketID] >= maxPerHour {
 					recordDecision(c.sig, RouteDispositionCappedBucketHour,
 						fmt.Sprintf("bucket %s already opened %d position(s) in hour %s (cap %d)",
-							c.sig.BucketID, opensThisHourByBucket[c.sig.BucketID], evalHour.Format(time.RFC3339), AmpRouterMaxOpensPerHour), c.tieKey)
+							c.sig.BucketID, opensThisHourByBucket[c.sig.BucketID], evalHour.Format(time.RFC3339), maxPerHour), c.tieKey)
 					allocated[idx] = true
 					continue
 				}
-				if opensTodayByBucket[c.sig.BucketID] >= AmpRouterMaxOpensPerDayTotal {
+				if opensTodayByBucket[c.sig.BucketID] >= maxPerDayTotal {
 					recordDecision(c.sig, RouteDispositionCappedBucketDay,
 						fmt.Sprintf("bucket %s already opened %d/%d positions on UTC day %s",
-							c.sig.BucketID, opensTodayByBucket[c.sig.BucketID], AmpRouterMaxOpensPerDayTotal, evalDay.Format("2006-01-02")), c.tieKey)
+							c.sig.BucketID, opensTodayByBucket[c.sig.BucketID], maxPerDayTotal, evalDay.Format("2006-01-02")), c.tieKey)
 					allocated[idx] = true
 					continue
 				}
-				if opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction] >= AmpRouterMaxOpensPerDayLeg {
+				if opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction] >= maxPerDayLeg {
 					recordDecision(c.sig, RouteDispositionCappedBucketDay,
 						fmt.Sprintf("bucket %s %s leg already opened %d/%d positions on UTC day %s",
-							c.sig.BucketID, c.sig.Direction, opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction], AmpRouterMaxOpensPerDayLeg, evalDay.Format("2006-01-02")), c.tieKey)
+							c.sig.BucketID, c.sig.Direction, opensTodayByBucketDir[c.sig.BucketID][c.sig.Direction], maxPerDayLeg, evalDay.Format("2006-01-02")), c.tieKey)
 					allocated[idx] = true
 					continue
 				}
@@ -667,14 +678,32 @@ func compareArbitratedCandidates(a, b *arbitratedCandidate, openLongs, openShort
 		return 1
 	}
 
-	// Tier 2C (amp_momentum internal selection): rank competing amp_momentum
-	// candidates by ExpScore descending (tie-broken by Symbol ASC / TieKey) per MOMENTUM-PREREG §1 & §5.
+	// Tier 2C (amp_momentum / pos_retest_momentum internal selection): rank competing
+	// same-bucket candidates by ExpScore / RetestScore descending (tie-broken by Symbol ASC).
 	if a.sig.BucketID == store.BucketIDAmpMomentum && b.sig.BucketID == store.BucketIDAmpMomentum {
 		ea, okA := extractSignalFeatureValue(a.sig, "exp_score")
 		eb, okB := extractSignalFeatureValue(b.sig, "exp_score")
 		if okA && okB {
 			if ea != eb {
 				if ea > eb {
+					return -1
+				}
+				return 1
+			}
+			if a.sig.Symbol != b.sig.Symbol {
+				if a.sig.Symbol < b.sig.Symbol {
+					return -1
+				}
+				return 1
+			}
+		}
+	}
+	if a.sig.BucketID == store.BucketIDPosRetestMomentum && b.sig.BucketID == store.BucketIDPosRetestMomentum {
+		ra, okA := extractSignalFeatureValue(a.sig, "retest_score")
+		rb, okB := extractSignalFeatureValue(b.sig, "retest_score")
+		if okA && okB {
+			if ra != rb {
+				if ra > rb {
 					return -1
 				}
 				return 1
