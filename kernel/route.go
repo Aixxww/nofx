@@ -714,7 +714,8 @@ func FinalizeBucketCoverageTelemetry(
 
 // DefaultBucketEvaluators returns the registered pure bucket evaluators
 // (B1=p47_h1, B3=b3_overhang_short, B2=p47_h5, B5=b5_oi_flush, plus shadow
-// candidates tp1_aligned_continuation and amp_momentum). All ship 100% default-off.
+// candidates tp1_aligned_continuation, amp_momentum, and pos_retest_momentum).
+// All ship 100% default-off.
 func DefaultBucketEvaluators() []BucketEvaluator {
 	return []BucketEvaluator{
 		NewB1H1Evaluator(),
@@ -723,6 +724,7 @@ func DefaultBucketEvaluators() []BucketEvaluator {
 		NewB5OIFlushEvaluator(),
 		NewTP1AlignedContinuationEvaluator(),
 		NewAmpMomentumEvaluator(),
+		NewPosRetestMomentumEvaluator(),
 	}
 }
 
