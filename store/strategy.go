@@ -61,6 +61,7 @@ const (
 	BucketIDTP1AlignedContinuation = "tp1_aligned_continuation" // Candidate TP1-Aligned Continuation (shadow-only unvalidated proposal)
 	BucketIDAmpMomentum            = "amp_momentum"             // Candidate Amplitude-Momentum Family (shadow-only unvalidated proposal)
 	BucketIDPosRetestMomentum      = "pos_retest_momentum"      // Candidate Positioning-Divergence Retest Momentum PRM1 (shadow-only unvalidated proposal)
+	BucketIDAmpStructureMomentum   = "amp_structure_momentum"   // Candidate Structure-Decomposed Amplitude Momentum ASM1 (shadow-only unvalidated proposal)
 
 	RouteModeOff           = "off"
 	RouteModeShadow        = "shadow"
@@ -89,14 +90,15 @@ var AllKnownRouteBucketIDs = []string{
 	BucketIDTP1AlignedContinuation,
 	BucketIDAmpMomentum,
 	BucketIDPosRetestMomentum,
+	BucketIDAmpStructureMomentum,
 }
 
 // DefaultBucketMakerEntry returns the design-specified default Post-Only (GTX)
 // maker-entry setting for a bucket when MakerEntry is omitted in JSON (§5.5:
-// true for B1/B3/B2/TP1, false for B5 flush reversal, amp_momentum, and pos_retest_momentum taker-canonical).
+// true for B1/B3/B2/TP1, false for B5 flush reversal, amp_momentum, pos_retest_momentum, and amp_structure_momentum taker-canonical).
 func DefaultBucketMakerEntry(bucketID string) bool {
 	switch strings.ToLower(strings.TrimSpace(bucketID)) {
-	case BucketIDB5OIFlush, BucketIDAmpMomentum, BucketIDPosRetestMomentum:
+	case BucketIDB5OIFlush, BucketIDAmpMomentum, BucketIDPosRetestMomentum, BucketIDAmpStructureMomentum:
 		return false
 	default:
 		return true
@@ -106,7 +108,7 @@ func DefaultBucketMakerEntry(bucketID string) bool {
 // DefaultBucketExitMode returns the canonical exit state-machine identifier for bucketID.
 func DefaultBucketExitMode(bucketID string) string {
 	switch strings.ToLower(strings.TrimSpace(bucketID)) {
-	case BucketIDAmpMomentum:
+	case BucketIDAmpMomentum, BucketIDAmpStructureMomentum:
 		return RouteExitModeAmpLadderTrailV1
 	default:
 		return RouteExitModeP47TimeSL
@@ -116,7 +118,7 @@ func DefaultBucketExitMode(bucketID string) string {
 // DefaultBucketTimeExitHours returns the bucket's default max holding horizon in hours.
 func DefaultBucketTimeExitHours(bucketID string) float64 {
 	switch strings.ToLower(strings.TrimSpace(bucketID)) {
-	case BucketIDAmpMomentum:
+	case BucketIDAmpMomentum, BucketIDAmpStructureMomentum:
 		return DefaultAmpMomentumTimeExitHours
 	default:
 		return DefaultRouteTimeExitHours
@@ -1470,11 +1472,11 @@ type CoinSourceConfig struct {
 	// pull up to AI500FunnelStage1Limit candidates; Stage 2 pre-filters
 	// on multi-TF structure, RoomATR, and BTC regime, passing only the
 	// top AI500FunnelPromptLimit strike-zone candidates to the LLM.
-	AI500FunnelEnabled        bool    `json:"ai500_funnel_enabled,omitempty"`
-	AI500FunnelStage1Limit    int     `json:"ai500_funnel_stage1_limit,omitempty"`
-	AI500FunnelPromptLimit    int     `json:"ai500_funnel_prompt_limit,omitempty"`
-	AI500FunnelMinRoomATR     float64 `json:"ai500_funnel_min_room_atr,omitempty"`
-	AI500FunnelBTCRegimeGate  bool    `json:"ai500_funnel_btc_regime_gate,omitempty"`
+	AI500FunnelEnabled       bool    `json:"ai500_funnel_enabled,omitempty"`
+	AI500FunnelStage1Limit   int     `json:"ai500_funnel_stage1_limit,omitempty"`
+	AI500FunnelPromptLimit   int     `json:"ai500_funnel_prompt_limit,omitempty"`
+	AI500FunnelMinRoomATR    float64 `json:"ai500_funnel_min_room_atr,omitempty"`
+	AI500FunnelBTCRegimeGate bool    `json:"ai500_funnel_btc_regime_gate,omitempty"`
 	// P47 H1 1h microstructure crowding selector + minimal pure-Veto prompt
 	// (opt-in; default false = exact pre-P47 behavior). When true, replaces
 	// AI500 candidate selection with hourly-evaluated H1 crowding triggers.
@@ -1783,11 +1785,11 @@ type RiskControlConfig struct {
 	// 0.5R); ProtectorPartialRatio is the exception — 0 is a real
 	// choice (breakeven-only, no partial close) — see
 	// trader/protector.go.
-	ProtectorMode        string  `json:"protector_mode"`
-	ProtectorTriggerR    float64 `json:"protector_trigger_r"`
+	ProtectorMode         string  `json:"protector_mode"`
+	ProtectorTriggerR     float64 `json:"protector_trigger_r"`
 	ProtectorPartialRatio float64 `json:"protector_partial_ratio"`
-	ProtectorBEBufferR   float64 `json:"protector_be_buffer_r"`
-	ProtectorTrailStartR float64 `json:"protector_trail_start_r"`
+	ProtectorBEBufferR    float64 `json:"protector_be_buffer_r"`
+	ProtectorTrailStartR  float64 `json:"protector_trail_start_r"`
 	ProtectorTrailOffsetR float64 `json:"protector_trail_offset_r"`
 
 	// P45/P1-2 stagnation exit (CODE ENFORCED, opt-in via mode). A
@@ -1798,11 +1800,11 @@ type RiskControlConfig struct {
 	// is already through the floor). Mode "" disables; "shadow"
 	// logs only; "live" executes. Zero numerics select the defaults
 	// (90m / 0.8R / 0.25R / -0.4R) — see trader/stagnation.go.
-	StagnationMode         string  `json:"stagnation_mode"`
+	StagnationMode        string  `json:"stagnation_mode"`
 	StagnationHoldMinutes int     `json:"stagnation_hold_minutes"`
-	StagnationPeakMaxR     float64 `json:"stagnation_peak_max_r"`
-	StagnationCurMaxR      float64 `json:"stagnation_cur_max_r"`
-	StagnationFloorR       float64 `json:"stagnation_floor_r"`
+	StagnationPeakMaxR    float64 `json:"stagnation_peak_max_r"`
+	StagnationCurMaxR     float64 `json:"stagnation_cur_max_r"`
+	StagnationFloorR      float64 `json:"stagnation_floor_r"`
 
 	// P46-1 execution price-drift guard (CODE ENFORCED, opt-in; 0 = off).
 	// Blocks market opens when live price drifted favorably past

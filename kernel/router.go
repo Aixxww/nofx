@@ -65,6 +65,9 @@ const (
 	PRMRouterMaxOpensPerHour          = 1 // MOMENTUM-ROUTING-PREREG §2.3: max 1 open/UTC hour for pos_retest_momentum
 	PRMRouterMaxOpensPerDayTotal      = 4 // MOMENTUM-ROUTING-PREREG §2.3: max 4 opens/UTC day across pos_retest_momentum family
 	PRMRouterMaxOpensPerDayLeg        = 3 // MOMENTUM-ROUTING-PREREG §2.3: max 3 opens/UTC day per pos_retest_momentum leg
+	ASMRouterMaxOpensPerHour          = 1 // AMP-STRUCTURE-PREREG-V1 §5: max 1 open/UTC hour for amp_structure_momentum
+	ASMRouterMaxOpensPerDayTotal      = 4 // AMP-STRUCTURE-PREREG-V1 §5: max 4 opens/UTC day across amp_structure_momentum family
+	ASMRouterMaxOpensPerDayLeg        = 3 // AMP-STRUCTURE-PREREG-V1 §5: max 3 opens/UTC day per amp_structure_momentum leg
 )
 
 // RouteOpenPosition describes one currently open live position or resting
@@ -572,7 +575,9 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 				continue
 			}
 
-			if c.sig.BucketID == store.BucketIDAmpMomentum || c.sig.BucketID == store.BucketIDPosRetestMomentum {
+			if c.sig.BucketID == store.BucketIDAmpMomentum ||
+				c.sig.BucketID == store.BucketIDPosRetestMomentum ||
+				c.sig.BucketID == store.BucketIDAmpStructureMomentum {
 				maxPerHour := AmpRouterMaxOpensPerHour
 				maxPerDayTotal := AmpRouterMaxOpensPerDayTotal
 				maxPerDayLeg := AmpRouterMaxOpensPerDayLeg
@@ -580,6 +585,10 @@ func ArbitrateRoutes(in RouteArbitrationInput) RouteArbitrationOutput {
 					maxPerHour = PRMRouterMaxOpensPerHour
 					maxPerDayTotal = PRMRouterMaxOpensPerDayTotal
 					maxPerDayLeg = PRMRouterMaxOpensPerDayLeg
+				} else if c.sig.BucketID == store.BucketIDAmpStructureMomentum {
+					maxPerHour = ASMRouterMaxOpensPerHour
+					maxPerDayTotal = ASMRouterMaxOpensPerDayTotal
+					maxPerDayLeg = ASMRouterMaxOpensPerDayLeg
 				}
 				if opensThisHourByBucket[c.sig.BucketID] >= maxPerHour {
 					recordDecision(c.sig, RouteDispositionCappedBucketHour,
@@ -678,9 +687,10 @@ func compareArbitratedCandidates(a, b *arbitratedCandidate, openLongs, openShort
 		return 1
 	}
 
-	// Tier 2C (amp_momentum / pos_retest_momentum internal selection): rank competing
-	// same-bucket candidates by ExpScore / RetestScore descending (tie-broken by Symbol ASC).
-	if a.sig.BucketID == store.BucketIDAmpMomentum && b.sig.BucketID == store.BucketIDAmpMomentum {
+	// Tier 2C (amp_momentum / amp_structure_momentum / pos_retest_momentum internal selection):
+	// rank competing same-bucket candidates by ExpScore / RetestScore descending (tie-broken by Symbol ASC).
+	if (a.sig.BucketID == store.BucketIDAmpMomentum && b.sig.BucketID == store.BucketIDAmpMomentum) ||
+		(a.sig.BucketID == store.BucketIDAmpStructureMomentum && b.sig.BucketID == store.BucketIDAmpStructureMomentum) {
 		ea, okA := extractSignalFeatureValue(a.sig, "exp_score")
 		eb, okB := extractSignalFeatureValue(b.sig, "exp_score")
 		if okA && okB {
