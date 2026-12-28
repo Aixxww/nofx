@@ -37,21 +37,21 @@ import (
 const (
 	BucketShadowStateSystemConfigKey = "multi_route.bucket_shadow_state_v1"
 
-	DefaultShadowTickInterval       = 30 * time.Second
-	DefaultShadowMaturityBuffer     = 12 * time.Minute // DefaultShadowMakerWindowMinutes + 2m: grade at >= t + 12h12m
-	DefaultShadowMaxGradesPerTick   = 15
+	DefaultShadowTickInterval            = 30 * time.Second
+	DefaultShadowMaturityBuffer          = 12 * time.Minute // DefaultShadowMakerWindowMinutes + 2m: grade at >= t + 12h12m
+	DefaultShadowMaxGradesPerTick        = 15
 	DefaultShadowTakerRoundTripFee       = 0.0015  // 0.15% (15 bps) round-trip taker friction
 	DefaultShadowTakerStressRoundTripFee = 0.0025  // 0.25% (25 bps) stress-slippage taker friction (MOMENTUM-PREREG §5)
 	DefaultShadowMakerRoundTripFee       = 0.00095 // 0.095% (9.5 bps): 2 bps Maker GTX entry + 5 bps Taker Market exit + 2.5 bps exit slippage
-	DefaultShadowMakerWindowMinutes = 10
-	DefaultShadow1hKlineLimit       = 180 // covers >=168 short maturity + ATR56 + ATR14 (Binance weight 1)
-	DefaultShadow1hIncrementalLimit = 3   // covers [evalHour-2h, evalHour-1h, evalHour(forming)]
-	DefaultShadow4hKlineLimit       = 120 // covers >=51 closed 4h bars for BTC EMA50_4h & prev EMA20_4h (weight 1)
-	DefaultShadow4hIncrementalLimit = 3   // incremental closed 4h bar refresh for BTCUSDT
-	DefaultShadow15mKlineLimit      = 60  // covers >=20 closed 15m bars for Pass-1 survivor EMA20/ATR14 (weight 1)
-	DefaultShadow1hFetchConcurrency = 4   // bounded N=4 parallel kline worker semaphore (B1-OPT02)
-	DefaultMaxShadow1hCacheSymbols  = 220 // caps startup 1h bar warm-up < 250 Binance weight
-	DefaultShadow1mKlineLimit       = 745 // covers 12h (720m) + 10m maker fill delay + slack
+	DefaultShadowMakerWindowMinutes      = 10
+	DefaultShadow1hKlineLimit            = 180 // covers >=168 short maturity + ATR56 + ATR14 (Binance weight 1)
+	DefaultShadow1hIncrementalLimit      = 3   // covers [evalHour-2h, evalHour-1h, evalHour(forming)]
+	DefaultShadow4hKlineLimit            = 120 // covers >=51 closed 4h bars for BTC EMA50_4h & prev EMA20_4h (weight 1)
+	DefaultShadow4hIncrementalLimit      = 3   // incremental closed 4h bar refresh for BTCUSDT
+	DefaultShadow15mKlineLimit           = 60  // covers >=20 closed 15m bars for Pass-1 survivor EMA20/ATR14 (weight 1)
+	DefaultShadow1hFetchConcurrency      = 4   // bounded N=4 parallel kline worker semaphore (B1-OPT02)
+	DefaultMaxShadow1hCacheSymbols       = 220 // caps startup 1h bar warm-up < 250 Binance weight
+	DefaultShadow1mKlineLimit            = 745 // covers 12h (720m) + 10m maker fill delay + slack
 )
 
 // ParseEnabledShadowBuckets parses a comma-separated list of bucket IDs (e.g.
@@ -593,7 +593,8 @@ func (s *BucketShadowService) warm1hCacheOnStartup(now time.Time) {
 	symInputs := BuildRouteSymbolInputs(uData)
 	needsBTCMacro := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation] ||
 		s.cfg.EnabledBuckets[store.BucketIDAmpMomentum] ||
-		s.cfg.EnabledBuckets[store.BucketIDPosRetestMomentum]
+		s.cfg.EnabledBuckets[store.BucketIDPosRetestMomentum] ||
+		s.cfg.EnabledBuckets[store.BucketIDAmpStructureMomentum]
 	var mustInclude map[string]bool
 	if needsBTCMacro {
 		mustInclude = map[string]bool{"BTCUSDT": true}
@@ -987,7 +988,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	tp1Enabled := s.cfg.EnabledBuckets[store.BucketIDTP1AlignedContinuation]
 	ampEnabled := s.cfg.EnabledBuckets[store.BucketIDAmpMomentum]
 	prmEnabled := s.cfg.EnabledBuckets[store.BucketIDPosRetestMomentum]
-	needsBTCMacro := tp1Enabled || ampEnabled || prmEnabled
+	asmEnabled := s.cfg.EnabledBuckets[store.BucketIDAmpStructureMomentum]
+	needsBTCMacro := tp1Enabled || ampEnabled || prmEnabled || asmEnabled
 	retryDeadline := evalHour.Add(4*time.Minute + 30*time.Second)
 
 	// Warm / incrementally refresh rolling 180-bar closed-1h cache across all
@@ -1021,10 +1023,12 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	tp1Pass1Candidates := make(map[string]bool)
 	ampPass1Candidates := make(map[string]bool)
 	prmPass1Candidates := make(map[string]bool)
+	asmPass1Candidates := make(map[string]bool)
 	extraToFetch := make(map[string]bool)
 	var tp1Evaluator BucketEvaluator
 	var ampEvaluator BucketEvaluator
 	var prmEvaluator BucketEvaluator
+	var asmEvaluator BucketEvaluator
 	for _, ev := range s.evaluators {
 		if !s.cfg.EnabledBuckets[ev.BucketID()] {
 			continue
@@ -1037,6 +1041,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		}
 		if ev.BucketID() == store.BucketIDPosRetestMomentum {
 			prmEvaluator = ev
+		}
+		if ev.BucketID() == store.BucketIDAmpStructureMomentum {
+			asmEvaluator = ev
 		}
 		preOut := ev.Evaluate(RouteEvalInput{
 			EvalTime:  evalTime,
@@ -1056,6 +1063,9 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 			if ev.BucketID() == store.BucketIDPosRetestMomentum {
 				prmPass1Candidates[normSym] = true
 			}
+			if ev.BucketID() == store.BucketIDAmpStructureMomentum {
+				asmPass1Candidates[normSym] = true
+			}
 			if idx, ok := symIdxByNorm[normSym]; ok && len(symInputs[idx].Bars1h) == 0 && symInputs[idx].ATR14_1h <= 0 {
 				if _, alreadyFailed := failed1hBySym[normSym]; !alreadyFailed {
 					extraToFetch[normSym] = true
@@ -1067,8 +1077,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 		for sym, kErr := range s.populate1hBarsFromRollingCache(evalTime, evalHour, symInputs, extraToFetch) {
 			failed1hBySym[sym] = kErr
 		}
-		// Re-run TP1 / amp_momentum / pos_retest_momentum Pass-1 with newly fetched 1h bars
-		// so 15m fetches remain strictly restricted to true closed-1h Pass-1 survivors.
+		// Re-run TP1 / amp_momentum / pos_retest_momentum / amp_structure_momentum Pass-1
+		// with newly fetched 1h bars so 15m fetches remain strictly restricted to true closed-1h Pass-1 survivors.
 		if tp1Evaluator != nil {
 			tp1Pass1Candidates = make(map[string]bool)
 			preOut := tp1Evaluator.Evaluate(RouteEvalInput{
@@ -1105,6 +1115,18 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 				prmPass1Candidates[market.Normalize(sig.Symbol)] = true
 			}
 		}
+		if asmEvaluator != nil {
+			asmPass1Candidates = make(map[string]bool)
+			preOut := asmEvaluator.Evaluate(RouteEvalInput{
+				EvalTime:  evalTime,
+				Symbols:   symInputs,
+				Cooldowns: cdSnapshot[asmEvaluator.BucketID()],
+				DeferATR:  true,
+			})
+			for _, sig := range preOut.Signals {
+				asmPass1Candidates[market.Normalize(sig.Symbol)] = true
+			}
+		}
 	}
 
 	if len(failed1hBySym) > 0 {
@@ -1126,8 +1148,8 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 
 	// Stage 1.5 (Audit M3): Fetch strictly closed 15m klines ONLY for surviving
 	// Pass-1 symbols of tp1_aligned_continuation and Top-8-per-direction survivors
-	// of amp_momentum and pos_retest_momentum.
-	survivors15m := make(map[string]bool, len(tp1Pass1Candidates)+len(ampPass1Candidates)+len(prmPass1Candidates))
+	// of amp_momentum, pos_retest_momentum, and amp_structure_momentum.
+	survivors15m := make(map[string]bool, len(tp1Pass1Candidates)+len(ampPass1Candidates)+len(prmPass1Candidates)+len(asmPass1Candidates))
 	if tp1Enabled {
 		for sym := range tp1Pass1Candidates {
 			survivors15m[sym] = true
@@ -1140,6 +1162,11 @@ func (s *BucketShadowService) EvaluateHourOnce(evalTime time.Time) (*BucketShado
 	}
 	if prmEnabled {
 		for sym := range prmPass1Candidates {
+			survivors15m[sym] = true
+		}
+	}
+	if asmEnabled {
+		for sym := range asmPass1Candidates {
 			survivors15m[sym] = true
 		}
 	}
@@ -1849,7 +1876,7 @@ func evalAmpLadderPath1m(
 //   - Simulated Post-Only Maker track: inspects `[t0, t0+10m)` closed 1m bars
 //     against resting limit `sig.EntryRefPrice` (`wouldCross` on `makerWinBars[0].Open`),
 //     charging 0.095% (`9.5 bps`: 2 bps Maker GTX entry + 5 bps Taker Market exit
-//     + 2.5 bps exit slippage) plus realized hold-period funding `fundingR`.
+//   - 2.5 bps exit slippage) plus realized hold-period funding `fundingR`.
 func GradeShadowSignal1m(
 	sig store.BucketShadowSignal,
 	klines1m []market.Kline,
@@ -1948,7 +1975,9 @@ func gradeShadowSignal1mWithInterval(
 	}
 
 	useAmpLadder := strings.EqualFold(strings.TrimSpace(sig.ExitMode), store.RouteExitModeAmpLadderTrailV1) ||
-		(strings.TrimSpace(sig.ExitMode) == "" && strings.EqualFold(strings.TrimSpace(sig.BucketID), store.BucketIDAmpMomentum))
+		(strings.TrimSpace(sig.ExitMode) == "" &&
+			(strings.EqualFold(strings.TrimSpace(sig.BucketID), store.BucketIDAmpMomentum) ||
+				strings.EqualFold(strings.TrimSpace(sig.BucketID), store.BucketIDAmpStructureMomentum)))
 	if useAmpLadder {
 		takerEntryPrice := takerBars[0].Open
 		takerStopPct := sig.StopDistance / takerEntryPrice

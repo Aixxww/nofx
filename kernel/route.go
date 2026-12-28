@@ -28,20 +28,20 @@ const (
 	RouteMaxHistSnapshotStaleness           = 15 * time.Minute
 	RouteMaxFlowOIFallbackStaleness         = 25 * time.Minute // 15m K=3 shard cadence + 5m bucket-open width + 5m openInterestHist publication lag
 	RouteMaxLSStaleness                     = 2 * time.Hour
-	RouteCooldownDuration                 = 12 * time.Hour
-	RoutePostStopCooldownDuration         = 6 * time.Hour
-	RouteOnHourWindow                     = 10 * time.Minute
-	RouteStopATRMultiple          float64 = 2.0
-	RouteMaxStopWidthRatio        float64 = 0.15 // §4.3 #4 & §5.2 G-S4: 2.0*ATR14(1h)/entry <= 15.0%
-	RouteMinLongMaturity1hBars    int     = 60   // §4.3 #3: >= 60 completed 1h bars (2.5d, covers ATR56)
-	RouteMinShortMaturity1hBars   int     = 168  // §4.3 #3: >= 168 completed 1h bars (7.0d)
-	RouteMinShortOIValueUSD       float64 = 5_000_000.0
-	RouteExtremeLongFundingMax    float64 = 0.0005  // §5.2 G-S2: reject open_long if funding >= +0.0005
-	RouteExtremeShortFundingMin   float64 = -0.0005 // §4.3 #2 & §5.2 G-S2: reject open_short if funding <= -0.0005
-	RouteMaxShortBackwardation    float64 = -0.0030 // §4.3 #2: reject short if (mark - last)/mark <= -30 bps
-	RouteBreadthStormThresholdPct float64 = 10.0    // §7.1 #2: >= 10% of data_ready symbols firing same dir
-	RouteGlobalCoverageMinPct     float64 = 90.0    // §7.4: global_data_ready_pct alert threshold
-	RouteTargetCoverageMinPct     float64 = 85.0    // §7.4: target_cohort_data_ready_pct alert threshold
+	RouteCooldownDuration                   = 12 * time.Hour
+	RoutePostStopCooldownDuration           = 6 * time.Hour
+	RouteOnHourWindow                       = 10 * time.Minute
+	RouteStopATRMultiple            float64 = 2.0
+	RouteMaxStopWidthRatio          float64 = 0.15 // §4.3 #4 & §5.2 G-S4: 2.0*ATR14(1h)/entry <= 15.0%
+	RouteMinLongMaturity1hBars      int     = 60   // §4.3 #3: >= 60 completed 1h bars (2.5d, covers ATR56)
+	RouteMinShortMaturity1hBars     int     = 168  // §4.3 #3: >= 168 completed 1h bars (7.0d)
+	RouteMinShortOIValueUSD         float64 = 5_000_000.0
+	RouteExtremeLongFundingMax      float64 = 0.0005  // §5.2 G-S2: reject open_long if funding >= +0.0005
+	RouteExtremeShortFundingMin     float64 = -0.0005 // §4.3 #2 & §5.2 G-S2: reject open_short if funding <= -0.0005
+	RouteMaxShortBackwardation      float64 = -0.0030 // §4.3 #2: reject short if (mark - last)/mark <= -30 bps
+	RouteBreadthStormThresholdPct   float64 = 10.0    // §7.1 #2: >= 10% of data_ready symbols firing same dir
+	RouteGlobalCoverageMinPct       float64 = 90.0    // §7.4: global_data_ready_pct alert threshold
+	RouteTargetCoverageMinPct       float64 = 85.0    // §7.4: target_cohort_data_ready_pct alert threshold
 )
 
 // Common route suppression reason codes across bucket evaluators.
@@ -714,8 +714,8 @@ func FinalizeBucketCoverageTelemetry(
 
 // DefaultBucketEvaluators returns the registered pure bucket evaluators
 // (B1=p47_h1, B3=b3_overhang_short, B2=p47_h5, B5=b5_oi_flush, plus shadow
-// candidates tp1_aligned_continuation, amp_momentum, and pos_retest_momentum).
-// All ship 100% default-off.
+// candidates tp1_aligned_continuation, amp_momentum, pos_retest_momentum, and
+// amp_structure_momentum). All ship 100% default-off.
 func DefaultBucketEvaluators() []BucketEvaluator {
 	return []BucketEvaluator{
 		NewB1H1Evaluator(),
@@ -725,6 +725,7 @@ func DefaultBucketEvaluators() []BucketEvaluator {
 		NewTP1AlignedContinuationEvaluator(),
 		NewAmpMomentumEvaluator(),
 		NewPosRetestMomentumEvaluator(),
+		NewAmpStructureMomentumEvaluator(),
 	}
 }
 
