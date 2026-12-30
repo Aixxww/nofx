@@ -42,12 +42,14 @@ func (d *Data) IsFresh(now time.Time, maxAge time.Duration) bool {
 
 // KlineBar single kline bar with OHLCV data
 type KlineBar struct {
-	Time   int64   `json:"time"`   // Unix timestamp in milliseconds
-	Open   float64 `json:"open"`   // Open price
-	High   float64 `json:"high"`   // High price
-	Low    float64 `json:"low"`    // Low price
-	Close  float64 `json:"close"`  // Close price
-	Volume float64 `json:"volume"` // Volume
+	Time                int64   `json:"time"`   // Unix timestamp in milliseconds
+	Open                float64 `json:"open"`   // Open price
+	High                float64 `json:"high"`   // High price
+	Low                 float64 `json:"low"`    // Low price
+	Close               float64 `json:"close"`  // Close price
+	Volume              float64 `json:"volume"` // Volume
+	QuoteVolume         float64 `json:"-"`      // Quote-asset volume when reported by venue kline feed
+	TakerBuyQuoteVolume float64 `json:"-"`      // Taker-buy quote volume when reported by venue kline feed
 }
 
 // TimeframeSeriesData series data for a single timeframe

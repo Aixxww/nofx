@@ -176,12 +176,14 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 
 	for i := range klines {
 		data.FullKlines[i] = KlineBar{
-			Time:   klines[i].OpenTime,
-			Open:   klines[i].Open,
-			High:   klines[i].High,
-			Low:    klines[i].Low,
-			Close:  klines[i].Close,
-			Volume: klines[i].Volume,
+			Time:                klines[i].OpenTime,
+			Open:                klines[i].Open,
+			High:                klines[i].High,
+			Low:                 klines[i].Low,
+			Close:               klines[i].Close,
+			Volume:              klines[i].Volume,
+			QuoteVolume:         klines[i].QuoteVolume,
+			TakerBuyQuoteVolume: klines[i].TakerBuyQuoteVolume,
 		}
 	}
 
@@ -194,12 +196,14 @@ func calculateTimeframeSeries(klines []Kline, timeframe string, count int) *Time
 	for i := start; i < len(klines); i++ {
 		// Store full OHLCV kline data
 		data.Klines = append(data.Klines, KlineBar{
-			Time:   klines[i].OpenTime,
-			Open:   klines[i].Open,
-			High:   klines[i].High,
-			Low:    klines[i].Low,
-			Close:  klines[i].Close,
-			Volume: klines[i].Volume,
+			Time:                klines[i].OpenTime,
+			Open:                klines[i].Open,
+			High:                klines[i].High,
+			Low:                 klines[i].Low,
+			Close:               klines[i].Close,
+			Volume:              klines[i].Volume,
+			QuoteVolume:         klines[i].QuoteVolume,
+			TakerBuyQuoteVolume: klines[i].TakerBuyQuoteVolume,
 		})
 
 		// Keep MidPrices and Volume for backward compatibility

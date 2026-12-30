@@ -384,6 +384,9 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 		return nil, fmt.Errorf("[%s] strategy not configured", config.Name)
 	}
 	strategyEngine := kernel.NewStrategyEngine(config.StrategyConfig)
+	if st != nil {
+		strategyEngine.ConfigureShadowSupplement(st.BucketShadow())
+	}
 	if config.StrategyConfig.CoinSource.P47H1Enabled {
 		var p47KV kernel.P47CooldownKV
 		if st != nil {
@@ -557,6 +560,9 @@ func (at *AutoTrader) reloadStrategyConfigIfChanged() error {
 	at.configMu.Lock()
 	newEngine.CarryOverP47State(at.strategyEngine)
 	newEngine.CarryOverRouteState(at.strategyEngine)
+	if at.store != nil {
+		newEngine.ConfigureShadowSupplement(at.store.BucketShadow())
+	}
 	if strategyConfig.CoinSource.P47H1Enabled {
 		var p47KV kernel.P47CooldownKV
 		if at.store != nil {

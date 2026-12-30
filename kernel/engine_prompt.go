@@ -863,6 +863,11 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		}
 	}
 	sb.WriteString(fmt.Sprintf("## Candidate Coins (%d coins)\n\n", candidateHeaderCount))
+	var microBatch map[string]localdata.CoinMicrostructure
+	var btc4hRegime string
+	if e.config != nil && e.config.CoinSource.EnableMicrostructureContext {
+		microBatch, btc4hRegime = e.collectCandidateMicrostructure(ctx, positionSymbols)
+	}
 	displayedCount := 0
 	for _, coin := range ctx.CandidateCoins {
 		// Skip if this coin is already a position (data already shown in positions section)
@@ -899,6 +904,11 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		}
 		if line := formatComputedChecks(checks, e.config != nil && e.config.RiskControl.SymmetricShortGates); line != "" {
 			sb.WriteString(line)
+		}
+		if e.config != nil && e.config.CoinSource.EnableMicrostructureContext {
+			if microLine := e.formatMicrostructureContext(coin, marketData, checks, microBatch[normalizedCoinSymbol], btc4hRegime); microLine != "" {
+				sb.WriteString(microLine)
+			}
 		}
 
 		if ctx.QuantDataMap != nil {

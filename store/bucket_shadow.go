@@ -411,6 +411,38 @@ func (s *BucketShadowStore) ListSignalsByBucket(bucketID string, limit int) ([]B
 	return rows, nil
 }
 
+// ListFreshSignalsSince performs a strictly read-only SELECT against
+// bucket_shadow_signals for whitelisted buckets with eval_hour_unix >= minEvalHourUnix,
+// ordered newest evaluation hour first and deterministic primary key ascending.
+// Never mutates or writes to bucket_shadow_signals.
+func (s *BucketShadowStore) ListFreshSignalsSince(buckets []string, minEvalHourUnix int64) ([]BucketShadowSignal, error) {
+	if s == nil || s.db == nil || len(buckets) == 0 {
+		return []BucketShadowSignal{}, nil
+	}
+	normBuckets := make([]string, 0, len(buckets))
+	seen := make(map[string]bool, len(buckets))
+	for _, raw := range buckets {
+		b := strings.ToLower(strings.TrimSpace(raw))
+		if b == "" || seen[b] {
+			continue
+		}
+		seen[b] = true
+		normBuckets = append(normBuckets, b)
+	}
+	if len(normBuckets) == 0 {
+		return []BucketShadowSignal{}, nil
+	}
+	var rows []BucketShadowSignal
+	err := s.db.Model(&BucketShadowSignal{}).
+		Where("bucket_id IN ? AND eval_hour_unix >= ?", normBuckets, minEvalHourUnix).
+		Order("eval_hour_unix DESC, id ASC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list fresh shadow signals: %w", err)
+	}
+	return rows, nil
+}
+
 // AggregateBucketPerformance summarizes per-bucket trigger counts, graded Taker
 // R-multiples, and 10m Simulated Post-Only Maker fill rates since sinceEvalHourUnix.
 func (s *BucketShadowStore) AggregateBucketPerformance(sinceEvalHourUnix int64) ([]BucketShadowPerfSummary, error) {

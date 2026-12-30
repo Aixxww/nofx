@@ -84,6 +84,7 @@ func (e *StrategyEngine) FinalizePreviewCandidates(ctx *Context) {
 		finalizeP47H1Candidates(ctx, e)
 		return
 	}
+	applyShadowSupplementDriftGate(ctx, e)
 	applyP46Stage2Funnel(ctx, e)
 	populateFunnelQuantData(ctx, e)
 }
@@ -196,6 +197,8 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			}
 		}
 	} else {
+		// Scheme C*: decision-time freshness & R-drift gate on shadow supplement candidates.
+		applyShadowSupplementDriftGate(ctx, engine)
 		// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
 		applyP46Stage2Funnel(ctx, engine)
 		populateFunnelQuantData(ctx, engine)

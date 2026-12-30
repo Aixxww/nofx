@@ -100,6 +100,13 @@ type CandidateMeta struct {
 	// no_market_data). Absent on records written before P38.
 	Prompt     bool   `json:"prompt,omitempty"`
 	DropReason string `json:"drop_reason,omitempty"`
+	// Scheme C* supplement origin attribution (persisted in existing JSON TEXT
+	// column decision_records.candidate_meta; omitted for regular candidates).
+	ShadowBucket        string  `json:"shadow_bucket,omitempty"`
+	ShadowDirection     string  `json:"shadow_direction,omitempty"`
+	ShadowEvalHourUnix  int64   `json:"shadow_eval_hour_unix,omitempty"`
+	ShadowEntryRefPrice float64 `json:"shadow_entry_ref_price,omitempty"`
+	ShadowStopDistance  float64 `json:"shadow_stop_distance,omitempty"`
 }
 
 // AccountSnapshot account state snapshot

@@ -51,6 +51,11 @@ const DefaultAI500Limit = 10
 // when AI500FunnelEnabled is true and AI500FunnelPromptLimit is unset (P46-2, F-09).
 const DefaultAI500FunnelPromptLimit = 6
 
+const (
+	DefaultShadowSupplementMaxSlots = 2
+	MaxShadowSupplementSlots        = 2
+)
+
 // Multi-route bucket IDs and per-bucket governance / veto mode enums
 // (MULTI-ROUTE-DESIGN.md §2.2, §5.1, §5.5). All buckets ship default-off ("off").
 const (
@@ -277,6 +282,12 @@ func (c *StrategyConfig) ClampLimits() {
 	}
 	if c.CoinSource.HyperMainLimit > MaxCandidateCoins {
 		c.CoinSource.HyperMainLimit = MaxCandidateCoins
+	}
+	if c.CoinSource.ShadowSupplementMaxSlots < 0 {
+		c.CoinSource.ShadowSupplementMaxSlots = 0
+	}
+	if c.CoinSource.ShadowSupplementMaxSlots > MaxShadowSupplementSlots {
+		c.CoinSource.ShadowSupplementMaxSlots = MaxShadowSupplementSlots
 	}
 
 	// Clamp static coins
@@ -641,6 +652,7 @@ func (c *StrategyConfig) NormalizeProductSchema() {
 	c.StrategyType = normalizeStrategyType(c.StrategyType)
 	c.CoinSource.normalizeAI500Advanced()
 	c.CoinSource.normalizeMultiRoutes()
+	c.CoinSource.normalizeShadowSupplement()
 	c.CoinSource.StaticCoins = normalizeSymbols(c.CoinSource.StaticCoins)
 	c.CoinSource.ExcludedCoins = normalizeSymbols(c.CoinSource.ExcludedCoins)
 	c.CoinSource.SourceType = normalizeCoinSourceType(c.CoinSource.SourceType)
@@ -1130,6 +1142,7 @@ func StrategyClampWarnings(before, after StrategyConfig, lang string) []string {
 	appendInt("AI500 Funnel Stage-1 Limit", "ai500_funnel_stage1_limit", before.CoinSource.AI500FunnelStage1Limit, after.CoinSource.AI500FunnelStage1Limit)
 	appendInt("AI500 Funnel Prompt Limit", "ai500_funnel_prompt_limit", before.CoinSource.AI500FunnelPromptLimit, after.CoinSource.AI500FunnelPromptLimit)
 	appendFloat("AI500 Funnel Min Room ATR", "ai500_funnel_min_room_atr", before.CoinSource.AI500FunnelMinRoomATR, after.CoinSource.AI500FunnelMinRoomATR)
+	appendInt("Shadow Supplement Max Slots", "shadow_supplement_max_slots", before.CoinSource.ShadowSupplementMaxSlots, after.CoinSource.ShadowSupplementMaxSlots)
 
 	// P44 profit protector
 	appendFloat("Protector Trigger R", "protector_trigger_r", before.RiskControl.ProtectorTriggerR, after.RiskControl.ProtectorTriggerR)
@@ -1486,6 +1499,13 @@ type CoinSourceConfig struct {
 	// explicitly sets mode to "live_probation" or "live_full".
 	MultiRouteEnabled bool                         `json:"multi_route_enabled,omitempty"`
 	Routes            map[string]RouteBucketConfig `json:"routes,omitempty"`
+	// Scheme C* de-anchored shadow candidate supplement + symmetric microstructure
+	// context panel (100% default-off; when false, selection and prompt stay
+	// byte-identical to baseline).
+	ShadowSupplementEnabled     bool     `json:"shadow_supplement_enabled,omitempty"`
+	ShadowSupplementBuckets     []string `json:"shadow_supplement_buckets,omitempty"`
+	ShadowSupplementMaxSlots    int      `json:"shadow_supplement_max_slots,omitempty"`
+	EnableMicrostructureContext bool     `json:"enable_microstructure_context,omitempty"`
 	// whether to use OI Top (OI increase ranking, suitable for long positions)
 	UseOITop bool `json:"use_oi_top"`
 	// OI Top maximum count
@@ -1609,6 +1629,71 @@ func (c *CoinSourceConfig) normalizeMultiRoutes() {
 		return
 	}
 	c.Routes = normalized
+}
+
+// normalizeShadowSupplement normalizes explicit shadow_supplement_buckets in
+// place when non-empty. Empty/nil slices stay nil so default-off JSON marshaling
+// remains byte-identical to baseline.
+func (c *CoinSourceConfig) normalizeShadowSupplement() {
+	if len(c.ShadowSupplementBuckets) == 0 {
+		c.ShadowSupplementBuckets = nil
+		return
+	}
+	out := make([]string, 0, len(c.ShadowSupplementBuckets))
+	seen := make(map[string]bool, len(c.ShadowSupplementBuckets))
+	for _, raw := range splitLooseStringList(c.ShadowSupplementBuckets) {
+		b := strings.ToLower(strings.TrimSpace(raw))
+		if b == "" || seen[b] {
+			continue
+		}
+		seen[b] = true
+		out = append(out, b)
+	}
+	if len(out) == 0 {
+		c.ShadowSupplementBuckets = nil
+		return
+	}
+	c.ShadowSupplementBuckets = out
+}
+
+// EffectiveShadowSupplementBuckets returns the active shadow supplement bucket
+// whitelist when ShadowSupplementEnabled is true, defaulting to
+// ["pos_retest_momentum", "amp_structure_momentum"] when empty.
+func (c CoinSourceConfig) EffectiveShadowSupplementBuckets() []string {
+	if !c.ShadowSupplementEnabled {
+		return nil
+	}
+	if len(c.ShadowSupplementBuckets) > 0 {
+		out := make([]string, 0, len(c.ShadowSupplementBuckets))
+		seen := make(map[string]bool, len(c.ShadowSupplementBuckets))
+		for _, raw := range splitLooseStringList(c.ShadowSupplementBuckets) {
+			b := strings.ToLower(strings.TrimSpace(raw))
+			if b == "" || seen[b] {
+				continue
+			}
+			seen[b] = true
+			out = append(out, b)
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []string{BucketIDPosRetestMomentum, BucketIDAmpStructureMomentum}
+}
+
+// EffectiveShadowSupplementMaxSlots resolves the active supplement slot cap
+// (0 => 2, clamped to [0, 2]) when ShadowSupplementEnabled is true.
+func (c CoinSourceConfig) EffectiveShadowSupplementMaxSlots() int {
+	if !c.ShadowSupplementEnabled {
+		return 0
+	}
+	if c.ShadowSupplementMaxSlots <= 0 {
+		return DefaultShadowSupplementMaxSlots
+	}
+	if c.ShadowSupplementMaxSlots > MaxShadowSupplementSlots {
+		return MaxShadowSupplementSlots
+	}
+	return c.ShadowSupplementMaxSlots
 }
 
 // IndicatorConfig indicator configuration
@@ -2559,6 +2644,15 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 		count = len(c.CoinSource.StaticCoins)
 	case "ai500":
 		count = c.CoinSource.AI500Limit
+		if c.CoinSource.ShadowSupplementEnabled {
+			if count <= 0 {
+				count = DefaultAI500Limit
+			}
+			count += c.CoinSource.EffectiveShadowSupplementMaxSlots()
+			if count > MaxCandidateCoins {
+				count = MaxCandidateCoins
+			}
+		}
 	case "oi_top":
 		count = c.CoinSource.OITopLimit
 	case "oi_low":

@@ -71,6 +71,9 @@ type CandidateCoin struct {
 	// in-process. Replaces the former "__route_sig__:" JSON smuggling
 	// through PatternTags, which leaked into candidate_meta.tags.
 	PendingRoutes []RouteSignal `json:"-"`
+	// ShadowOrigin (Scheme C*) carries internal supplement attribution and
+	// hourly reference geometry. Never serialized or rendered into prompts.
+	ShadowOrigin *ShadowSupplementOrigin `json:"-"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -287,6 +290,8 @@ type StrategyEngine struct {
 	traderPromptOverride bool
 	p47State             *P47H1RuntimeState
 	routeState           *MultiRouteRuntimeState
+	shadowReader         ShadowSignalReader
+	shadowNowFunc        func() time.Time
 	// cadenceSuppressed (P2-T2 / B2-OPT03) reports whether the most recent
 	// GetCandidateCoins call returned no candidates solely because the
 	// hourly P47-H1 / Multi-Route cadence gate suppressed selection
@@ -450,8 +455,13 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Empty list is a normal condition, return directly
-		return e.filterExcludedCoins(coins), nil
+		// Empty list is a normal condition, return directly (with Scheme C*
+		// shadow supplement appended when explicitly enabled and reader wired).
+		filtered := e.filterExcludedCoins(coins)
+		if coinSource.ShadowSupplementEnabled && e.shadowReader != nil {
+			filtered = e.appendShadowSupplementCandidates(filtered)
+		}
+		return filtered, nil
 
 	case "oi_top":
 		// Check use_oi_top flag; if false, fall back to static coins

@@ -136,18 +136,20 @@ func (at *AutoTrader) runCycle() error {
 			if record.CandidateSources == nil {
 				record.CandidateSources = make(map[string][]string)
 			}
-			record.CandidateSources[coin.Symbol] = coin.Sources
+			record.CandidateSources[coin.Symbol] = candidateSourcesForRecord(coin)
 		}
-		// P30: persist ai500 pattern tags + board side per candidate so
-		// the scorer can later group forward returns by pattern tag.
-		if len(coin.PatternTags) > 0 || coin.BoardSide != "" {
+		// P30 / Scheme C*: persist ai500 pattern tags + board side and/or
+		// internal shadow supplement origin per candidate for offline attribution.
+		if len(coin.PatternTags) > 0 || coin.BoardSide != "" || coin.ShadowOrigin != nil {
 			if record.CandidateMeta == nil {
 				record.CandidateMeta = make(map[string]store.CandidateMeta)
 			}
-			record.CandidateMeta[coin.Symbol] = store.CandidateMeta{
+			meta := store.CandidateMeta{
 				Tags: coin.PatternTags,
 				Side: coin.BoardSide,
 			}
+			applyShadowOriginToCandidateMeta(&meta, coin.ShadowOrigin)
+			record.CandidateMeta[coin.Symbol] = meta
 		}
 	}
 
@@ -502,6 +504,32 @@ func canonicalUniverseSymbolForBase(ctx *kernel.Context, base string) string {
 // record.CandidateCoins and record.CandidateSources to the surviving
 // post-Stage-2 prompt set so tracker.Service seeds signal_scores ONLY for
 // post-Stage-2 prompt candidates rather than 3.5x rejected Stage-1 coins (F-09).
+func candidateSourcesForRecord(coin kernel.CandidateCoin) []string {
+	if coin.ShadowOrigin == nil || coin.ShadowOrigin.BucketID == "" {
+		return coin.Sources
+	}
+	sources := make([]string, 0, len(coin.Sources)+1)
+	sources = append(sources, coin.Sources...)
+	tag := "shadow:" + coin.ShadowOrigin.BucketID
+	for _, s := range sources {
+		if s == tag {
+			return sources
+		}
+	}
+	return append(sources, tag)
+}
+
+func applyShadowOriginToCandidateMeta(meta *store.CandidateMeta, orig *kernel.ShadowSupplementOrigin) {
+	if meta == nil || orig == nil {
+		return
+	}
+	meta.ShadowBucket = orig.BucketID
+	meta.ShadowDirection = orig.Direction
+	meta.ShadowEvalHourUnix = orig.EvalHourUnix
+	meta.ShadowEntryRefPrice = orig.EntryRefPrice
+	meta.ShadowStopDistance = orig.StopDistance
+}
+
 func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []kernel.CandidateCoin, ctx *kernel.Context, funnelEnabled bool) {
 	if record == nil || ctx == nil || len(initialCandidates) == 0 {
 		return
@@ -516,6 +544,9 @@ func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []
 			record.CandidateMeta = make(map[string]store.CandidateMeta)
 		}
 		meta := record.CandidateMeta[sym]
+		if coin.ShadowOrigin != nil && meta.ShadowBucket == "" {
+			applyShadowOriginToCandidateMeta(&meta, coin.ShadowOrigin)
+		}
 		if reason := ctx.CandidateDrops[sym]; reason != "" {
 			meta.DropReason = reason
 		} else if promptSet[sym] && ctx.MarketDataMap != nil {
@@ -549,7 +580,7 @@ func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []
 			if postSources == nil {
 				postSources = make(map[string][]string)
 			}
-			postSources[coin.Symbol] = coin.Sources
+			postSources[coin.Symbol] = candidateSourcesForRecord(coin)
 		}
 	}
 	record.CandidateCoins = postCoins
