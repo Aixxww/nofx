@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -179,7 +180,53 @@ func (s *Server) handlePositions(c *gin.Context) {
 	if positions == nil {
 		positions = make([]map[string]interface{}, 0)
 	}
+	normalizePositionsForDashboard(positions)
 	c.JSON(http.StatusOK, positions)
+}
+
+// normalizePositionsForDashboard adds the snake_case aliases the web
+// dashboard reads (quantity/entry_price/mark_price/unrealized_pnl/
+// liquidation_price/margin_used/unrealized_pnl_pct). Exchange clients
+// report camelCase keys (positionAmt/entryPrice/markPrice/
+// unRealizedProfit/liquidationPrice/initialMargin); without this bridge
+// the dashboard rendered entry as —, size as $0 and PnL as — while
+// symbol/side/leverage (same name on both sides) showed fine. Original
+// keys are preserved for consumers that already read them.
+func normalizePositionsForDashboard(positions []map[string]interface{}) {
+	num := func(p map[string]interface{}, keys ...string) float64 {
+		for _, k := range keys {
+			if v, ok := p[k].(float64); ok {
+				return v
+			}
+		}
+		return 0
+	}
+	for _, p := range positions {
+		qty := math.Abs(num(p, "quantity", "positionAmt", "size"))
+		entry := num(p, "entry_price", "entryPrice")
+		mark := num(p, "mark_price", "markPrice")
+		pnl := num(p, "unrealized_pnl", "unRealizedProfit")
+		lev := num(p, "leverage")
+		margin := num(p, "margin_used", "initialMargin")
+		if margin <= 0 && lev > 0 {
+			price := mark
+			if price <= 0 {
+				price = entry
+			}
+			margin = qty * price / lev
+		}
+		p["quantity"] = qty
+		p["entry_price"] = entry
+		p["mark_price"] = mark
+		p["unrealized_pnl"] = pnl
+		p["liquidation_price"] = num(p, "liquidation_price", "liquidationPrice")
+		p["margin_used"] = margin
+		if margin > 0 {
+			p["unrealized_pnl_pct"] = pnl / margin * 100
+		} else {
+			p["unrealized_pnl_pct"] = float64(0)
+		}
+	}
 }
 
 // handlePositionHistory Historical closed positions with statistics
