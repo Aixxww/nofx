@@ -217,3 +217,46 @@ func TestScoreDecisionConfidenceOnlyAfterAllGatesPass(t *testing.T) {
 		t.Fatalf("signal-managed open CodeConfidence = %v, want 85", sig.CodeConfidence)
 	}
 }
+
+func TestCodeConfidenceGate(t *testing.T) {
+	mk := func(c *primaryChecks, tags ...string) (*Decision, decisionGateParams) {
+		d := &Decision{Symbol: "TESTUSDT", Action: "open_long", Confidence: 76}
+		g := decisionGateParams{
+			minCodeConfidence: 75,
+			checksOf:          func(string) *primaryChecks { return c },
+			priceOf:           func(string) (float64, bool) { return 100, true },
+			candidateMetaOf: func(string) (candidateMeta, bool) {
+				return *p45Meta(tags...), true
+			},
+		}
+		return d, g
+	}
+	// Score 74 (breakout weak volume): rejected, score still recorded.
+	c := p45Checks()
+	c.VolRatio = 0.8
+	c.OIChange1h, c.OIChange4h = nil, nil
+	c.SwingHigh = 105
+	d, g := mk(c, "strong_breakout")
+	if err := scoreDecisionConfidence(d, g); err == nil {
+		t.Fatal("score 74 below gate 75 must reject")
+	}
+	if d.CodeConfidence == nil || *d.CodeConfidence != 74 {
+		t.Fatalf("recorded score = %v, want 74", d.CodeConfidence)
+	}
+	// Score 85: admitted.
+	d, g = mk(p45Checks(), "trend_continuation")
+	if err := scoreDecisionConfidence(d, g); err != nil {
+		t.Fatalf("score 85 must pass gate: %v", err)
+	}
+	// Unscored pattern: passes regardless of gate.
+	d, g = mk(p45Checks(), "squeeze_setup")
+	if err := scoreDecisionConfidence(d, g); err != nil {
+		t.Fatalf("unscored open must pass: %v", err)
+	}
+	// Gate off: low score passes.
+	d, g = mk(c, "strong_breakout")
+	g.minCodeConfidence = 0
+	if err := scoreDecisionConfidence(d, g); err != nil {
+		t.Fatalf("gate off must pass: %v", err)
+	}
+}

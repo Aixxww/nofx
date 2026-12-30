@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"fmt"
 	"nofx/logger"
 )
 
@@ -15,11 +16,14 @@ import (
 // model's self-report, so the two can be calibrated against
 // forward returns offline.
 //
-// Per agy's prescription the code score is RECORDED ONLY for now:
-// it gates nothing and sizes nothing (additional rejection rate
-// 0%) until the offline calibration over the recorded cycles shows
-// whether it discriminates. The kernel min_confidence gate keeps
-// running on the model's self-report, unchanged.
+// Per agy's prescription the code score was RECORDED ONLY until
+// calibration showed whether it discriminates. WIN live review
+// 2026-12-31 (12 closed: 7 losses all scored 73-74, 4 wins +
+// breakeven all 78-88; model self-report 76-78 throughout, no
+// discrimination) led the user to enable an opt-in gate:
+// min_code_confidence rejects scored long opens below the
+// threshold. Unscored opens (shorts, non-playbook patterns)
+// pass; the score still sizes nothing.
 //
 // Rubric mapping (prompt text → code), with the interpretation
 // choices made explicit:
@@ -137,19 +141,20 @@ func scorePlaybookVolumeBand(vol float64, breakout bool) (pts int, softFail bool
 }
 
 // scoreDecisionConfidence computes and records the P1-1 code score
-// on an admitted long open. Called from validation after the P43
-// hard gates; never rejects, never resizes.
-func scoreDecisionConfidence(d *Decision, gates decisionGateParams) {
+// on a long open. Called from validation after the P43 hard gates.
+// When min_code_confidence is configured, a scored open below the
+// threshold is rejected; unscored opens pass. Never resizes.
+func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 	if gates.checksOf == nil || gates.priceOf == nil {
-		return
+		return nil
 	}
 	checks := gates.checksOf(d.Symbol)
 	if checks == nil || !checks.OK {
-		return
+		return nil
 	}
 	entryPrice, ok := gates.priceOf(d.Symbol)
 	if !ok || entryPrice <= 0 {
-		return
+		return nil
 	}
 	var meta *candidateMeta
 	if gates.candidateMetaOf != nil {
@@ -159,10 +164,14 @@ func scoreDecisionConfidence(d *Decision, gates decisionGateParams) {
 	}
 	score, scored := computeCodeConfidence(checks, meta, entryPrice)
 	if !scored {
-		return
+		return nil
 	}
 	d.CodeConfidence = &score
-	if diff := score - d.Confidence; diff >= 10 || diff <= -10 {
-		logger.Infof("📐 [P45] %s code confidence %d vs model self-report %d (Δ%+d) — recorded only, no gate change", d.Symbol, score, d.Confidence, diff)
+	if gates.minCodeConfidence > 0 && score < gates.minCodeConfidence {
+		return fmt.Errorf("%s code confidence %d below strategy minimum %d (min_code_confidence), rejecting open", d.Symbol, score, gates.minCodeConfidence)
 	}
+	if diff := score - d.Confidence; diff >= 10 || diff <= -10 {
+		logger.Infof("📐 [P45] %s code confidence %d vs model self-report %d (Δ%+d)", d.Symbol, score, d.Confidence, diff)
+	}
+	return nil
 }

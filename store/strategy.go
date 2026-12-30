@@ -1823,6 +1823,11 @@ type RiskControlConfig struct {
 	MinRiskRewardRatio float64 `json:"min_risk_reward_ratio"`
 	// Min AI confidence to open position (AI guided)
 	MinConfidence int `json:"min_confidence"`
+	// MinCodeConfidence (2026-12-31, user decision after WIN loss
+	// review): kernel gate on the deterministic P45 code confidence
+	// for scored long opens. 0 = off. Unscored opens (shorts,
+	// non-playbook patterns) are not gated by it.
+	MinCodeConfidence int `json:"min_code_confidence,omitempty"`
 
 	// P42 execution guards (CODE ENFORCED, all opt-in: zero/false =
 	// off, and ClampLimits deliberately never floors them on — a
