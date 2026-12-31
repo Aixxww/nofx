@@ -109,3 +109,39 @@ func (s *PositionStore) ReconcileOpenPositionsWithLive(exchangeID string, liveQt
 	}
 	return closed, nil
 }
+
+// AmendReconcileClosedClose applies a late-arriving close fill to a row the
+// reconciler already force-closed (close_reason=reconcile) before the fill
+// synced. Without this the fill is skipped (no OPEN row) and its realized
+// PnL never reaches the closed-trade statistics. Matches the newest
+// reconcile-closed row for trader+symbol+side whose entry precedes the fill
+// and whose exit is within 24h of it. Returns true when a row was amended.
+func (s *PositionStore) AmendReconcileClosedClose(traderID, symbol, side string, quantity, price, fee, realizedPnL float64, tradeTimeMs int64, orderID string) (bool, error) {
+	var pos TraderPosition
+	err := s.db.Where("trader_id = ? AND symbol = ? AND UPPER(side) = UPPER(?) AND status = ? AND close_reason = ? AND entry_time <= ? AND exit_time >= ?",
+		traderID, symbol, side, "CLOSED", "reconcile", tradeTimeMs, tradeTimeMs-24*60*60*1000).
+		Order("exit_time DESC").First(&pos).Error
+	if err != nil {
+		return false, nil
+	}
+	if realizedPnL == 0 && pos.EntryPrice > 0 {
+		if side == "LONG" {
+			realizedPnL = (price - pos.EntryPrice) * quantity
+		} else {
+			realizedPnL = (pos.EntryPrice - price) * quantity
+		}
+	}
+	if err := s.db.Model(&TraderPosition{}).Where("id = ?", pos.ID).Updates(map[string]interface{}{
+		"exit_price":    price,
+		"exit_order_id": orderID,
+		"exit_time":     tradeTimeMs,
+		"realized_pnl":  pos.RealizedPnL + realizedPnL,
+		"fee":           pos.Fee + fee,
+		"close_reason":  "sync",
+		"updated_at":    time.Now().UTC().UnixMilli(),
+	}).Error; err != nil {
+		return false, err
+	}
+	logger.Infof("  🩹 Reconcile amend: %s %s row %d late close fill applied (PnL %.2f)", symbol, side, pos.ID, realizedPnL)
+	return true, nil
+}

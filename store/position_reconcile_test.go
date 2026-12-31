@@ -111,3 +111,24 @@ func TestReconcileNoOpenRowsIsNoop(t *testing.T) {
 		t.Fatalf("expected clean noop, got closed=%d err=%v", closed, err)
 	}
 }
+
+func TestAmendReconcileClosedCloseAppliesLateFill(t *testing.T) {
+	st := newReconcileTestStore(t)
+	base := time.Now().Add(-time.Hour).UnixMilli()
+	id := openRow(t, st, "trader-now", "ex-bn", "ATOMUSDT", "LONG", 451.91, 0, base)
+	// Reconciler force-closes before the stop fill syncs.
+	if _, err := st.Position().ReconcileOpenPositionsWithLive("ex-bn", map[string]float64{}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	amended, err := st.Position().AmendReconcileClosedClose("trader-now", "ATOMUSDT", "LONG", 451.91, 0.974, 0.22, -7.68, base+40*60*1000, "ord-1")
+	if err != nil || !amended {
+		t.Fatalf("amend = %v, %v", amended, err)
+	}
+	pos, err := st.Position().GetPositionByID(id)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if pos.RealizedPnL != -7.68 || pos.ExitPrice != 0.974 || pos.CloseReason != "sync" {
+		t.Fatalf("row not amended: %+v", pos)
+	}
+}

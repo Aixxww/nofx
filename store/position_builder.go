@@ -159,8 +159,14 @@ func (pb *PositionBuilder) handleClose(
 	}
 
 	if position == nil {
-		// No open position found - just skip
-		// This can happen if trades are processed out of order or database was cleared
+		// The reconciler may have force-closed the row before this fill
+		// synced (stop fill lagging the live-position check). Amend that
+		// row so the realized PnL is not lost.
+		if amended, err := pb.positionStore.AmendReconcileClosedClose(traderID, symbol, side, quantity, price, fee, realizedPnL, tradeTimeMs, orderID); err != nil {
+			return fmt.Errorf("failed to amend reconcile-closed position: %w", err)
+		} else if amended {
+			return nil
+		}
 		logger.Infof("  ⚠️  No matching open position for %s %s (orderID: %s), skipping", symbol, side, orderID)
 		return nil
 	}
