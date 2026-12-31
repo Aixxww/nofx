@@ -1,6 +1,10 @@
 package kernel
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // P45 / P1-1: deterministic rubric scoring (mirror of the P43
 // prompt rubric over the Computed checks). Entry 100 throughout.
@@ -258,5 +262,235 @@ func TestCodeConfidenceGate(t *testing.T) {
 	g.minCodeConfidence = 0
 	if err := scoreDecisionConfidence(d, g); err != nil {
 		t.Fatalf("gate off must pass: %v", err)
+	}
+}
+
+func p45ShortChecks() *primaryChecks {
+	oi1, oi4 := 1.1, 0.9
+	return &primaryChecks{
+		Timeframe: "15m", ATR14: 2, EMA20: 100.6, DistATR: -0.3,
+		SwingLow: 88, SwingHigh: 105, VolRatio: 1.25, VolBars: 20, OK: true,
+		HTFOK: true, ShortAligned4h: true, ShortAligned1h: true,
+		Dist1hATR: -1.1, RSI1h: 42.0,
+		OIChange1h: &oi1, OIChange4h: &oi4,
+		FundingRate: 0.0001, FundingKnown: true, FundingIntervalHours: 8,
+	}
+}
+
+func p45ShortMeta(tags ...string) *candidateMeta {
+	return &candidateMeta{BoardSide: "short", PatternTags: tags}
+}
+
+func TestShortCodeConfidenceStrongPasses(t *testing.T) {
+	// Full marks: 70 (base) + 3 (home dist [-1.2, +0.5]) + 5 (active vol [1.0, 1.5) near EMA20)
+	// + 4 (dual OI > 0) + 3 (1h headroom RSI=42 >= 35 & Dist1h=-1.1 >= -1.8)
+	// + 2 (favorable positive funding +0.01%/8h >= +0.005%/8h)
+	// + 3 (structural RR (100-88)/(105-100) = 2.4 >= 2.0) = 90.
+	score, scored := computeShortCodeConfidence(p45ShortChecks(), p45ShortMeta("oversold_bounce"), 100)
+	if !scored || score != 90 {
+		t.Fatalf("full-marks short score = %d scored=%v, want 90/true", score, scored)
+	}
+
+	// Clean active rejection without OI/headroom/funding/RR extras:
+	// 70 + 3 (home dist) + 5 (expansion vol 1.6) = 78 >= 75.
+	clean := p45ShortChecks()
+	clean.VolRatio = 1.6
+	clean.OIChange1h, clean.OIChange4h = nil, nil
+	clean.RSI1h = 31.0
+	clean.FundingRate = -0.0001
+	clean.SwingLow = 95 // structural RR (100-95)/(105-100) = 1.0 < 2.0
+	if s, ok := computeShortCodeConfidence(clean, p45ShortMeta("oversold_bounce"), 100); !ok || s != 78 {
+		t.Fatalf("clean active short score = %d ok=%v, want 78/true", s, ok)
+	}
+
+	// Quiet low-volume bounce (< 0.6 -> 0 pts, 0 soft fails) with dual OI confirmation:
+	// 70 + 3 (home dist) + 0 (quiet vol) + 4 (dual OI) = 77 >= 75.
+	quietConfirmed := *clean
+	oi1, oi4 := 0.8, 0.5
+	quietConfirmed.VolRatio = 0.45
+	quietConfirmed.OIChange1h, quietConfirmed.OIChange4h = &oi1, &oi4
+	if s, ok := computeShortCodeConfidence(&quietConfirmed, p45ShortMeta("oversold_bounce"), 100); !ok || s != 77 {
+		t.Fatalf("quiet OI-confirmed short score = %d ok=%v, want 77/true", s, ok)
+	}
+}
+
+func TestShortCodeConfidenceWeakBelow75(t *testing.T) {
+	// 1. Quiet unconfirmed dead-tape drift: 70 + 3 (home dist) = 73 < 75.
+	deadTape := p45ShortChecks()
+	deadTape.VolRatio = 0.45
+	deadTape.OIChange1h, deadTape.OIChange4h = nil, nil
+	deadTape.RSI1h = 31.0
+	deadTape.FundingRate = -0.0001
+	deadTape.SwingLow = 96
+	if s, ok := computeShortCodeConfidence(deadTape, p45ShortMeta("oversold_bounce"), 100); !ok || s != 73 {
+		t.Fatalf("dead-tape quiet short score = %d ok=%v, want 73/true", s, ok)
+	}
+
+	// 2. Churn volume [0.6, 1.0) soft fail even with dual OI: 70 + 3 + 4 - 5 = 72 < 75.
+	churn := *deadTape
+	oi1, oi4 := 0.7, 0.4
+	churn.VolRatio = 0.80
+	churn.OIChange1h, churn.OIChange4h = &oi1, &oi4
+	if s, ok := computeShortCodeConfidence(&churn, p45ShortMeta("oversold_bounce"), 100); !ok || s != 72 {
+		t.Fatalf("churn short score = %d ok=%v, want 72/true", s, ok)
+	}
+
+	// 3. Downside-extended "shorting in the hole" (DistATR = -1.6 < -1.2):
+	// 70 + 0 (ext dist) + 0 (quiet vol) - 5 (ext soft fail) = 65 < 75.
+	inHole := *deadTape
+	inHole.DistATR = -1.60
+	inHole.SwingLow = 101 // entry < SwingLow: no structural box RR
+	if s, ok := computeShortCodeConfidence(&inHole, p45ShortMeta("oversold_bounce"), 100); !ok || s != 65 {
+		t.Fatalf("downside-extended short score = %d ok=%v, want 65/true", s, ok)
+	}
+
+	// 4. Crowded capitulation squeeze trap (rising OI +4 offset by 1h RSI=24 < 28
+	// capitulation soft fail AND 4h-settled -0.015% -> -0.030%/8h crowded funding soft fail):
+	// 70 + 3 (home) + 0 (quiet vol) + 4 (OI) - 10 (2 soft fails) = 67 < 75.
+	crowded := *deadTape
+	crowded.OIChange1h, crowded.OIChange4h = &oi1, &oi4
+	crowded.RSI1h = 24.0
+	crowded.FundingRate = -0.00015
+	crowded.FundingIntervalHours = 4 // equiv8h = -0.00030 <= -0.00025
+	if s, ok := computeShortCodeConfidence(&crowded, p45ShortMeta("oversold_bounce"), 100); !ok || s != 67 {
+		t.Fatalf("crowded capitulation short score = %d ok=%v, want 67/true", s, ok)
+	}
+
+	// 5. HTF short misalignment scores 0 (scored=true).
+	misaligned := p45ShortChecks()
+	misaligned.ShortAligned1h = false
+	if s, ok := computeShortCodeConfidence(misaligned, p45ShortMeta("oversold_bounce"), 100); !ok || s != 0 {
+		t.Fatalf("misaligned short score = %d ok=%v, want 0/true", s, ok)
+	}
+}
+
+func TestShortCodeConfidenceScopeAndUnscored(t *testing.T) {
+	// Non-playbook pattern (squeeze_setup) must stay unscored.
+	if _, scored := computeShortCodeConfidence(p45ShortChecks(), p45ShortMeta("squeeze_setup"), 100); scored {
+		t.Fatal("squeeze_setup short must not be scored")
+	}
+	// Scheme C* supplement shape (empty BoardSide, nil PatternTags) must stay unscored.
+	if _, scored := computeShortCodeConfidence(p45ShortChecks(), &candidateMeta{}, 100); scored {
+		t.Fatal("untagged supplement short must not be scored")
+	}
+	// Missing candidate metadata must stay unscored.
+	if _, scored := computeShortCodeConfidence(p45ShortChecks(), nil, 100); scored {
+		t.Fatal("nil metadata short must not be scored")
+	}
+	// Long-board candidate must not be scored by the short rubric.
+	longBoard := &candidateMeta{BoardSide: "long", PatternTags: []string{"oversold_bounce"}}
+	if _, scored := computeShortCodeConfidence(p45ShortChecks(), longBoard, 100); scored {
+		t.Fatal("long-board candidate must not be scored by short rubric")
+	}
+	// HTF unavailable must stay unscored.
+	noHTF := p45ShortChecks()
+	noHTF.HTFOK = false
+	if _, scored := computeShortCodeConfidence(noHTF, p45ShortMeta("oversold_bounce"), 100); scored {
+		t.Fatal("HTFOK=false short must not be scored")
+	}
+}
+
+func TestShortCodeConfidenceGateAndDecisionJSON(t *testing.T) {
+	mkGates := func(c *primaryChecks, minCode int, meta *candidateMeta) decisionGateParams {
+		g := decisionGateParams{
+			minPositionSize:     12,
+			minRiskRewardRatio:  2.0,
+			minCodeConfidence:   minCode,
+			p43HardGates:        true,
+			symmetricShortGates: true,
+			priceOf:             func(string) (float64, bool) { return 100, true },
+			checksOf:            func(string) *primaryChecks { return c },
+		}
+		if meta != nil {
+			mCopy := *meta
+			g.candidateMetaOf = func(string) (candidateMeta, bool) {
+				return mCopy, true
+			}
+		}
+		return g
+	}
+
+	rawShortResp := `<reasoning>short check</reasoning><decision>[{"symbol":"POWERUSDT","action":"open_short","leverage":5,"position_size_usd":100,"stop_loss":105,"take_profit":90,"confidence":76,"reasoning":"bounce rejection"}]</decision>`
+
+	// 1. Strong scored short (score 90 >= 75): passes full validation, and serialized
+	// decision_json carries code_confidence.
+	strongGates := mkGates(p45ShortChecks(), 75, p45ShortMeta("oversold_bounce"))
+	fd, err := parseFullDecisionResponse(rawShortResp, 1000, 10, 10, 3, 3, strongGates)
+	if err != nil {
+		t.Fatalf("parseFullDecisionResponse strong short error: %v", err)
+	}
+	if len(fd.Decisions) != 1 || fd.Decisions[0].CodeConfidence == nil || *fd.Decisions[0].CodeConfidence != 90 {
+		t.Fatalf("strong short Decisions = %+v, want 1 kept with CodeConfidence=90", fd.Decisions)
+	}
+	decisionJSON, err := json.Marshal(fd.Decisions)
+	if err != nil {
+		t.Fatalf("marshal decision_json: %v", err)
+	}
+	if !strings.Contains(string(decisionJSON), `"code_confidence":90`) {
+		t.Fatalf("decision_json %s missing code_confidence:90", string(decisionJSON))
+	}
+
+	// Signal-managed exit mode also populates CodeConfidence for open_short.
+	sigShort := Decision{
+		Symbol: "POWERUSDT", Action: "open_short", Leverage: 5,
+		PositionSizeUSD: 100, StopLoss: 105, TakeProfit: 0, Confidence: 76,
+	}
+	if err := validateDecisionForMode(&sigShort, 1000, 10, 10, 3, 3, true, strongGates); err != nil {
+		t.Fatalf("signal-managed strong short failed: %v", err)
+	}
+	if sigShort.CodeConfidence == nil || *sigShort.CodeConfidence != 90 {
+		t.Fatalf("signal-managed short CodeConfidence = %v, want 90", sigShort.CodeConfidence)
+	}
+
+	// 2. Weak scored short (score 73 < 75): gate rejects, DroppedDecisions records
+	// min_code_confidence rejection and preserves Proposal.CodeConfidence = 73.
+	weakChecks := p45ShortChecks()
+	weakChecks.VolRatio = 0.45
+	weakChecks.OIChange1h, weakChecks.OIChange4h = nil, nil
+	weakChecks.RSI1h = 31.0
+	weakChecks.FundingRate = -0.0001
+	weakChecks.SwingLow = 96
+	weakGates := mkGates(weakChecks, 75, p45ShortMeta("oversold_bounce"))
+	fdWeak, err := parseFullDecisionResponse(rawShortResp, 1000, 10, 10, 3, 3, weakGates)
+	if err != nil {
+		t.Fatalf("parseFullDecisionResponse weak short unexpected parse error: %v", err)
+	}
+	if len(fdWeak.Decisions) != 0 || len(fdWeak.DroppedDecisions) != 1 {
+		t.Fatalf("weak short kept=%d dropped=%d, want 0/1", len(fdWeak.Decisions), len(fdWeak.DroppedDecisions))
+	}
+	if !strings.Contains(fdWeak.DroppedDecisions[0].Reason, "code confidence 73 below strategy minimum 75 (min_code_confidence)") {
+		t.Fatalf("unexpected rejection reason: %q", fdWeak.DroppedDecisions[0].Reason)
+	}
+	if fdWeak.DroppedDecisions[0].Proposal == nil || fdWeak.DroppedDecisions[0].Proposal.CodeConfidence == nil || *fdWeak.DroppedDecisions[0].Proposal.CodeConfidence != 73 {
+		t.Fatalf("dropped proposal CodeConfidence = %+v, want 73", fdWeak.DroppedDecisions[0].Proposal)
+	}
+
+	// 3. Unscored short (squeeze_setup and untagged C* supplement): passes gate with CodeConfidence == nil.
+	for _, meta := range []*candidateMeta{p45ShortMeta("squeeze_setup"), {BoardSide: "", PatternTags: nil}} {
+		unscoredGates := mkGates(weakChecks, 75, meta)
+		fdUnscored, err := parseFullDecisionResponse(rawShortResp, 1000, 10, 10, 3, 3, unscoredGates)
+		if err != nil {
+			t.Fatalf("unscored short parse error: %v", err)
+		}
+		if len(fdUnscored.Decisions) != 1 || fdUnscored.Decisions[0].CodeConfidence != nil {
+			t.Fatalf("unscored short must pass with nil CodeConfidence, got %+v", fdUnscored.Decisions)
+		}
+	}
+
+	// 4. Gate off (minCodeConfidence = 0): weak scored short (73) passes and still records code_confidence in decision_json.
+	gateOff := mkGates(weakChecks, 0, p45ShortMeta("oversold_bounce"))
+	fdOff, err := parseFullDecisionResponse(rawShortResp, 1000, 10, 10, 3, 3, gateOff)
+	if err != nil {
+		t.Fatalf("gate-off short parse error: %v", err)
+	}
+	if len(fdOff.Decisions) != 1 || fdOff.Decisions[0].CodeConfidence == nil || *fdOff.Decisions[0].CodeConfidence != 73 {
+		t.Fatalf("gate-off short must pass with CodeConfidence=73, got %+v", fdOff.Decisions)
+	}
+	offJSON, err := json.Marshal(fdOff.Decisions)
+	if err != nil {
+		t.Fatalf("marshal gate-off decision_json: %v", err)
+	}
+	if !strings.Contains(string(offJSON), `"code_confidence":73`) {
+		t.Fatalf("gate-off decision_json %s missing code_confidence:73", string(offJSON))
 	}
 }

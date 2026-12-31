@@ -888,7 +888,9 @@ func parseFullDecisionResponse(aiResponse string, accountEquity float64, btcEthL
 			logger.Errorf("⚠️  Dropping invalid AI decision #%d (%s %s): %v", i+1, d.Action, d.Symbol, err)
 			// P2-T2 (MF-27): keep the full pre-mutation proposal so the
 			// structured dropped_decisions_json preserves what the model
-			// actually asked for, not only action/symbol/reason.
+			// actually asked for, while retaining any computed CodeConfidence
+			// when rejected by min_code_confidence.
+			orig.CodeConfidence = d.CodeConfidence
 			dropped = append(dropped, DroppedDecision{Action: d.Action, Symbol: d.Symbol, Reason: err.Error(), Proposal: proposalOf(orig)})
 			continue
 		}

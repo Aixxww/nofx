@@ -47,7 +47,7 @@ type decisionGateParams struct {
 	// never checked it, unlike the risk/reward gate below). A value
 	// of 0 disables the gate.
 	minConfidence int
-	// minCodeConfidence gates scored long opens on the P45
+	// minCodeConfidence gates scored long and short opens on the P45
 	// deterministic score; 0 = off, unscored opens pass.
 	minCodeConfidence int
 	// minPositionSize is the strategy's configured min_position_size —
@@ -801,7 +801,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 			// P45/P1-1: record deterministic code confidence only after
 			// all hard gates pass.
-			if d.Action == "open_long" {
+			if d.Action == "open_long" || d.Action == "open_short" {
 				if err := scoreDecisionConfidence(d, gates); err != nil {
 					return err
 				}
@@ -889,7 +889,7 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 
 		// P45/P1-1: record deterministic code confidence only after all
 		// hard gates (including P42, R:R, and TP) pass.
-		if d.Action == "open_long" {
+		if d.Action == "open_long" || d.Action == "open_short" {
 			if err := scoreDecisionConfidence(d, gates); err != nil {
 				return err
 			}

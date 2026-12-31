@@ -161,12 +161,12 @@ type Decision struct {
 
 	// Common parameters
 	Confidence int `json:"confidence,omitempty"` // Confidence level (0-100)
-	// CodeConfidence is the kernel's deterministic P43-rubric score
-	// (P45/P1-1), computed from the Computed checks at validation
-	// time and recorded next to the model's self-reported
-	// Confidence for offline calibration. nil = not scored (no
-	// checks or no playbook pattern context). It gates nothing.
-	CodeConfidence *int    `json:"code_confidence,omitempty"`
+	// CodeConfidence is the kernel's deterministic P45 rubric score
+	// for scored long and short opens, computed from the Computed
+	// checks at validation time and recorded next to the model's
+	// self-reported Confidence. nil = not scored (no checks or no
+	// playbook pattern context). Gated opt-in via min_code_confidence.
+	CodeConfidence *int `json:"code_confidence,omitempty"`
 	RiskUSD        float64 `json:"risk_usd,omitempty"` // Maximum USD risk
 	Reasoning      string  `json:"reasoning"`
 

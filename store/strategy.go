@@ -414,6 +414,13 @@ func (c *StrategyConfig) ClampLimits() {
 	if c.RiskControl.MinConfidence > MaxConfidence {
 		c.RiskControl.MinConfidence = MaxConfidence
 	}
+	// P45 code-confidence gate: ceiling/non-negative clamped only (0 = off).
+	if c.RiskControl.MinCodeConfidence < 0 {
+		c.RiskControl.MinCodeConfidence = 0
+	}
+	if c.RiskControl.MinCodeConfidence > MaxConfidence {
+		c.RiskControl.MinCodeConfidence = MaxConfidence
+	}
 	// P42 execution guards: ceiling-clamped only. Zero means OFF and
 	// must stay reachable (the P41 audit showed a floor would
 	// silently re-enable a guard the user turned off).
@@ -1825,8 +1832,9 @@ type RiskControlConfig struct {
 	MinConfidence int `json:"min_confidence"`
 	// MinCodeConfidence (2026-12-31, user decision after WIN loss
 	// review): kernel gate on the deterministic P45 code confidence
-	// for scored long opens. 0 = off. Unscored opens (shorts,
-	// non-playbook patterns) are not gated by it.
+	// for scored long and short opens. 0 = off. Unscored opens
+	// (non-playbook patterns, supplement/manual symbols without
+	// playbook metadata) are not gated by it.
 	MinCodeConfidence int `json:"min_code_confidence,omitempty"`
 
 	// P42 execution guards (CODE ENFORCED, all opt-in: zero/false =

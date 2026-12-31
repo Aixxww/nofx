@@ -2,7 +2,10 @@ package kernel
 
 import (
 	"fmt"
+	"math"
 	"nofx/logger"
+	"nofx/provider/localdata"
+	"strings"
 )
 
 // P45 / P1-1: deterministic confidence scoring. The P43 prompt
@@ -21,9 +24,11 @@ import (
 // 2026-12-31 (12 closed: 7 losses all scored 73-74, 4 wins +
 // breakeven all 78-88; model self-report 76-78 throughout, no
 // discrimination) led the user to enable an opt-in gate:
-// min_code_confidence rejects scored long opens below the
-// threshold. Unscored opens (shorts, non-playbook patterns)
-// pass; the score still sizes nothing.
+// min_code_confidence rejects scored opens below the threshold,
+// extended to oversold_bounce board shorts on 2026-12-31 after 3
+// live shorts (POWER -2.47, FF -7.50, FIGHT +8.50). Unscored opens
+// (non-playbook patterns, supplement/manual symbols without playbook
+// metadata) pass; the score still sizes nothing.
 //
 // Rubric mapping (prompt text → code), with the interpretation
 // choices made explicit:
@@ -140,11 +145,156 @@ func scorePlaybookVolumeBand(vol float64, breakout bool) (pts int, softFail bool
 	}
 }
 
+// Short-side P45 rubric constants for AI500 oversold_bounce short-board opens.
+// ALL CONSTANTS BELOW ARE UNVALIDATED STARTING VALUES (2026-12-31, n=3 live
+// shorts): chosen from short-side market mechanism and structural parity with
+// the long P45 rubric + P43-S / P46 short bounds, NOT fitted to forward data.
+// Note: microstructure fields (ls_div, netflow, tbr1h, room4h) are prompt-only
+// locals inside BuildUserPrompt and are NOT accessible to the validation-time
+// scorer without wiring new data paths; perp FundingRate serves as the
+// scorer-accessible carry/crowding observable.
+const (
+	shortRubricBaseScore          = 70       // unvalidated starting value: 4h+1h short_aligned base
+	shortHomeDistMinATR           = -1.2     // unvalidated starting value: primary EMA20 home band lower edge (mirrors +1.2 long)
+	shortHomeDistMaxATR           = 0.5      // unvalidated starting value: primary EMA20 bounce upper edge (mirrors -0.5 long)
+	shortRallyCeilATR             = 0.8      // unvalidated starting value: P43-S H3 primary rally ceiling (mirrors -0.8 long)
+	shortHomeDistBonus            = 3        // unvalidated starting value: bonus for [-1.2, +0.5] ATR bounce/retest band
+	shortVolExpansionMin          = 1.5      // unvalidated starting value: confirmed expansion volume ratio
+	shortVolActiveMin             = 1.0      // unvalidated starting value: active right-side rejection volume floor
+	shortVolQuietMax              = 0.6      // unvalidated starting value: upper edge of quiet low-volume bounce band
+	shortChaseDistMaxATR          = -0.5     // unvalidated starting value: P43-S H6 chasing boundary for [1.0, 1.5) volume
+	shortVolActiveBonus           = 5        // unvalidated starting value: bonus for active rejection / expansion volume
+	shortDualOIBonus              = 4        // unvalidated starting value: bonus when 1h and 4h OI changes are both > 0
+	shortHeadroomRSI1hMin         = 35.0     // unvalidated starting value: 1h RSI14 reset threshold for downside headroom
+	shortHeadroomDist1hMinATR     = -1.8     // unvalidated starting value: 1h EMA20 distance floor for downside headroom
+	shortHeadroomBonus            = 3        // unvalidated starting value: bonus for 1h exhaustion headroom
+	shortCapitulationRSI1hMax     = 28.0     // unvalidated starting value: 1h RSI14 capitulation soft-fail ceiling (matches p46ShortRSI1hMin)
+	shortCapitulationDist1hMaxATR = -2.0     // unvalidated starting value: 1h EMA20 waterfall stretch soft-fail threshold
+	shortFavorableFunding8hMin    = 0.00005  // unvalidated starting value: +0.005%/8h carry (longs paying shorts in downtrend)
+	shortCrowdedFunding8hMax      = -0.00025 // unvalidated starting value: -0.025%/8h crowded-short carry soft-fail threshold
+	shortFavorableFundingBonus    = 2        // unvalidated starting value: bonus for favorable positive funding carry
+	shortStructuralRRMin          = 2.0      // unvalidated starting value: primary pivot-box structural R:R threshold
+	shortStructuralRRBonus        = 3        // unvalidated starting value: bonus for primary structural R:R >= 2.0
+	shortSoftFailPenalty          = 5        // unvalidated starting value: monotonic penalty per soft-condition failure
+)
+
+// computeShortCodeConfidence evaluates the deterministic short-side rubric for
+// open_short candidates carrying the oversold_bounce playbook pattern tag on
+// non-long boards (AI500 short board). Candidates without oversold_bounce
+// (e.g. squeeze_setup, Scheme C* shadow supplements, static/manual symbols)
+// return (0, false) and pass min_code_confidence unscored.
+func computeShortCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64) (int, bool) {
+	if checks == nil || !checks.OK || !checks.HTFOK || meta == nil || entryPrice <= 0 {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(meta.BoardSide), "long") {
+		return 0, false
+	}
+	oversoldBounce := false
+	for _, tag := range meta.PatternTags {
+		if tag == localdata.PatternOversoldBounce {
+			oversoldBounce = true
+			break
+		}
+	}
+	if !oversoldBounce {
+		return 0, false
+	}
+	if !checks.ShortAligned4h || !checks.ShortAligned1h {
+		return 0, true // base condition fails: rubric score is 0
+	}
+
+	score := shortRubricBaseScore
+	softFails := 0
+
+	dist := checks.DistATR
+	switch {
+	case dist >= shortHomeDistMinATR && dist <= shortHomeDistMaxATR:
+		score += shortHomeDistBonus
+	case dist < shortHomeDistMinATR || dist > shortRallyCeilATR:
+		softFails++ // downside over-extension ("in the hole") or above P43-S rally ceiling
+	}
+
+	volPts, volSoftFail := scoreShortVolumeBand(checks.VolRatio, dist)
+	score += volPts
+	if volSoftFail {
+		softFails++
+	}
+
+	if checks.OIChange1h != nil && checks.OIChange4h != nil && *checks.OIChange1h > 0 && *checks.OIChange4h > 0 {
+		score += shortDualOIBonus
+	}
+
+	switch {
+	case (checks.RSI1h > 0 && checks.RSI1h < shortCapitulationRSI1hMax) || checks.Dist1hATR < shortCapitulationDist1hMaxATR:
+		softFails++ // late 1h capitulation / waterfall chase
+	case checks.RSI1h >= shortHeadroomRSI1hMin && checks.Dist1hATR >= shortHeadroomDist1hMinATR:
+		score += shortHeadroomBonus
+	}
+
+	if checks.FundingKnown && !math.IsNaN(checks.FundingRate) && !math.IsInf(checks.FundingRate, 0) {
+		intervalHours := checks.FundingIntervalHours
+		if intervalHours <= 0 {
+			intervalHours = localdata.DefaultFundingIntervalHours
+		}
+		equiv8h := checks.FundingRate * (8.0 / float64(intervalHours))
+		switch {
+		case equiv8h >= shortFavorableFunding8hMin:
+			score += shortFavorableFundingBonus
+		case equiv8h <= shortCrowdedFunding8hMax:
+			softFails++ // heavy negative carry / crowded-short squeeze hazard
+		}
+	}
+
+	if checks.SwingLow > 0 && checks.SwingHigh > entryPrice && entryPrice > checks.SwingLow {
+		structuralRR := (entryPrice - checks.SwingLow) / (checks.SwingHigh - entryPrice)
+		if structuralRR >= shortStructuralRRMin {
+			score += shortStructuralRRBonus
+		}
+	}
+
+	if softFails >= 1 {
+		score -= shortSoftFailPenalty * softFails
+	}
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	return score, true
+}
+
+// scoreShortVolumeBand mirrors Playbook A volume scoring for oversold_bounce
+// downtrend retest/rejection shorts:
+//   - vol >= 1.5: +5 pts (confirmed sell/rejection expansion)
+//   - 1.0 <= vol < 1.5 with DistATR >= -0.5: +5 pts (active rejection near EMA20)
+//   - 1.0 <= vol < 1.5 with DistATR < -0.5: 0 pts + 1 soft fail (downside chase)
+//   - 0.6 <= vol < 1.0: 0 pts + 1 soft fail (stagnant mid-volume churn)
+//   - vol < 0.6: 0 pts + 0 soft fails (quiet low-volume dead-cat bounce)
+func scoreShortVolumeBand(vol, distATR float64) (pts int, softFail bool) {
+	switch {
+	case vol >= shortVolExpansionMin:
+		return shortVolActiveBonus, false
+	case vol >= shortVolActiveMin && distATR >= shortChaseDistMaxATR:
+		return shortVolActiveBonus, false
+	case vol >= shortVolActiveMin:
+		return 0, true
+	case vol >= shortVolQuietMax:
+		return 0, true
+	default:
+		return 0, false
+	}
+}
+
 // scoreDecisionConfidence computes and records the P1-1 code score
-// on a long open. Called from validation after the P43 hard gates.
+// on a long or short open. Called from validation after hard gates.
 // When min_code_confidence is configured, a scored open below the
 // threshold is rejected; unscored opens pass. Never resizes.
 func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
+	if d == nil || (d.Action != "open_long" && d.Action != "open_short") {
+		return nil
+	}
 	if gates.checksOf == nil || gates.priceOf == nil {
 		return nil
 	}
@@ -162,7 +312,18 @@ func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 			meta = &m
 		}
 	}
-	score, scored := computeCodeConfidence(checks, meta, entryPrice)
+	var (
+		score  int
+		scored bool
+	)
+	switch d.Action {
+	case "open_long":
+		score, scored = computeCodeConfidence(checks, meta, entryPrice)
+	case "open_short":
+		score, scored = computeShortCodeConfidence(checks, meta, entryPrice)
+	default:
+		return nil
+	}
 	if !scored {
 		return nil
 	}
@@ -171,7 +332,7 @@ func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 		return fmt.Errorf("%s code confidence %d below strategy minimum %d (min_code_confidence), rejecting open", d.Symbol, score, gates.minCodeConfidence)
 	}
 	if diff := score - d.Confidence; diff >= 10 || diff <= -10 {
-		logger.Infof("📐 [P45] %s code confidence %d vs model self-report %d (Δ%+d)", d.Symbol, score, d.Confidence, diff)
+		logger.Infof("📐 [P45] %s (%s) code confidence %d vs model self-report %d (Δ%+d)", d.Symbol, d.Action, score, d.Confidence, diff)
 	}
 	return nil
 }
