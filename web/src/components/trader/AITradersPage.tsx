@@ -507,8 +507,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       buildRequest: (models) => ({
         models: Object.fromEntries(
           models.map((model) => [
-            model.provider,
+            model.id,
             {
+              provider: model.provider,
+              name: model.name,
               enabled: model.enabled,
               api_key: model.apiKey || '',
               custom_api_url: model.customApiUrl || '',
@@ -540,18 +542,19 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
     modelId: string,
     apiKey: string,
     customApiUrl?: string,
-    customModelName?: string
+    customModelName?: string,
+    connectionName?: string
   ) => {
     try {
       // Configured rows use "<user>_<provider>" ids; supported templates use
       // the bare provider — match either (same rule as SettingsPage).
       const existingModel = allModels?.find(
-        (m) => m.id === modelId || m.provider === modelId
+        (m) => m.id === modelId
       )
       let updatedModels
 
       const modelToUpdate =
-        existingModel || supportedModels?.find((m) => m.id === modelId)
+        existingModel || supportedModels?.find((m) => m.id === modelId || m.provider === modelId.split('_')[0])
       if (!modelToUpdate) {
         toast.error(t('modelNotExist', language))
         return
@@ -563,6 +566,7 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
             m.id === existingModel.id
               ? {
                   ...m,
+                  name: connectionName || m.name,
                   apiKey,
                   customApiUrl: customApiUrl || '',
                   customModelName: customModelName || '',
@@ -573,6 +577,8 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       } else {
         const newModel = {
           ...modelToUpdate,
+          id: modelId,
+          name: connectionName || modelToUpdate.name,
           apiKey,
           customApiUrl: customApiUrl || '',
           customModelName: customModelName || '',
@@ -584,8 +590,10 @@ export function AITradersPage({ onTraderSelect }: AITradersPageProps) {
       const request = {
         models: Object.fromEntries(
           updatedModels.map((model) => [
-            model.provider,
+            model.id,
             {
+              provider: model.provider,
+              name: model.name,
               enabled: model.enabled,
               api_key: model.apiKey || '',
               custom_api_url: model.customApiUrl || '',

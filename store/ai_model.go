@@ -207,7 +207,15 @@ func (s *AIModelStore) UpdateWithClear(userID, id string, enabled bool, apiKey, 
 	return s.UpdateWithName(userID, id, "", enabled, apiKey, customAPIURL, customModelName, clearAPIKey)
 }
 
+func (s *AIModelStore) UpdateWithProvider(userID, id, provider, name string, enabled bool, apiKey, customAPIURL, customModelName string, clearAPIKey bool) error {
+	return s.updateWithProvider(userID, id, provider, name, enabled, apiKey, customAPIURL, customModelName, clearAPIKey)
+}
+
 func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, apiKey, customAPIURL, customModelName string, clearAPIKey bool) error {
+	return s.updateWithProvider(userID, id, "", name, enabled, apiKey, customAPIURL, customModelName, clearAPIKey)
+}
+
+func (s *AIModelStore) updateWithProvider(userID, id, providerHint, name string, enabled bool, apiKey, customAPIURL, customModelName string, clearAPIKey bool) error {
 	// Try exact ID match first
 	var existingModel AIModel
 	err := s.db.Where("user_id = ? AND id = ?", userID, id).First(&existingModel).Error
@@ -231,30 +239,39 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 		return s.db.Model(&existingModel).Updates(updates).Error
 	}
 
-	// Try legacy logic compatibility: use id as provider to search
+	// Legacy clients keyed the request by bare provider name. Only fall
+	// back to provider matching for those; a full row id that missed the
+	// exact match is a new slot (e.g. a second custom connection) and
+	// must not overwrite the first row sharing its provider.
 	provider := id
-	err = s.db.Where("user_id = ? AND provider = ?", userID, provider).First(&existingModel).Error
-	if err == nil {
-		logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", provider, existingModel.ID)
-		updates := map[string]interface{}{
-			"enabled":           enabled,
-			"custom_api_url":    customAPIURL,
-			"custom_model_name": customModelName,
-			"updated_at":        time.Now().UTC(),
+	if providerHint != "" && id != providerHint {
+		provider = providerHint
+	} else {
+		err = s.db.Where("user_id = ? AND provider = ?", userID, provider).First(&existingModel).Error
+		if err == nil {
+			logger.Warnf("⚠️ Using legacy provider matching to update model: %s -> %s", provider, existingModel.ID)
+			updates := map[string]interface{}{
+				"enabled":           enabled,
+				"custom_api_url":    customAPIURL,
+				"custom_model_name": customModelName,
+				"updated_at":        time.Now().UTC(),
+			}
+			if strings.TrimSpace(name) != "" {
+				updates["name"] = strings.TrimSpace(name)
+			}
+			if clearAPIKey {
+				updates["api_key"] = crypto.EncryptedString("")
+			} else if apiKey != "" {
+				updates["api_key"] = crypto.EncryptedString(apiKey)
+			}
+			return s.db.Model(&existingModel).Updates(updates).Error
 		}
-		if strings.TrimSpace(name) != "" {
-			updates["name"] = strings.TrimSpace(name)
-		}
-		if clearAPIKey {
-			updates["api_key"] = crypto.EncryptedString("")
-		} else if apiKey != "" {
-			updates["api_key"] = crypto.EncryptedString(apiKey)
-		}
-		return s.db.Model(&existingModel).Updates(updates).Error
 	}
 
 	// Create new record
-	if provider == id && (provider == "deepseek" || provider == "qwen") {
+	if providerHint != "" {
+		provider = providerHint
+	} else if provider == id && (provider == "deepseek" || provider == "qwen") {
 		provider = id
 	} else {
 		parts := strings.Split(id, "_")
@@ -287,6 +304,8 @@ func (s *AIModelStore) UpdateWithName(userID, id, name string, enabled bool, api
 	newModelID := id
 	if id == provider {
 		newModelID = fmt.Sprintf("%s_%s", userID, provider)
+	} else if !strings.HasPrefix(id, userID+"_") {
+		newModelID = fmt.Sprintf("%s_%s", userID, id)
 	}
 
 	if clearAPIKey {

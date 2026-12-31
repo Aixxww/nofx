@@ -17,7 +17,8 @@ interface ModelConfigModalProps {
     modelId: string,
     apiKey: string,
     baseUrl?: string,
-    modelName?: string
+    modelName?: string,
+    connectionName?: string
   ) => void | Promise<void>
   onDelete: (modelId: string) => void
   onClose: () => void
@@ -44,6 +45,7 @@ export function ModelConfigModal({
   const [apiKey, setApiKey] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [modelName, setModelName] = useState('')
+  const [connectionName, setConnectionName] = useState('')
 
   // The configured entry carries the saved details (custom model name,
   // has_api_key); the template from supportedModels only describes the
@@ -51,10 +53,14 @@ export function ModelConfigModal({
   // use "<user>_<provider>" ids while templates use the bare provider, so
   // match on provider as well — otherwise an already-configured provider
   // looks unconfigured and its saved key status is invisible here.
+  // Exact id only: several configured rows can share provider "custom",
+  // and a provider match would silently edit the first of them.
   const configuredModel = configuredModels?.find(
-    (m) => m.id === selectedModelId || m.provider === selectedModelId
+    (m) => m.id === selectedModelId
   )
-  const templateModel = allModels?.find((m) => m.id === selectedModelId)
+  const templateModel = allModels?.find(
+    (m) => m.id === selectedModelId || m.provider === selectedModelId.split('_')[0]
+  )
   const selectedModel = configuredModel || templateModel
   const hasExistingKey = Boolean(
     configuredModel?.has_api_key || configuredModel?.apiKey
@@ -65,6 +71,7 @@ export function ModelConfigModal({
       setApiKey(selectedModel.apiKey || '')
       setBaseUrl(selectedModel.customApiUrl || '')
       setModelName(selectedModel.customModelName || '')
+      setConnectionName(selectedModel.name || '')
     }
   }, [editingModelId, selectedModel, hasExistingKey])
 
@@ -72,7 +79,15 @@ export function ModelConfigModal({
     setApiKey('')
     setBaseUrl('')
     setModelName('')
-    setSelectedModelId(modelId)
+    setConnectionName('')
+    // Adding a custom connection always creates a new slot, even when
+    // other custom connections already exist.
+    if (modelId === 'custom') {
+      const suffix = Math.random().toString(36).slice(2, 8)
+      setSelectedModelId(`custom_${suffix}`)
+    } else {
+      setSelectedModelId(modelId)
+    }
     setCurrentStep(1)
   }
 
@@ -100,7 +115,8 @@ export function ModelConfigModal({
         configuredModel?.id || selectedModelId,
         apiKey.trim(),
         baseUrl.trim() || undefined,
-        modelName.trim() || undefined
+        modelName.trim() || undefined,
+        connectionName.trim() || undefined
       )
     } catch {
       setSaveError(
@@ -231,6 +247,8 @@ export function ModelConfigModal({
                   onApiKeyChange={setApiKey}
                   onBaseUrlChange={setBaseUrl}
                   onModelNameChange={setModelName}
+                  connectionName={connectionName}
+                  onConnectionNameChange={setConnectionName}
                   onBack={handleBack}
                   onSubmit={handleSubmit}
                   language={language}
@@ -293,6 +311,8 @@ function StandardProviderConfigForm({
   onApiKeyChange,
   onBaseUrlChange,
   onModelNameChange,
+  connectionName,
+  onConnectionNameChange,
   onBack,
   onSubmit,
   language,
@@ -305,6 +325,8 @@ function StandardProviderConfigForm({
   onApiKeyChange: (value: string) => void
   onBaseUrlChange: (value: string) => void
   onModelNameChange: (value: string) => void
+  connectionName: string
+  onConnectionNameChange: (value: string) => void
   onBack: () => void
   onSubmit: (e: React.FormEvent) => void
   language: Language
@@ -373,6 +395,29 @@ function StandardProviderConfigForm({
               {t('kimiApiNote', language)}
             </div>
           </div>
+        </div>
+      )}
+
+      {selectedModel.provider === 'custom' && (
+        <div className="space-y-2">
+          <label
+            className="flex items-center gap-2 text-sm font-semibold"
+            style={{ color: 'var(--text-primary)' }}
+          >
+            Connection name
+          </label>
+          <input
+            type="text"
+            value={connectionName}
+            onChange={(e) => onConnectionNameChange(e.target.value)}
+            placeholder="e.g. AMD DeepSeek V4.1 Flash"
+            className="w-full px-4 py-3 rounded-xl"
+            style={{
+              background: 'var(--background)',
+              border: '1px solid var(--panel-border)',
+              color: 'var(--text-primary)',
+            }}
+          />
         </div>
       )}
 

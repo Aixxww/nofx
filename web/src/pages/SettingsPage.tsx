@@ -151,7 +151,8 @@ export function SettingsPage() {
     modelId: string,
     apiKey: string,
     customApiUrl?: string,
-    customModelName?: string
+    customModelName?: string,
+    connectionName?: string
   ) => {
     try {
       // Configured rows carry ids like "<user>_<provider>" while the
@@ -159,9 +160,9 @@ export function SettingsPage() {
       // either so editing an already-configured provider updates its row
       // instead of appending a duplicate.
       const existingModel = configuredModels.find(
-        (m) => m.id === modelId || m.provider === modelId
+        (m) => m.id === modelId
       )
-      const modelTemplate = supportedModels.find((m) => m.id === modelId)
+      const modelTemplate = supportedModels.find((m) => m.id === modelId || m.provider === modelId.split('_')[0])
       const modelToUpdate = existingModel || modelTemplate
       if (!modelToUpdate) {
         toast.error(ts('toastModelNotFound'))
@@ -174,6 +175,7 @@ export function SettingsPage() {
           m.id === existingModel.id
             ? {
                 ...m,
+                name: connectionName || m.name,
                 apiKey,
                 customApiUrl: customApiUrl || '',
                 customModelName: customModelName || '',
@@ -186,6 +188,8 @@ export function SettingsPage() {
           ...configuredModels,
           {
             ...modelToUpdate,
+            id: modelId,
+            name: connectionName || modelToUpdate.name,
             apiKey,
             customApiUrl: customApiUrl || '',
             customModelName: customModelName || '',
@@ -197,8 +201,10 @@ export function SettingsPage() {
       const request = {
         models: Object.fromEntries(
           updatedModels.map((m) => [
-            m.provider,
+            m.id,
             {
+              provider: m.provider,
+              name: m.name,
               enabled: m.enabled,
               api_key: m.apiKey || '',
               custom_api_url: m.customApiUrl || '',
@@ -233,8 +239,10 @@ export function SettingsPage() {
       const request = {
         models: Object.fromEntries(
           updatedModels.map((m) => [
-            m.provider,
+            m.id,
             {
+              provider: m.provider,
+              name: m.name,
               enabled: m.enabled,
               api_key: m.apiKey || '',
               custom_api_url: m.customApiUrl || '',
