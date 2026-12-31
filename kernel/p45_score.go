@@ -58,7 +58,7 @@ import (
 //   - −5 per soft condition failure (monotonic: −5 * softFails when
 //     softFails >= 1).
 
-func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64) (int, bool) {
+func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64, relax1hOnly ...bool) (int, bool) {
 	if checks == nil || !checks.OK || !checks.HTFOK || meta == nil || entryPrice <= 0 {
 		return 0, false
 	}
@@ -75,10 +75,13 @@ func computeCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPric
 	if !breakout && !pullback {
 		return 0, false
 	}
-	if !checks.Aligned4h || !checks.Aligned1h {
+	if !checks.Aligned1h || (!checks.Aligned4h && !(len(relax1hOnly) > 0 && relax1hOnly[0])) {
 		return 0, true // base condition fails: rubric score is 0
 	}
 	score := 70
+	if !checks.Aligned4h {
+		score = 62 // 1h-only alignment penalty
+	}
 	if breakout {
 		score += 6
 	}
@@ -183,7 +186,7 @@ const (
 // non-long boards (AI500 short board). Candidates without oversold_bounce
 // (e.g. squeeze_setup, Scheme C* shadow supplements, static/manual symbols)
 // return (0, false) and pass min_code_confidence unscored.
-func computeShortCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64) (int, bool) {
+func computeShortCodeConfidence(checks *primaryChecks, meta *candidateMeta, entryPrice float64, relax1hOnly ...bool) (int, bool) {
 	if checks == nil || !checks.OK || !checks.HTFOK || meta == nil || entryPrice <= 0 {
 		return 0, false
 	}
@@ -200,11 +203,14 @@ func computeShortCodeConfidence(checks *primaryChecks, meta *candidateMeta, entr
 	if !oversoldBounce {
 		return 0, false
 	}
-	if !checks.ShortAligned4h || !checks.ShortAligned1h {
+	if !checks.ShortAligned1h || (!checks.ShortAligned4h && !(len(relax1hOnly) > 0 && relax1hOnly[0])) {
 		return 0, true // base condition fails: rubric score is 0
 	}
 
 	score := shortRubricBaseScore
+	if !checks.ShortAligned4h {
+		score -= 8 // 1h-only alignment penalty
+	}
 	softFails := 0
 
 	dist := checks.DistATR
@@ -318,9 +324,9 @@ func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 	)
 	switch d.Action {
 	case "open_long":
-		score, scored = computeCodeConfidence(checks, meta, entryPrice)
+		score, scored = computeCodeConfidence(checks, meta, entryPrice, gates.relaxAlignment1hOnly)
 	case "open_short":
-		score, scored = computeShortCodeConfidence(checks, meta, entryPrice)
+		score, scored = computeShortCodeConfidence(checks, meta, entryPrice, gates.relaxAlignment1hOnly)
 	default:
 		return nil
 	}

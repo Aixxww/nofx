@@ -50,6 +50,7 @@ type decisionGateParams struct {
 	// minCodeConfidence gates scored long and short opens on the P45
 	// deterministic score; 0 = off, unscored opens pass.
 	minCodeConfidence int
+	relaxAlignment1hOnly bool
 	// minPositionSize is the strategy's configured min_position_size —
 	// the floor for every open, all symbols (P32/#29: the hard-coded
 	// 12/60 constants are gone).
@@ -186,7 +187,7 @@ func validateP43LongGates(d *Decision, gates decisionGateParams) error {
 	if !checks.HTFOK {
 		return fmt.Errorf("cannot verify P43 gates for %s: 4h/1h series unavailable for alignment check, rejecting open (fail-closed, H2)", d.Symbol)
 	}
-	if !checks.Aligned4h || !checks.Aligned1h {
+	if !checks.Aligned1h || (!checks.Aligned4h && !gates.relaxAlignment1hOnly) {
 		return fmt.Errorf("%s higher-timeframe misalignment (4h_aligned=%v, 1h_aligned=%v), rejecting open (P43 H2)", d.Symbol, checks.Aligned4h, checks.Aligned1h)
 	}
 	// H3: primary-timeframe extension bounds.
@@ -312,7 +313,7 @@ func validateP43ShortGates(d *Decision, gates decisionGateParams) error {
 	if !checks.HTFOK {
 		return fmt.Errorf("cannot verify P43 short gates for %s: 4h/1h series unavailable for alignment check, rejecting open (fail-closed, H2)", d.Symbol)
 	}
-	if !checks.ShortAligned4h || !checks.ShortAligned1h {
+	if !checks.ShortAligned1h || (!checks.ShortAligned4h && !gates.relaxAlignment1hOnly) {
 		return fmt.Errorf("%s higher-timeframe short misalignment (4h_short_aligned=%v, 1h_short_aligned=%v; requires price < EMA20 < EMA50), rejecting open (P43-S H2)",
 			d.Symbol, checks.ShortAligned4h, checks.ShortAligned1h)
 	}

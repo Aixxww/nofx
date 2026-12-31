@@ -1836,6 +1836,9 @@ type RiskControlConfig struct {
 	// (non-playbook patterns, supplement/manual symbols without
 	// playbook metadata) are not gated by it.
 	MinCodeConfidence int `json:"min_code_confidence,omitempty"`
+	// RelaxAlignment1hOnly (2026-12-31 user decision): P43 H2 requires
+	// only 1h alignment; 4h misalignment lowers code-confidence base.
+	RelaxAlignment1hOnly bool `json:"relax_alignment_1h_only,omitempty"`
 
 	// P42 execution guards (CODE ENFORCED, all opt-in: zero/false =
 	// off, and ClampLimits deliberately never floors them on — a
