@@ -1879,6 +1879,14 @@ type RiskControlConfig struct {
 	ProtectorTriggerR     float64 `json:"protector_trigger_r"`
 	ProtectorPartialRatio float64 `json:"protector_partial_ratio"`
 	ProtectorBEBufferR    float64 `json:"protector_be_buffer_r"`
+	// ProtectorEarlyTriggerR/EarlyStopR (2026-12-31, user
+	// decision): pre-trigger profit ratchet. When peak and current
+	// R both reach EarlyTriggerR (below the main trigger), the
+	// stop moves to entry + EarlyStopR (long) without partial
+	// close or stage advance, so the 1.0R partial still fires.
+	// Zero = off.
+	ProtectorEarlyTriggerR float64 `json:"protector_early_trigger_r,omitempty"`
+	ProtectorEarlyStopR    float64 `json:"protector_early_stop_r,omitempty"`
 	ProtectorTrailStartR  float64 `json:"protector_trail_start_r"`
 	ProtectorTrailOffsetR float64 `json:"protector_trail_offset_r"`
 

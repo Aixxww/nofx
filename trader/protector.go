@@ -64,6 +64,8 @@ type protectorParams struct {
 	TriggerR     float64
 	PartialRatio float64 // 0 = breakeven-only
 	BEBufferR    float64
+	EarlyTriggerR float64 // 0 = off; pre-trigger ratchet threshold
+	EarlyStopR    float64 // stop level (R from entry) once early ratchet arms
 	TrailStartR  float64
 	TrailOffsetR float64
 }
@@ -87,6 +89,8 @@ func (at *AutoTrader) protectorConfig() (protectorParams, bool) {
 		TriggerR:     rc.ProtectorTriggerR,
 		PartialRatio: rc.ProtectorPartialRatio,
 		BEBufferR:    rc.ProtectorBEBufferR,
+		EarlyTriggerR: rc.ProtectorEarlyTriggerR,
+		EarlyStopR:    rc.ProtectorEarlyStopR,
 		TrailStartR:  rc.ProtectorTrailStartR,
 		TrailOffsetR: rc.ProtectorTrailOffsetR,
 	}
@@ -122,6 +126,12 @@ func (at *AutoTrader) protectorConfig() (protectorParams, bool) {
 	}
 	if p.BEBufferR < 0 {
 		p.BEBufferR = 0
+	}
+	// Early ratchet must sit strictly below the main trigger and
+	// its stop strictly below its own trigger, else it is off.
+	if p.EarlyTriggerR <= 0 || p.EarlyTriggerR >= p.TriggerR || p.EarlyStopR < 0 || p.EarlyStopR > p.EarlyTriggerR-0.05 {
+		p.EarlyTriggerR = 0
+		p.EarlyStopR = 0
 	}
 	return p, true
 }
@@ -216,6 +226,25 @@ func evaluateProtector(ev protectorEval, p protectorParams) protectorDecision {
 
 	if ev.Stage <= 0 {
 		if peakR < p.TriggerR {
+			// Early profit ratchet (2026-12-31): peak and current
+			// both at/above EarlyTriggerR moves the stop to
+			// entry+EarlyStopR, locking a small profit before the
+			// main trigger. No partial, no stage advance — the
+			// 1.0R partial+BE sequence still fires later, and
+			// improves() prevents repeat placement.
+			if p.EarlyTriggerR > 0 && peakR >= p.EarlyTriggerR && curR >= p.EarlyTriggerR {
+				var cand float64
+				if long {
+					cand = ev.EntryPrice + p.EarlyStopR*dist
+				} else {
+					cand = ev.EntryPrice - p.EarlyStopR*dist
+				}
+				if improves(cand) && !((long && cand >= ev.MarkPrice) || (!long && cand <= ev.MarkPrice)) {
+					dec.Triggered = true
+					dec.NewStop = cand
+					dec.Reason = fmt.Sprintf("early ratchet at peak %.2fR: stop to %+.2fR", peakR, p.EarlyStopR)
+				}
+			}
 			return dec
 		}
 		// Audit F-02: the peak is history. Arming on a stale peak

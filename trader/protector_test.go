@@ -683,3 +683,41 @@ func TestConfigMuConcurrentReadersAndPromptUpdates(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestProtectorEarlyRatchet(t *testing.T) {
+	p := p44Params()
+	p.EarlyTriggerR = 0.6
+	p.EarlyStopR = 0.2
+	// Long entry 100 stop 98 (dist 2): mark 101.3 = +0.65R.
+	ev := protectorEval{Side: "long", EntryPrice: 100, MarkPrice: 101.3, PeakPrice: 101.3, StopLoss: 98, TakeProfit: 102.5, Quantity: 10, Stage: 0}
+	dec := evaluateProtector(ev, p)
+	if !dec.Triggered || dec.PartialQty != 0 || dec.NewStage != 0 {
+		t.Fatalf("early ratchet should trigger stop-only, stage 0: %+v", dec)
+	}
+	if dec.NewStop != 100.4 {
+		t.Fatalf("early stop = %v, want 100.4 (entry+0.2R)", dec.NewStop)
+	}
+	// Already placed: no churn.
+	ev.ActiveStop = 100.4
+	if dec := evaluateProtector(ev, p); dec.Triggered {
+		t.Fatalf("early ratchet must not churn: %+v", dec)
+	}
+	// Faded below early trigger: stale peak must not arm.
+	ev.ActiveStop = 0
+	ev.MarkPrice = 100.5 // +0.25R current, peak still 0.65R
+	if dec := evaluateProtector(ev, p); dec.Triggered {
+		t.Fatalf("stale peak must not arm early ratchet: %+v", dec)
+	}
+	// Short mirror: entry 100 stop 102, mark 98.7 = +0.65R.
+	ev = protectorEval{Side: "short", EntryPrice: 100, MarkPrice: 98.7, PeakPrice: 98.7, StopLoss: 102, TakeProfit: 97.5, Quantity: 10, Stage: 0}
+	dec = evaluateProtector(ev, p)
+	if !dec.Triggered || dec.NewStop != 99.6 {
+		t.Fatalf("short early stop = %v triggered=%v, want 99.6/true", dec.NewStop, dec.Triggered)
+	}
+	// Main trigger still partials after early ratchet placed.
+	ev = protectorEval{Side: "long", EntryPrice: 100, MarkPrice: 102.1, PeakPrice: 102.1, StopLoss: 98, TakeProfit: 102.5, Quantity: 10, Stage: 0, ActiveStop: 100.4}
+	dec = evaluateProtector(ev, p)
+	if !dec.Triggered || dec.PartialQty <= 0 || dec.NewStage < 1 {
+		t.Fatalf("1.0R partial must still fire after early ratchet: %+v", dec)
+	}
+}

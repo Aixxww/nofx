@@ -37,7 +37,7 @@ const (
 	earlyCloseTakeProfitBypassPct = 8.0
 	noiseCloseLossFloorPct        = -1.0
 	noiseCloseProfitCeilingPct    = 3.0
-	persistentCloseLossPct        = -1.5
+	persistentCloseLossPct        = -1.0 // 2026-12-31 user decision: align with noise-band floor, remove minute-30 cliff
 )
 
 // positionPricePnLPct converts the margin-based UnrealizedPnLPct reported for
