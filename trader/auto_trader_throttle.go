@@ -196,6 +196,16 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		return ""
 	}
 
+	// Thesis-invalidation exemption (2026-12-31 user decision): when the
+	// model explicitly tags the close THESIS_INVALIDATED (15m close beyond
+	// entry swing, persistent small-timeframe reversal with widening loss,
+	// or EMA20 reclaim against the position), the min-hold and noise band
+	// do not apply — waiting for the stop after the thesis died was the
+	// ATOM/AERO loss pattern.
+	if strings.Contains(strings.ToUpper(decision.Reasoning), "THESIS_INVALIDATED") {
+		return ""
+	}
+
 	if heldFor >= autopilotMinHoldDuration {
 		if heldFor >= autopilotNoiseCloseHoldDuration ||
 			pnlPct <= noiseCloseLossFloorPct ||
