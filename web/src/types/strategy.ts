@@ -138,6 +138,7 @@ export interface CoinSourceConfig {
   funnel_short_enabled?: boolean;  // absent = true; both true = mixed mode (merged by score)
   funnel_regime_gate?: boolean;    // absent = true; false = regime recorded but does not close a side
   funnel_pool_depth?: number;      // per-side Stage1 depth; absent/0 = auto by regime (trend 12, CHOP 6)
+  funnel_send_quota?: number;      // Stage2 send-to-LLM quota; absent/0 = auto (UP 2L, DOWN 2S, CHOP 1L+1S), 1..8 = UP NL, DOWN NS, CHOP ceil(N/2)L+ceil(N/2)S capped by pool
   use_oi_top: boolean;
   oi_top_limit?: number;
   use_oi_low: boolean;

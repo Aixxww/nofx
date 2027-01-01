@@ -771,3 +771,104 @@ func TestAI500FunnelV2_PullbackReclaimStopCooldownAndShadowSupplementPassThrough
 		t.Fatalf("expected SUPPSHORTUSDT retained in MarketDataMap after prune")
 	}
 }
+
+func TestAI500FunnelV2_CustomSendQuotaEndToEnd(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.AI500Limit = 2 // Legacy board size=2 must NOT clamp explicit FunnelSendQuota=3
+	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelShortEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	cfg.CoinSource.FunnelSendQuota = 3
+	engine := NewStrategyEngine(&cfg)
+
+	mkLong := func(sym string, volLast float64) *market.Data {
+		return buildFunnelV2MarketData(sym, 100.0, 98.5, 2.0, volLast, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+	}
+	mkShort := func(sym string, volLast float64) *market.Data {
+		return buildFunnelV2MarketData(sym, 100.0, 101.5, 2.0, volLast, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.4), f64PtrK(0.3), 0.0001)
+	}
+
+	// 1. UP with FunnelSendQuota=3: admits 3L / 0S (4th long and any short dropped by rank cutoff).
+	ctxUp := &Context{
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeUP, RawRegime: localdata.FunnelRegimeUP, B4: 0.72, B1: 0.62, M4: 1.6, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "UPL1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.90}},
+			{Symbol: "UPL2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.85}},
+			{Symbol: "UPL3USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.80}},
+			{Symbol: "UPL4USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.75}},
+			{Symbol: "UPS1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.95}},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":  calmBTCData(),
+			"UPL1USDT": mkLong("UPL1USDT", 130),
+			"UPL2USDT": mkLong("UPL2USDT", 130),
+			"UPL3USDT": mkLong("UPL3USDT", 130),
+			"UPL4USDT": mkLong("UPL4USDT", 130),
+			"UPS1USDT": mkShort("UPS1USDT", 130),
+		},
+	}
+	applyAI500Stage2Funnel(ctxUp, engine)
+	if len(ctxUp.CandidateCoins) != 3 ||
+		ctxUp.CandidateCoins[0].Symbol != "UPL1USDT" ||
+		ctxUp.CandidateCoins[1].Symbol != "UPL2USDT" ||
+		ctxUp.CandidateCoins[2].Symbol != "UPL3USDT" {
+		t.Fatalf("UP N=3 expected 3L [UPL1,UPL2,UPL3], got %+v (drops=%+v)", ctxUp.CandidateCoins, ctxUp.CandidateDrops)
+	}
+	if ctxUp.CandidateDrops["UPL4USDT"] != FunnelDropRankCutoff || ctxUp.CandidateDrops["UPS1USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected UPL4USDT & UPS1USDT dropped by rank cutoff, got %+v", ctxUp.CandidateDrops)
+	}
+
+	// 2. CHOP with FunnelSendQuota=3: admits ceil(3/2)L + ceil(3/2)S = 2L + 2S (3rd long and 3rd short dropped).
+	ctxChop := &Context{
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeCHOP, RawRegime: localdata.FunnelRegimeCHOP, B4: 0.50, B1: 0.50, M4: 0.0, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "CHOPL1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.92}},
+			{Symbol: "CHOPL2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.84}},
+			{Symbol: "CHOPL3USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.78}},
+			{Symbol: "CHOPS1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.89}},
+			{Symbol: "CHOPS2USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.81}},
+			{Symbol: "CHOPS3USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Stage1Score: 0.74}},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":    calmBTCData(),
+			"CHOPL1USDT": mkLong("CHOPL1USDT", 130),
+			"CHOPL2USDT": mkLong("CHOPL2USDT", 130),
+			"CHOPL3USDT": mkLong("CHOPL3USDT", 130),
+			"CHOPS1USDT": mkShort("CHOPS1USDT", 130),
+			"CHOPS2USDT": mkShort("CHOPS2USDT", 130),
+			"CHOPS3USDT": mkShort("CHOPS3USDT", 130),
+		},
+	}
+	applyAI500Stage2Funnel(ctxChop, engine)
+	if len(ctxChop.CandidateCoins) != 4 {
+		t.Fatalf("CHOP N=3 expected 2L+2S (4 survivors), got %+v (drops=%+v)", ctxChop.CandidateCoins, ctxChop.CandidateDrops)
+	}
+	longKept, shortKept := 0, 0
+	for _, c := range ctxChop.CandidateCoins {
+		if c.BoardSide == "long" {
+			longKept++
+		} else if c.BoardSide == "short" {
+			shortKept++
+		}
+	}
+	if longKept != 2 || shortKept != 2 {
+		t.Fatalf("CHOP N=3 expected 2L+2S, got %dL+%dS (%+v)", longKept, shortKept, ctxChop.CandidateCoins)
+	}
+	if ctxChop.CandidateDrops["CHOPL3USDT"] != FunnelDropRankCutoff || ctxChop.CandidateDrops["CHOPS3USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected CHOPL3USDT & CHOPS3USDT dropped by rank cutoff, got %+v", ctxChop.CandidateDrops)
+	}
+
+	// 3. Capped by Stage 1 pool depth: FunnelPoolDepth=1 + FunnelSendQuota=3 in CHOP -> 1L + 1S!
+	cfgPool1 := cfg
+	cfgPool1.CoinSource.FunnelPoolDepth = 1
+	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(cfgPool1.CoinSource, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 {
+		t.Fatalf("CHOP N=3 pool_depth=1 expected (1,1,2), got (%d,%d,%d)", l, s, tot)
+	}
+}

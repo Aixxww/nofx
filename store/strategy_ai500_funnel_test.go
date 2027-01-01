@@ -26,6 +26,9 @@ func TestAI500FunnelConfig_DefaultLegacyAndBackwardCompat(t *testing.T) {
 	if cfg.CoinSource.EffectiveFunnelPoolDepth() != 0 {
 		t.Fatalf("default EffectiveFunnelPoolDepth() = %d, want 0 (auto)", cfg.CoinSource.EffectiveFunnelPoolDepth())
 	}
+	if cfg.CoinSource.EffectiveFunnelSendQuota() != 0 {
+		t.Fatalf("default EffectiveFunnelSendQuota() = %d, want 0 (auto)", cfg.CoinSource.EffectiveFunnelSendQuota())
+	}
 
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -38,6 +41,7 @@ func TestAI500FunnelConfig_DefaultLegacyAndBackwardCompat(t *testing.T) {
 		"funnel_short_enabled",
 		"funnel_regime_gate",
 		"funnel_pool_depth",
+		"funnel_send_quota",
 		"funnel_stage2_gates",
 	} {
 		if strings.Contains(jsonStr, key) {
@@ -59,6 +63,7 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 			"funnel_short_enabled": false,
 			"funnel_regime_gate":   false,
 			"funnel_pool_depth":    15,
+			"funnel_send_quota":    5,
 			"funnel_stage2_gates": map[string]any{
 				"l4_oi": false,
 			},
@@ -83,6 +88,9 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 	}
 	if merged.CoinSource.EffectiveFunnelPoolDepth() != 15 {
 		t.Fatalf("EffectiveFunnelPoolDepth() = %d, want 15", merged.CoinSource.EffectiveFunnelPoolDepth())
+	}
+	if merged.CoinSource.EffectiveFunnelSendQuota() != 5 {
+		t.Fatalf("EffectiveFunnelSendQuota() = %d, want 5", merged.CoinSource.EffectiveFunnelSendQuota())
 	}
 	if merged.CoinSource.FunnelStage2Gates.EffectiveL4OI() {
 		t.Fatalf("expected FunnelStage2Gates.EffectiveL4OI() == false")
@@ -137,6 +145,22 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 	if backToLegacy.CoinSource.EffectiveFunnelPoolDepth() != 15 {
 		t.Fatalf("expected stored funnel_pool_depth=15 preserved inertly, got %d", backToLegacy.CoinSource.EffectiveFunnelPoolDepth())
 	}
+	if backToLegacy.CoinSource.EffectiveFunnelSendQuota() != 5 {
+		t.Fatalf("expected stored funnel_send_quota=5 preserved inertly, got %d", backToLegacy.CoinSource.EffectiveFunnelSendQuota())
+	}
+
+	// Explicit 0 in deep-merge resets funnel_send_quota back to auto (0).
+	resetQuota, err := MergeStrategyConfig(reloaded, map[string]any{
+		"coin_source": map[string]any{
+			"funnel_send_quota": 0,
+		},
+	})
+	if err != nil {
+		t.Fatalf("MergeStrategyConfig reset funnel_send_quota=0: %v", err)
+	}
+	if resetQuota.CoinSource.EffectiveFunnelSendQuota() != 0 {
+		t.Fatalf("expected funnel_send_quota=0 after explicit reset, got %d", resetQuota.CoinSource.EffectiveFunnelSendQuota())
+	}
 }
 
 func TestAI500FunnelConfig_ClampAndTokenEstimate(t *testing.T) {
@@ -148,28 +172,75 @@ func TestAI500FunnelConfig_ClampAndTokenEstimate(t *testing.T) {
 
 	cfg.CoinSource.SelectionMode = "funnel"
 	cfg.CoinSource.FunnelPoolDepth = 99
+	cfg.CoinSource.FunnelSendQuota = 15
 	before := cfg
 	cfg.ClampLimits()
 
 	if cfg.CoinSource.FunnelPoolDepth != MaxFunnelPoolDepth {
 		t.Fatalf("FunnelPoolDepth = %d, want clamped %d", cfg.CoinSource.FunnelPoolDepth, MaxFunnelPoolDepth)
 	}
+	if cfg.CoinSource.FunnelSendQuota != MaxFunnelSendQuota {
+		t.Fatalf("FunnelSendQuota = %d, want clamped %d", cfg.CoinSource.FunnelSendQuota, MaxFunnelSendQuota)
+	}
 	warnings := StrategyClampWarnings(before, cfg, "en")
 	foundWarn := false
+	foundQuotaWarn := false
 	for _, w := range warnings {
 		if strings.Contains(w, "funnel_pool_depth") {
 			foundWarn = true
-			break
+		}
+		if strings.Contains(w, "funnel_send_quota") {
+			foundQuotaWarn = true
 		}
 	}
 	if !foundWarn {
 		t.Fatalf("expected clamp warning for funnel_pool_depth, got %v", warnings)
 	}
+	if !foundQuotaWarn {
+		t.Fatalf("expected clamp warning for funnel_send_quota, got %v", warnings)
+	}
 
+	// Verify negative FunnelSendQuota clamps to 0 with warning.
+	negCfg := cfg
+	negCfg.CoinSource.FunnelSendQuota = -3
+	beforeNeg := negCfg
+	negCfg.ClampLimits()
+	if negCfg.CoinSource.FunnelSendQuota != 0 {
+		t.Fatalf("negative FunnelSendQuota = %d, want clamped 0", negCfg.CoinSource.FunnelSendQuota)
+	}
+	negWarns := StrategyClampWarnings(beforeNeg, negCfg, "en")
+	foundNegWarn := false
+	for _, w := range negWarns {
+		if strings.Contains(w, "funnel_send_quota") {
+			foundNegWarn = true
+			break
+		}
+	}
+	if !foundNegWarn {
+		t.Fatalf("expected clamp warning for negative funnel_send_quota, got %v", negWarns)
+	}
+
+	// Reset send quota to auto (0) to verify auto coin-count estimation, then test custom send quota.
+	cfg.CoinSource.FunnelSendQuota = 0
 	// Funnel mode ensures 15m/1h/4h timeframes and caps prompt coins (2 with regime gate on).
 	if got := cfg.getEffectiveCoinCount(); got != DefaultFunnelTrendPromptCap {
 		t.Fatalf("funnel gated getEffectiveCoinCount() = %d, want %d", got, DefaultFunnelTrendPromptCap)
 	}
+	// Odd send quota N=3 in gated mixed: UP=3L, DOWN=3S, CHOP=2L+2S=4 -> worst-case 4.
+	cfg.CoinSource.FunnelPoolDepth = 0
+	cfg.CoinSource.FunnelSendQuota = 3
+	if got := cfg.getEffectiveCoinCount(); got != 4 {
+		t.Fatalf("funnel gated send_quota=3 getEffectiveCoinCount() = %d, want 4", got)
+	}
+	// Send quota N=8 capped by custom pool depth 3 in gated mixed: UP=3, DOWN=3, CHOP=3L+3S=6 -> worst-case 6.
+	cfg.CoinSource.FunnelPoolDepth = 3
+	cfg.CoinSource.FunnelSendQuota = 8
+	if got := cfg.getEffectiveCoinCount(); got != 6 {
+		t.Fatalf("funnel gated send_quota=8 pool_depth=3 getEffectiveCoinCount() = %d, want 6", got)
+	}
+
+	cfg.CoinSource.FunnelPoolDepth = 0
+	cfg.CoinSource.FunnelSendQuota = 0
 	cfg.CoinSource.FunnelRegimeGate = boolPtrTest(false)
 	if got := cfg.getEffectiveCoinCount(); got != DefaultFunnelUngatedPromptCap {
 		t.Fatalf("funnel ungated mixed getEffectiveCoinCount() = %d, want %d", got, DefaultFunnelUngatedPromptCap)

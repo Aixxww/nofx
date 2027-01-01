@@ -175,6 +175,9 @@ type FunnelRoundReport struct {
 	Stage0            Stage0RegimeResult       `json:"stage0"`
 	LongDepth         int                      `json:"long_depth"`
 	ShortDepth        int                      `json:"short_depth"`
+	LongSendQuota     int                      `json:"long_send_quota"`
+	ShortSendQuota    int                      `json:"short_send_quota"`
+	TotalSendQuota    int                      `json:"total_send_quota"`
 	LongPassCount     int                      `json:"long_pass_count"`
 	ShortPassCount    int                      `json:"short_pass_count"`
 	LiveCoins         []SelectedCoin           `json:"live_coins"`
@@ -506,6 +509,91 @@ func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeG
 		shortDepth = depthFor(auto)
 	}
 	return longDepth, shortDepth
+}
+
+// ResolveFunnelSendQuotas computes per-side and total Stage 2 send-to-LLM
+// quotas from regime, enabled sides, regimeGate, Stage 1 customDepth, and
+// customSendQuota (clamped to [0, store.MaxFunnelSendQuota], i.e. 0..8),
+// capped by the Stage 1 per-side pool depth:
+//   - customSendQuota == 0 (auto):
+//   - gated UP:   2L / 0S
+//   - gated DOWN: 0L / 2S
+//   - gated CHOP: 1L / 1S
+//   - ungated mixed: 4 total merged by score; ungated single-side: 2
+//   - customSendQuota == N (1..8):
+//   - gated UP:   min(N, longPool) L / 0S
+//   - gated DOWN: 0L / min(N, shortPool) S
+//   - gated CHOP: min(ceil(N/2), longPool) L + min(ceil(N/2), shortPool) S
+//   - ungated mixed: min(N, longPool+shortPool) total merged by score;
+//     ungated single-side: min(N, sidePool)
+func ResolveFunnelSendQuotas(
+	regime string,
+	longEnabled, shortEnabled, regimeGate bool,
+	customDepth, customSendQuota int,
+) (longQuota, shortQuota, totalQuota int, mergeByScoreOnly bool) {
+	if !longEnabled && !shortEnabled {
+		return 0, 0, 0, false
+	}
+	if customSendQuota < 0 {
+		customSendQuota = 0
+	}
+	if customSendQuota > store.MaxFunnelSendQuota {
+		customSendQuota = store.MaxFunnelSendQuota
+	}
+
+	longPool, shortPool := ResolveFunnelStage1Quotas(regime, longEnabled, shortEnabled, regimeGate, customDepth)
+
+	if regimeGate {
+		trendWant := store.DefaultFunnelTrendPromptCap
+		chopWant := store.DefaultFunnelChopPromptCap
+		if customSendQuota > 0 {
+			trendWant = customSendQuota
+			chopWant = (customSendQuota + 1) / 2
+		}
+		switch regime {
+		case FunnelRegimeUP:
+			if longEnabled {
+				longQuota = min(trendWant, longPool)
+			}
+			shortQuota = 0
+		case FunnelRegimeDOWN:
+			longQuota = 0
+			if shortEnabled {
+				shortQuota = min(trendWant, shortPool)
+			}
+		default: // CHOP
+			if longEnabled {
+				longQuota = min(chopWant, longPool)
+			}
+			if shortEnabled {
+				shortQuota = min(chopWant, shortPool)
+			}
+		}
+		totalQuota = longQuota + shortQuota
+		return longQuota, shortQuota, totalQuota, false
+	}
+
+	// Regime gate OFF: enabled sides stay open; mixed mode merges purely by score.
+	if longEnabled && shortEnabled {
+		want := store.DefaultFunnelUngatedPromptCap
+		if customSendQuota > 0 {
+			want = customSendQuota
+		}
+		totalQuota = min(want, longPool+shortPool)
+		longQuota = min(totalQuota, longPool)
+		shortQuota = min(totalQuota, shortPool)
+		return longQuota, shortQuota, totalQuota, true
+	}
+	want := store.DefaultFunnelTrendPromptCap
+	if customSendQuota > 0 {
+		want = customSendQuota
+	}
+	if longEnabled {
+		longQuota = min(want, longPool)
+		return longQuota, 0, longQuota, false
+	}
+	shortQuota = min(want, shortPool)
+	return 0, shortQuota, shortQuota, false
 }
 
 type funnelV2CandidateRaw struct {
@@ -1236,13 +1324,24 @@ func SelectFunnelFromSnapshots(
 		params.FunnelRegimeGate,
 		params.FunnelPoolDepth,
 	)
+	longSendQuota, shortSendQuota, totalSendQuota, _ := ResolveFunnelSendQuotas(
+		stage0.Regime,
+		params.FunnelLongEnabled,
+		params.FunnelShortEnabled,
+		params.FunnelRegimeGate,
+		params.FunnelPoolDepth,
+		params.FunnelSendQuota,
+	)
 
 	rep := &FunnelRoundReport{
-		RoundAt:    roundAt,
-		Stage0:     stage0,
-		LongDepth:  longDepth,
-		ShortDepth: shortDepth,
-		LiveCoins:  []SelectedCoin{},
+		RoundAt:        roundAt,
+		Stage0:         stage0,
+		LongDepth:      longDepth,
+		ShortDepth:     shortDepth,
+		LongSendQuota:  longSendQuota,
+		ShortSendQuota: shortSendQuota,
+		TotalSendQuota: totalSendQuota,
+		LiveCoins:      []SelectedCoin{},
 	}
 	if len(current) == 0 {
 		if state != nil && !roundAt.IsZero() {
@@ -1796,8 +1895,9 @@ func (p *Provider) SelectAI500Funnel(params SelectionParams) (*FunnelRoundReport
 	for _, c := range rep.ShadowShortPool {
 		shadowShortSyms = append(shadowShortSyms, fmt.Sprintf("%s[%s:%.2f]", c.Symbol, c.Archetype, c.Score))
 	}
-	log.Printf("ai500 funnel stage-0/1: %s gate=%v quotas=(L:%d,S:%d) pass=(L:%d,S:%d) live=%d shadow_L=%v shadow_S=%v",
+	log.Printf("ai500 funnel stage-0/1: %s gate=%v quotas=(L:%d,S:%d) send=(L:%d,S:%d,tot:%d) pass=(L:%d,S:%d) live=%d shadow_L=%v shadow_S=%v",
 		rep.Stage0.Summary(), params.FunnelRegimeGate, rep.LongDepth, rep.ShortDepth,
+		rep.LongSendQuota, rep.ShortSendQuota, rep.TotalSendQuota,
 		rep.LongPassCount, rep.ShortPassCount, len(rep.LiveCoins), shadowLongSyms, shadowShortSyms)
 
 	return rep, nil

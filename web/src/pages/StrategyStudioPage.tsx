@@ -52,12 +52,15 @@ import { t as translate, type Language } from '../i18n/translations'
 import {
   FUNNEL_POOL_DEPTH_AUTO,
   FUNNEL_POOL_DEPTH_OPTIONS,
+  FUNNEL_SEND_QUOTA_AUTO,
+  FUNNEL_SEND_QUOTA_MAX,
   hasNoFunnelSide,
   passThroughFunnelFields,
   poolDepthPatch,
   regimeGatePatch,
   resolveFunnelSettings,
   selectionModePatch,
+  sendQuotaPatch,
   sideModePatch,
 } from '../lib/ai500Funnel'
 import { buildCopyStrategyPayload } from '../lib/copyStrategy'
@@ -2517,39 +2520,68 @@ export function StrategyStudioPage() {
                           />
                         </label>
 
-                        <div className="mb-4 flex items-center justify-between gap-4">
-                          <span>
-                            <span className="block text-sm text-nofx-text">
-                              {text(language, '每侧入池深度', 'Pool depth per side')}
+                        <div className="mb-4 grid gap-4 sm:grid-cols-2">
+                          <div className="flex items-center justify-between gap-4">
+                            <span>
+                              <span className="block text-sm text-nofx-text">
+                                {text(language, '每侧入池深度', 'Pool depth per side')}
+                              </span>
+                              <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                                {text(
+                                  language,
+                                  'Stage 1 每侧入池上限。自动 = 按 regime 额度：UP 多 12 / 空 0（仅影子），DOWN 多 0（仅影子）/ 空 12，CHOP 每侧 6。',
+                                  'Stage 1 pool cap per side. Auto = regime quota: UP 12L / 0S (shorts shadow only), DOWN 0L (longs shadow only) / 12S, CHOP 6 per side.'
+                                )}
+                              </span>
                             </span>
-                            <span className="mt-0.5 block text-xs text-nofx-text-muted">
-                              {text(
-                                language,
-                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：UP 多 12 / 空 0（仅影子），DOWN 多 0（仅影子）/ 空 12，CHOP 每侧 6。',
-                                'Stage 1 pool cap per side. Auto = regime quota: UP 12L / 0S (shorts shadow only), DOWN 0L (longs shadow only) / 12S, CHOP 6 per side.'
-                              )}
-                            </span>
-                          </span>
-                          <select
-                            data-testid="ai500-funnel-pool-depth"
-                            value={funnelSettings.poolDepth}
-                            onChange={(event) =>
-                              patchCoinSource(poolDepthPatch(event.target.value))
-                            }
-                            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
-                          >
-                            <option value={FUNNEL_POOL_DEPTH_AUTO}>
-                              {text(language, '自动（按 regime）', 'Auto (by regime)')}
-                            </option>
-                            {withCurrentValue(
-                              [...FUNNEL_POOL_DEPTH_OPTIONS],
-                              funnelSettings.poolDepth || undefined
-                            ).map((value) => (
-                              <option key={value} value={value}>
-                                {value}
+                            <select
+                              data-testid="ai500-funnel-pool-depth"
+                              value={funnelSettings.poolDepth}
+                              onChange={(event) =>
+                                patchCoinSource(poolDepthPatch(event.target.value))
+                              }
+                              className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                            >
+                              <option value={FUNNEL_POOL_DEPTH_AUTO}>
+                                {text(language, '自动（按 regime）', 'Auto (by regime)')}
                               </option>
-                            ))}
-                          </select>
+                              {withCurrentValue(
+                                [...FUNNEL_POOL_DEPTH_OPTIONS],
+                                funnelSettings.poolDepth || undefined
+                              ).map((value) => (
+                                <option key={value} value={value}>
+                                  {value}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <label className="flex items-center justify-between gap-4">
+                            <span>
+                              <span className="block text-sm text-nofx-text">
+                                {text(language, '送审配额', 'Send quota')}
+                              </span>
+                              <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                                {text(
+                                  language,
+                                  'Stage 2 送入 LLM 配额（0–8）。0 = 自动（UP 2L / DOWN 2S / CHOP 1L+1S）；填 N 则 UP NL、DOWN NS、CHOP ⌈N/2⌉L+⌈N/2⌉S（不超过入池深度）。',
+                                  'Stage 2 send-to-LLM quota (0–8). 0 = auto (UP 2L / DOWN 2S / CHOP 1L+1S); N sets UP NL, DOWN NS, CHOP ⌈N/2⌉L+⌈N/2⌉S, capped by pool depth.'
+                                )}
+                              </span>
+                            </span>
+                            <input
+                              type="number"
+                              data-testid="ai500-funnel-send-quota"
+                              min={FUNNEL_SEND_QUOTA_AUTO}
+                              max={FUNNEL_SEND_QUOTA_MAX}
+                              step={1}
+                              value={funnelSettings.sendQuota}
+                              onChange={(event) =>
+                                patchCoinSource(sendQuotaPatch(event.target.value))
+                              }
+                              className="w-24 shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                            />
+                          </label>
                         </div>
 
                         <p className="text-[11px] leading-snug text-nofx-text-muted">

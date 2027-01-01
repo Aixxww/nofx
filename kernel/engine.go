@@ -728,6 +728,7 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 		FunnelShortEnabled: cs.EffectiveFunnelShortEnabled(),
 		FunnelRegimeGate:   cs.EffectiveFunnelRegimeGate(),
 		FunnelPoolDepth:    cs.EffectiveFunnelPoolDepth(),
+		FunnelSendQuota:    cs.EffectiveFunnelSendQuota(),
 		ExcludedSymbols:    append([]string(nil), cs.ExcludedCoins...),
 	}
 	// P39: nil config = leave the params zero value (selection resolves

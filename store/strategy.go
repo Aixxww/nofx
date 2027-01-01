@@ -58,6 +58,7 @@ const (
 	AI500SelectionModeFunnel = "funnel"
 
 	MaxFunnelPoolDepth            = 30
+	MaxFunnelSendQuota            = 8
 	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED] UP/DOWN trend side Stage 1 pool depth (UP 12L/0S, DOWN 0L/12S)
 	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED] per side in CHOP (6L/6S)
 	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED] UP/DOWN trend side Stage 2 prompt cap (UP 2L/0S, DOWN 0L/2S)
@@ -290,6 +291,12 @@ func (c *StrategyConfig) ClampLimits() {
 	}
 	if c.CoinSource.FunnelPoolDepth > MaxFunnelPoolDepth {
 		c.CoinSource.FunnelPoolDepth = MaxFunnelPoolDepth
+	}
+	if c.CoinSource.FunnelSendQuota < 0 {
+		c.CoinSource.FunnelSendQuota = 0
+	}
+	if c.CoinSource.FunnelSendQuota > MaxFunnelSendQuota {
+		c.CoinSource.FunnelSendQuota = MaxFunnelSendQuota
 	}
 	if c.CoinSource.OITopLimit > MaxCandidateCoins {
 		c.CoinSource.OITopLimit = MaxCandidateCoins
@@ -1170,6 +1177,7 @@ func StrategyClampWarnings(before, after StrategyConfig, lang string) []string {
 	appendInt("AI500 Funnel Prompt Limit", "ai500_funnel_prompt_limit", before.CoinSource.AI500FunnelPromptLimit, after.CoinSource.AI500FunnelPromptLimit)
 	appendFloat("AI500 Funnel Min Room ATR", "ai500_funnel_min_room_atr", before.CoinSource.AI500FunnelMinRoomATR, after.CoinSource.AI500FunnelMinRoomATR)
 	appendInt("AI500 Funnel Pool Depth", "funnel_pool_depth", before.CoinSource.FunnelPoolDepth, after.CoinSource.FunnelPoolDepth)
+	appendInt("AI500 Funnel Send Quota", "funnel_send_quota", before.CoinSource.FunnelSendQuota, after.CoinSource.FunnelSendQuota)
 	appendInt("Shadow Supplement Max Slots", "shadow_supplement_max_slots", before.CoinSource.ShadowSupplementMaxSlots, after.CoinSource.ShadowSupplementMaxSlots)
 
 	// P44 profit protector
@@ -1517,6 +1525,7 @@ type CoinSourceConfig struct {
 	FunnelShortEnabled *bool                   `json:"funnel_short_enabled,omitempty"` // absent = true; both true = mixed mode (merged by score)
 	FunnelRegimeGate   *bool                   `json:"funnel_regime_gate,omitempty"`   // absent = true; false = regime recorded but does not close a side
 	FunnelPoolDepth    int                     `json:"funnel_pool_depth,omitempty"`    // per-side Stage 1 depth; 0 = auto by regime (trend 12, CHOP 6)
+	FunnelSendQuota    int                     `json:"funnel_send_quota,omitempty"`    // Stage 2 send-to-LLM quota; 0 = auto (UP 2L, DOWN 2S, CHOP 1L+1S), 1..8 = UP NL, DOWN NS, CHOP ceil(N/2)L+ceil(N/2)S capped by Stage 1 pool
 	FunnelStage2Gates  *FunnelStage2GateConfig `json:"funnel_stage2_gates,omitempty"`  // optional Stage 2 per-gate toggles (absent = all enabled)
 	// P46-2 two-stage AI500 funnel (opt-in; false = exact pre-P46 behavior).
 	// Stage 1 applies absolute momentum corridors, CLV range location,
@@ -1709,6 +1718,18 @@ func (c CoinSourceConfig) EffectiveFunnelPoolDepth() int {
 		return MaxFunnelPoolDepth
 	}
 	return c.FunnelPoolDepth
+}
+
+// EffectiveFunnelSendQuota returns 0 (auto by regime: UP 2L/0S, DOWN 0L/2S,
+// CHOP 1L/1S) or the clamped [1, 8] Stage 2 send-to-LLM quota.
+func (c CoinSourceConfig) EffectiveFunnelSendQuota() int {
+	if c.FunnelSendQuota <= 0 {
+		return 0
+	}
+	if c.FunnelSendQuota > MaxFunnelSendQuota {
+		return MaxFunnelSendQuota
+	}
+	return c.FunnelSendQuota
 }
 
 // ai500IncludePatterns is the set of pattern tags valid as include
@@ -2826,17 +2847,54 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 		return DefaultAI500FunnelPromptLimit
 	}
 	if c.CoinSource.IsAI500FunnelMode() {
+		longOn := c.CoinSource.EffectiveFunnelLongEnabled()
+		shortOn := c.CoinSource.EffectiveFunnelShortEnabled()
+		if !longOn && !shortOn {
+			return 0
+		}
+		if sq := c.CoinSource.EffectiveFunnelSendQuota(); sq > 0 {
+			trendPool := DefaultFunnelTrendPoolDepth
+			chopPool := DefaultFunnelChopPoolDepth
+			if d := c.CoinSource.EffectiveFunnelPoolDepth(); d > 0 {
+				trendPool = d
+				chopPool = d
+			}
+			capCount := 0
+			if c.CoinSource.EffectiveFunnelRegimeGate() {
+				if longOn {
+					capCount = max(capCount, min(sq, trendPool))
+				}
+				if shortOn {
+					capCount = max(capCount, min(sq, trendPool))
+				}
+				chopSide := (sq + 1) / 2
+				chopTot := 0
+				if longOn {
+					chopTot += min(chopSide, chopPool)
+				}
+				if shortOn {
+					chopTot += min(chopSide, chopPool)
+				}
+				capCount = max(capCount, chopTot)
+			} else if longOn && shortOn {
+				capCount = min(sq, 2*trendPool)
+			} else {
+				capCount = min(sq, trendPool)
+			}
+			if c.CoinSource.ShadowSupplementEnabled {
+				capCount += c.CoinSource.EffectiveShadowSupplementMaxSlots()
+			}
+			if capCount > MaxCandidateCoins {
+				capCount = MaxCandidateCoins
+			}
+			return capCount
+		}
 		if c.CoinSource.AI500FunnelPromptLimit > 0 {
 			count := c.CoinSource.AI500FunnelPromptLimit
 			if count > MaxCandidateCoins {
 				count = MaxCandidateCoins
 			}
 			return count
-		}
-		longOn := c.CoinSource.EffectiveFunnelLongEnabled()
-		shortOn := c.CoinSource.EffectiveFunnelShortEnabled()
-		if !longOn && !shortOn {
-			return 0
 		}
 		capCount := DefaultFunnelUngatedPromptCap
 		if c.CoinSource.EffectiveFunnelRegimeGate() || !longOn || !shortOn {

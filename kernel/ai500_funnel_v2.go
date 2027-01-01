@@ -334,45 +334,41 @@ func parseContextRecentStopCooldown(ctx *Context, symbol, side string) (bool, ti
 }
 
 // ResolveFunnelStage2PromptCaps resolves per-side and total prompt candidate
-// caps according to regime, funnel_long_enabled, funnel_short_enabled, and
-// funnel_regime_gate (Opus §2.3, §5.3 + FUNNEL-REBACKTEST-0101 §0.3/§4.1):
-//   - UP (regime_gate=true): 2L / 0S (shorts closed / shadow-only).
-//   - DOWN (regime_gate=true): 0L / 2S (longs closed / shadow-only).
-//   - CHOP (regime_gate=true): 1L / 1S.
+// caps according to regime, funnel_long_enabled, funnel_short_enabled,
+// funnel_regime_gate, funnel_pool_depth, and funnel_send_quota via
+// localdata.ResolveFunnelSendQuotas:
+//   - funnel_send_quota == 0 (auto):
+//     UP (regime_gate=true): 2L / 0S; DOWN (regime_gate=true): 0L / 2S; CHOP: 1L / 1S.
+//   - funnel_send_quota == N (1..8):
+//     UP: NL / 0S; DOWN: 0L / NS; CHOP: ceil(N/2)L + ceil(N/2)S, capped by Stage 1 pool depth.
+//
 // When mergeByScoreOnly is true (mixed mode with regime_gate=false), survivors
 // from both sides compete in a single score-sorted pool up to totalCap.
 func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (longCap, shortCap, totalCap int, mergeByScoreOnly bool) {
 	longOn := cs.EffectiveFunnelLongEnabled()
 	shortOn := cs.EffectiveFunnelShortEnabled()
-	if !longOn && !shortOn {
+	regimeGate := cs.EffectiveFunnelRegimeGate()
+	poolDepth := cs.EffectiveFunnelPoolDepth()
+	sendQuota := cs.EffectiveFunnelSendQuota()
+
+	longCap, shortCap, totalCap, mergeByScoreOnly = localdata.ResolveFunnelSendQuotas(
+		regime, longOn, shortOn, regimeGate, poolDepth, sendQuota,
+	)
+	if totalCap == 0 {
 		return 0, 0, 0, false
 	}
+	if sendQuota > 0 {
+		if totalCap > store.MaxCandidateCoins {
+			totalCap = store.MaxCandidateCoins
+		}
+		return longCap, shortCap, totalCap, mergeByScoreOnly
+	}
+
 	customCap := cs.AI500FunnelPromptLimit
 	if customCap > store.MaxCandidateCoins {
 		customCap = store.MaxCandidateCoins
 	}
-
-	if cs.EffectiveFunnelRegimeGate() {
-		switch regime {
-		case localdata.FunnelRegimeUP:
-			if longOn {
-				longCap = store.DefaultFunnelTrendPromptCap
-			}
-			shortCap = 0
-		case localdata.FunnelRegimeDOWN:
-			longCap = 0
-			if shortOn {
-				shortCap = store.DefaultFunnelTrendPromptCap
-			}
-		default: // CHOP
-			if longOn {
-				longCap = store.DefaultFunnelChopPromptCap
-			}
-			if shortOn {
-				shortCap = store.DefaultFunnelChopPromptCap
-			}
-		}
-		totalCap = longCap + shortCap
+	if regimeGate {
 		if customCap > 0 && customCap < totalCap {
 			totalCap = customCap
 		} else if customCap <= 0 && cs.AI500Limit > 0 && cs.AI500Limit < totalCap {
@@ -381,26 +377,21 @@ func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (lo
 		return longCap, shortCap, totalCap, false
 	}
 
-	// Regime gate OFF: enabled sides stay open; mixed mode merges purely by score.
-	if longOn && shortOn {
-		totalCap = store.DefaultFunnelUngatedPromptCap
-		if customCap > 0 {
-			totalCap = customCap
-		} else if cs.AI500Limit > 0 && cs.AI500Limit < totalCap {
-			totalCap = cs.AI500Limit
-		}
-		return totalCap, totalCap, totalCap, true
-	}
-	totalCap = store.DefaultFunnelTrendPromptCap
+	longPool, shortPool := localdata.ResolveFunnelStage1Quotas(regime, longOn, shortOn, false, poolDepth)
 	if customCap > 0 {
-		totalCap = customCap
+		totalCap = min(customCap, longPool+shortPool)
 	} else if cs.AI500Limit > 0 && cs.AI500Limit < totalCap {
 		totalCap = cs.AI500Limit
 	}
-	if longOn {
-		return totalCap, 0, totalCap, false
+	if mergeByScoreOnly {
+		return min(totalCap, longPool), min(totalCap, shortPool), totalCap, true
 	}
-	return 0, totalCap, totalCap, false
+	if longOn {
+		c := min(totalCap, longPool)
+		return c, 0, c, false
+	}
+	c := min(totalCap, shortPool)
+	return 0, c, c, false
 }
 
 // applyAI500Stage2Funnel executes the revised AI500 Stage 2 5-gates-per-side

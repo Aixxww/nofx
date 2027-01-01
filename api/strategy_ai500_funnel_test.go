@@ -112,6 +112,7 @@ func TestStrategyAI500Funnel_UpdateRoundTripAndTestRunPreview(t *testing.T) {
 					"funnel_short_enabled": true,
 					"funnel_regime_gate":   true,
 					"funnel_pool_depth":    12,
+					"funnel_send_quota":    4,
 				},
 			},
 		},
@@ -134,6 +135,7 @@ func TestStrategyAI500Funnel_UpdateRoundTripAndTestRunPreview(t *testing.T) {
 					"funnel_short_enabled": true,
 					"funnel_regime_gate":   false,
 					"funnel_pool_depth":    9,
+					"funnel_send_quota":    6,
 				},
 				"risk_control": map[string]any{
 					"min_code_confidence": 75,
@@ -173,6 +175,9 @@ func TestStrategyAI500Funnel_UpdateRoundTripAndTestRunPreview(t *testing.T) {
 	}
 	if parsedCfg.CoinSource.EffectiveFunnelPoolDepth() != 9 {
 		t.Fatalf("expected funnel_pool_depth=9, got %d", parsedCfg.CoinSource.EffectiveFunnelPoolDepth())
+	}
+	if parsedCfg.CoinSource.EffectiveFunnelSendQuota() != 6 {
+		t.Fatalf("expected funnel_send_quota=6, got %d", parsedCfg.CoinSource.EffectiveFunnelSendQuota())
 	}
 
 	// 2. Test-run preview with selection_mode="funnel" auto-adds 15m/1h/4h, fetches BTCUSDT, and runs Stage 0/1/2.

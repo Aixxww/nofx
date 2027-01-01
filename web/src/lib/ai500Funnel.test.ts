@@ -2,20 +2,24 @@ import { describe, expect, it } from 'vitest'
 import {
   FUNNEL_POOL_DEPTH_AUTO,
   FUNNEL_POOL_DEPTH_MAX,
+  FUNNEL_SEND_QUOTA_AUTO,
+  FUNNEL_SEND_QUOTA_MAX,
   hasNoFunnelSide,
   normalizePoolDepth,
+  normalizeSendQuota,
   passThroughFunnelFields,
   poolDepthPatch,
   regimeGatePatch,
   resolveFunnelSettings,
   resolveSelectionMode,
   selectionModePatch,
+  sendQuotaPatch,
   sideModeOf,
   sideModePatch,
 } from './ai500Funnel'
 
 describe('ai500Funnel: defaults (backward compatibility)', () => {
-  it('absent keys resolve to legacy + mixed + regime gate on + auto depth', () => {
+  it('absent keys resolve to legacy + mixed + regime gate on + auto depth + auto send quota', () => {
     expect(resolveFunnelSettings(undefined)).toEqual({
       mode: 'legacy',
       longEnabled: true,
@@ -23,6 +27,7 @@ describe('ai500Funnel: defaults (backward compatibility)', () => {
       sideMode: 'mixed',
       regimeGate: true,
       poolDepth: FUNNEL_POOL_DEPTH_AUTO,
+      sendQuota: FUNNEL_SEND_QUOTA_AUTO,
     })
     expect(resolveFunnelSettings({})).toEqual(resolveFunnelSettings(null))
   })
@@ -112,6 +117,19 @@ describe('ai500Funnel: explicit writes survive the deep-merge PUT', () => {
     expect(merged.funnel_pool_depth).toBe(0)
   })
 
+  it('going back to auto send quota (0) persists over a stored explicit quota', () => {
+    const merged = mergeLikeBackend(
+      { funnel_send_quota: 5 },
+      sendQuotaPatch('')
+    )
+    expect(merged.funnel_send_quota).toBe(0)
+    const mergedZero = mergeLikeBackend(
+      { funnel_send_quota: 5 },
+      sendQuotaPatch(0)
+    )
+    expect(mergedZero.funnel_send_quota).toBe(0)
+  })
+
   it('long-only persists over a stored mixed config', () => {
     const merged = mergeLikeBackend(
       { funnel_long_enabled: true, funnel_short_enabled: true },
@@ -129,6 +147,7 @@ describe('ai500Funnel: selection mode patch', () => {
       funnel_short_enabled: true,
       funnel_regime_gate: true,
       funnel_pool_depth: 0,
+      funnel_send_quota: 0,
     })
   })
 
@@ -140,6 +159,7 @@ describe('ai500Funnel: selection mode patch', () => {
         funnel_short_enabled: true,
         funnel_regime_gate: false,
         funnel_pool_depth: 9,
+        funnel_send_quota: 4,
       })
     ).toEqual({
       selection_mode: 'funnel',
@@ -147,6 +167,7 @@ describe('ai500Funnel: selection mode patch', () => {
       funnel_short_enabled: true,
       funnel_regime_gate: false,
       funnel_pool_depth: 9,
+      funnel_send_quota: 4,
     })
   })
 
@@ -172,6 +193,22 @@ describe('ai500Funnel: pool depth', () => {
   })
 })
 
+describe('ai500Funnel: send quota', () => {
+  it('normalises and clamps send quota values to 0..8', () => {
+    expect(normalizeSendQuota(undefined)).toBe(0)
+    expect(normalizeSendQuota(null)).toBe(0)
+    expect(normalizeSendQuota('')).toBe(0)
+    expect(normalizeSendQuota('abc')).toBe(0)
+    expect(normalizeSendQuota(-3)).toBe(0)
+    expect(normalizeSendQuota(0)).toBe(0)
+    expect(normalizeSendQuota('4')).toBe(4)
+    expect(normalizeSendQuota(4.6)).toBe(5)
+    expect(normalizeSendQuota(8)).toBe(8)
+    expect(normalizeSendQuota(12)).toBe(FUNNEL_SEND_QUOTA_MAX)
+    expect(FUNNEL_SEND_QUOTA_MAX).toBe(8)
+  })
+})
+
 describe('ai500Funnel: passthrough', () => {
   it('copies stored keys verbatim and invents nothing', () => {
     expect(
@@ -185,6 +222,7 @@ describe('ai500Funnel: passthrough', () => {
       funnel_short_enabled: undefined,
       funnel_regime_gate: undefined,
       funnel_pool_depth: undefined,
+      funnel_send_quota: undefined,
     })
     expect(
       passThroughFunnelFields({
@@ -193,6 +231,7 @@ describe('ai500Funnel: passthrough', () => {
         funnel_short_enabled: true,
         funnel_regime_gate: false,
         funnel_pool_depth: 6,
+        funnel_send_quota: 4,
       } as never)
     ).toEqual({
       selection_mode: 'funnel',
@@ -200,6 +239,7 @@ describe('ai500Funnel: passthrough', () => {
       funnel_short_enabled: true,
       funnel_regime_gate: false,
       funnel_pool_depth: 6,
+      funnel_send_quota: 4,
     })
   })
 })

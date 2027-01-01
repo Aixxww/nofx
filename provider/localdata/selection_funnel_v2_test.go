@@ -693,3 +693,80 @@ func TestReachScoreAndStage1HysteresisFlipCooldown(t *testing.T) {
 		t.Fatalf("round 4 (+75m) expected INCUMBENTUSDT admitted on short side after 1h flip cooldown, got %+v", r4.LiveCoins)
 	}
 }
+
+func TestResolveFunnelSendQuotas_AutoCustomClampAndPoolCap(t *testing.T) {
+	type tc struct {
+		name                             string
+		regime                           string
+		longOn, shortOn, gate            bool
+		poolDepth, sendQuota             int
+		wantL, wantS, wantTot            int
+		wantMerge                        bool
+	}
+	cases := []tc{
+		// Auto (0): UP 2L/0S, DOWN 0L/2S, CHOP 1L/1S; ungated mixed 4 merged
+		{name: "auto_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 2, wantS: 0, wantTot: 2, wantMerge: false},
+		{name: "auto_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 0, wantS: 2, wantTot: 2, wantMerge: false},
+		{name: "auto_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+		{name: "auto_ungated_mixed", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: false, poolDepth: 0, sendQuota: 0, wantL: 4, wantS: 4, wantTot: 4, wantMerge: true},
+
+		// Odd N=1: UP 1L, DOWN 1S, CHOP ceil(1/2)L+ceil(1/2)S = 1L+1S
+		{name: "N1_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 1, wantS: 0, wantTot: 1, wantMerge: false},
+		{name: "N1_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 0, wantS: 1, wantTot: 1, wantMerge: false},
+		{name: "N1_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+
+		// Odd N=3: UP 3L, DOWN 3S, CHOP ceil(3/2)L+ceil(3/2)S = 2L+2S
+		{name: "N3_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
+		{name: "N3_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 0, wantS: 3, wantTot: 3, wantMerge: false},
+		{name: "N3_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 2, wantS: 2, wantTot: 4, wantMerge: false},
+
+		// Even N=4: UP 4L, DOWN 4S, CHOP 2L+2S
+		{name: "N4_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 4, wantS: 0, wantTot: 4, wantMerge: false},
+		{name: "N4_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 0, wantS: 4, wantTot: 4, wantMerge: false},
+		{name: "N4_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 2, wantS: 2, wantTot: 4, wantMerge: false},
+
+		// Odd N=5: UP 5L, DOWN 5S, CHOP 3L+3S
+		{name: "N5_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 5, wantL: 3, wantS: 3, wantTot: 6, wantMerge: false},
+
+		// Clamping: <0 -> auto (0); >8 -> 8 (UP 8L, DOWN 8S, CHOP 4L+4S)
+		{name: "clamp_neg_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: -4, wantL: 2, wantS: 0, wantTot: 2, wantMerge: false},
+		{name: "clamp_12_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 8, wantS: 0, wantTot: 8, wantMerge: false},
+		{name: "clamp_12_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 0, wantS: 8, wantTot: 8, wantMerge: false},
+		{name: "clamp_12_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 4, wantS: 4, wantTot: 8, wantMerge: false},
+
+		// Pool-depth cap: poolDepth=3 caps UP 8L -> 3L, DOWN 8S -> 3S, CHOP 4L+4S -> 3L+3S
+		{name: "pool3_cap_UP_N8", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
+		{name: "pool3_cap_DOWN_N8", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 0, wantS: 3, wantTot: 3, wantMerge: false},
+		{name: "pool3_cap_CHOP_N8", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 3, wantTot: 6, wantMerge: false},
+
+		// Side disabled + ungated custom quota
+		{name: "long_only_CHOP_N5", regime: FunnelRegimeCHOP, longOn: true, shortOn: false, gate: true, poolDepth: 0, sendQuota: 5, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
+		{name: "both_off", regime: FunnelRegimeUP, longOn: false, shortOn: false, gate: true, poolDepth: 0, sendQuota: 4, wantL: 0, wantS: 0, wantTot: 0, wantMerge: false},
+		{name: "ungated_mixed_N6_CHOP_auto_pool6", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: false, poolDepth: 0, sendQuota: 6, wantL: 6, wantS: 6, wantTot: 6, wantMerge: true},
+		{name: "ungated_mixed_N8_pool3", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: false, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 3, wantTot: 6, wantMerge: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			gotL, gotS, gotTot, gotMerge := ResolveFunnelSendQuotas(c.regime, c.longOn, c.shortOn, c.gate, c.poolDepth, c.sendQuota)
+			if gotL != c.wantL || gotS != c.wantS || gotTot != c.wantTot || gotMerge != c.wantMerge {
+				t.Fatalf("ResolveFunnelSendQuotas(%s, L=%v, S=%v, gate=%v, pool=%d, send=%d) = (%d,%d,%d,%v), want (%d,%d,%d,%v)",
+					c.regime, c.longOn, c.shortOn, c.gate, c.poolDepth, c.sendQuota,
+					gotL, gotS, gotTot, gotMerge, c.wantL, c.wantS, c.wantTot, c.wantMerge)
+			}
+		})
+	}
+
+	// Verify SelectFunnelFromSnapshots records resolved send quotas on FunnelRoundReport.
+	rep := SelectFunnelFromSnapshots(nil, time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC), nil, nil, nil, SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+		FunnelSendQuota:    5,
+	}, nil)
+	// Empty universe degrades to CHOP -> ceil(5/2) = 3L + 3S = 6.
+	if rep.LongSendQuota != 3 || rep.ShortSendQuota != 3 || rep.TotalSendQuota != 6 {
+		t.Fatalf("expected empty CHOP report send quotas (3,3,6), got (%d,%d,%d)", rep.LongSendQuota, rep.ShortSendQuota, rep.TotalSendQuota)
+	}
+}

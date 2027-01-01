@@ -8,6 +8,7 @@
  *   funnel_short_enabled  boolean               (absent = true)
  *   funnel_regime_gate    boolean               (absent = true)
  *   funnel_pool_depth     number                (absent / 0 = auto by regime)
+ *   funnel_send_quota     number                (absent / 0 = auto: UP 2L, DOWN 2S, CHOP 1L+1S; 1..8 = UP NL, DOWN NS, CHOP ceil(N/2)L+ceil(N/2)S capped by pool)
  *
  * Persistence note: the strategy update API deep-merges the PUT body over
  * the stored config, so an omitted key keeps its stored value. Every
@@ -29,6 +30,12 @@ export const FUNNEL_POOL_DEPTH_AUTO = 0
 export const FUNNEL_POOL_DEPTH_OPTIONS = [3, 6, 9, 12, 15, 20] as const
 export const FUNNEL_POOL_DEPTH_MAX = 30
 
+/** Auto = 0: Stage 2 send-to-LLM quota follows the regime default
+ * (UP 2L/0S, DOWN 0L/2S, CHOP 1L/1S). Explicit N in 1..8 sets UP NL,
+ * DOWN NS, CHOP ceil(N/2)L + ceil(N/2)S, capped by Stage 1 pool depth. */
+export const FUNNEL_SEND_QUOTA_AUTO = 0
+export const FUNNEL_SEND_QUOTA_MAX = 8
+
 type FunnelFields = Pick<
   CoinSourceConfig,
   | 'selection_mode'
@@ -36,6 +43,7 @@ type FunnelFields = Pick<
   | 'funnel_short_enabled'
   | 'funnel_regime_gate'
   | 'funnel_pool_depth'
+  | 'funnel_send_quota'
 >
 
 export interface ResolvedFunnelSettings {
@@ -45,6 +53,7 @@ export interface ResolvedFunnelSettings {
   sideMode: FunnelSideMode
   regimeGate: boolean
   poolDepth: number
+  sendQuota: number
 }
 
 export function resolveSelectionMode(
@@ -57,6 +66,15 @@ export function normalizePoolDepth(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(n) || n <= 0) return FUNNEL_POOL_DEPTH_AUTO
   return Math.min(Math.round(n), FUNNEL_POOL_DEPTH_MAX)
+}
+
+export function normalizeSendQuota(raw: unknown): number {
+  if (raw === '' || raw === null || raw === undefined) {
+    return FUNNEL_SEND_QUOTA_AUTO
+  }
+  const n = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return FUNNEL_SEND_QUOTA_AUTO
+  return Math.min(Math.round(n), FUNNEL_SEND_QUOTA_MAX)
 }
 
 export function sideModeOf(
@@ -83,6 +101,7 @@ export function resolveFunnelSettings(
     sideMode: sideModeOf(longEnabled, shortEnabled),
     regimeGate: source?.funnel_regime_gate !== false,
     poolDepth: normalizePoolDepth(source?.funnel_pool_depth),
+    sendQuota: normalizeSendQuota(source?.funnel_send_quota),
   }
 }
 
@@ -126,6 +145,7 @@ export function selectionModePatch(
     ...sides,
     funnel_regime_gate: resolved.regimeGate,
     funnel_pool_depth: resolved.poolDepth,
+    funnel_send_quota: resolved.sendQuota,
   }
 }
 
@@ -135,6 +155,10 @@ export function regimeGatePatch(on: boolean): Partial<CoinSourceConfig> {
 
 export function poolDepthPatch(raw: unknown): Partial<CoinSourceConfig> {
   return { funnel_pool_depth: normalizePoolDepth(raw) }
+}
+
+export function sendQuotaPatch(raw: unknown): Partial<CoinSourceConfig> {
+  return { funnel_send_quota: normalizeSendQuota(raw) }
 }
 
 /** Pass-through used by the Studio's defaultCoinSource (no-data-loss
@@ -148,5 +172,6 @@ export function passThroughFunnelFields(
     funnel_short_enabled: source?.funnel_short_enabled,
     funnel_regime_gate: source?.funnel_regime_gate,
     funnel_pool_depth: source?.funnel_pool_depth,
+    funnel_send_quota: source?.funnel_send_quota,
   }
 }
