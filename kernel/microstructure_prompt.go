@@ -260,6 +260,10 @@ func (e *StrategyEngine) formatMicrostructureContext(
 		parts = append(parts, "netflow "+strings.Join(nfParts, " "))
 	}
 
+	if coin.FunnelOrigin != nil && coin.FunnelOrigin.CLV24h != nil && !math.IsNaN(*coin.FunnelOrigin.CLV24h) {
+		parts = append(parts, fmt.Sprintf("clv24h %.2f", *coin.FunnelOrigin.CLV24h))
+	}
+
 	if btc4hRegime != "" {
 		parts = append(parts, "btc4h "+btc4hRegime)
 	}
