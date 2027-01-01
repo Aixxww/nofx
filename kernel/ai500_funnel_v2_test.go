@@ -533,47 +533,52 @@ func TestAI500FunnelV2_OIBackstopPromptAlignmentAndRegimeQuotas(t *testing.T) {
 	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 || merge {
 		t.Fatalf("UP gated caps = (%d,%d,%d,%v), want (2,0,2,false)", l, s, tot, merge)
 	}
-	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 1 || s != 1 || tot != 2 || merge {
-		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 0 || s != 2 || tot != 2 || merge {
+		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (0,2,2,false)", l, s, tot, merge)
 	}
 	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 || merge {
 		t.Fatalf("CHOP gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
 	}
+	csLongOnlyGated := csGated
+	csLongOnlyGated.FunnelShortEnabled = boolPtrK(false)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csLongOnlyGated, localdata.FunnelRegimeDOWN); l != 0 || s != 0 || tot != 0 || merge {
+		t.Fatalf("DOWN long-only gated caps = (%d,%d,%d,%v), want (0,0,0,false)", l, s, tot, merge)
+	}
 
-	// Verify DOWN regime end-to-end admits 1 long survivor + 1 short survivor when FunnelRegimeGate=true.
+	// Verify DOWN regime end-to-end admits 0 long survivors + 2 short survivors when FunnelRegimeGate=true.
 	cfgDown := store.GetDefaultStrategyConfig("en")
 	cfgDown.CoinSource = csGated
 	engineDown := NewStrategyEngine(&cfgDown)
 	downLong1 := buildFunnelV2MarketData("DOWNLONG1USDT", 100.0, 98.5, 2.0, 140, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
-	downLong2 := buildFunnelV2MarketData("DOWNLONG2USDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
 	downShort1 := buildFunnelV2MarketData("DOWNSHORT1USDT", 100.0, 101.5, 2.0, 150, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.5), f64PtrK(0.5), 0.0001)
-	downShort2 := buildFunnelV2MarketData("DOWNSHORT2USDT", 100.0, 101.5, 2.0, 110, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.2), f64PtrK(-0.2), 0.0001)
+	downShort2 := buildFunnelV2MarketData("DOWNSHORT2USDT", 100.0, 101.5, 2.0, 130, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.3), f64PtrK(0.2), 0.0001)
+	downShort3 := buildFunnelV2MarketData("DOWNSHORT3USDT", 100.0, 101.5, 2.0, 110, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.2), f64PtrK(-0.2), 0.0001)
 	ctxDown := &Context{
 		FunnelReport: &localdata.FunnelRoundReport{
 			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeDOWN, RawRegime: localdata.FunnelRegimeDOWN, B4: 0.25, B1: 0.35, M4: -1.8, Valid4hCount: 120},
 		},
 		CandidateCoins: []CandidateCoin{
-			{Symbol: "DOWNLONG1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.80}},
-			{Symbol: "DOWNLONG2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.70}},
+			{Symbol: "DOWNLONG1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.90}},
 			{Symbol: "DOWNSHORT1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.82}},
 			{Symbol: "DOWNSHORT2USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.75}},
+			{Symbol: "DOWNSHORT3USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.68}},
 		},
 		MarketDataMap: map[string]*market.Data{
 			"BTCUSDT":        calmBTCData(),
 			"DOWNLONG1USDT":  downLong1,
-			"DOWNLONG2USDT":  downLong2,
 			"DOWNSHORT1USDT": downShort1,
 			"DOWNSHORT2USDT": downShort2,
+			"DOWNSHORT3USDT": downShort3,
 		},
 	}
 	applyAI500Stage2Funnel(ctxDown, engineDown)
 	if len(ctxDown.CandidateCoins) != 2 ||
 		ctxDown.CandidateCoins[0].Symbol != "DOWNSHORT1USDT" ||
-		ctxDown.CandidateCoins[1].Symbol != "DOWNLONG1USDT" {
-		t.Fatalf("expected DOWN 1L/1S survivors [DOWNSHORT1USDT, DOWNLONG1USDT], got %+v (drops=%+v)", ctxDown.CandidateCoins, ctxDown.CandidateDrops)
+		ctxDown.CandidateCoins[1].Symbol != "DOWNSHORT2USDT" {
+		t.Fatalf("expected DOWN 0L/2S survivors [DOWNSHORT1USDT, DOWNSHORT2USDT], got %+v (drops=%+v)", ctxDown.CandidateCoins, ctxDown.CandidateDrops)
 	}
-	if ctxDown.CandidateDrops["DOWNLONG2USDT"] != FunnelDropRankCutoff || ctxDown.CandidateDrops["DOWNSHORT2USDT"] != FunnelDropRankCutoff {
-		t.Fatalf("expected 2nd DOWN long and 2nd DOWN short dropped by rank cutoff, got %+v", ctxDown.CandidateDrops)
+	if ctxDown.CandidateDrops["DOWNLONG1USDT"] != FunnelDropRankCutoff || ctxDown.CandidateDrops["DOWNSHORT3USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected DOWN long and 3rd DOWN short dropped by rank cutoff, got %+v", ctxDown.CandidateDrops)
 	}
 	csUngatedMixed := csGated
 	csUngatedMixed.FunnelRegimeGate = boolPtrK(false)

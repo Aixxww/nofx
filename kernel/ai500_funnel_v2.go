@@ -335,10 +335,9 @@ func parseContextRecentStopCooldown(ctx *Context, symbol, side string) (bool, ti
 
 // ResolveFunnelStage2PromptCaps resolves per-side and total prompt candidate
 // caps according to regime, funnel_long_enabled, funnel_short_enabled, and
-// funnel_regime_gate (Opus §2.3, §5.3 + FUNNEL-BACKTEST-0101 §0.2):
-//   - UP (regime_gate=true): 2L / 0S (shorts closed; shadow shorts had 32.5% p_res).
-//   - DOWN (regime_gate=true): 1L / 1S (longs NOT closed; Stage 0 DOWN 4h persistence
-//     was 42.4% with longs outperforming in 55.6% of rounds).
+// funnel_regime_gate (Opus §2.3, §5.3 + FUNNEL-REBACKTEST-0101 §0.3/§4.1):
+//   - UP (regime_gate=true): 2L / 0S (shorts closed / shadow-only).
+//   - DOWN (regime_gate=true): 0L / 2S (longs closed / shadow-only).
 //   - CHOP (regime_gate=true): 1L / 1S.
 // When mergeByScoreOnly is true (mixed mode with regime_gate=false), survivors
 // from both sides compete in a single score-sorted pool up to totalCap.
@@ -361,11 +360,9 @@ func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (lo
 			}
 			shortCap = 0
 		case localdata.FunnelRegimeDOWN:
-			if longOn {
-				longCap = store.DefaultFunnelDownPromptCap
-			}
+			longCap = 0
 			if shortOn {
-				shortCap = store.DefaultFunnelDownPromptCap
+				shortCap = store.DefaultFunnelTrendPromptCap
 			}
 		default: // CHOP
 			if longOn {

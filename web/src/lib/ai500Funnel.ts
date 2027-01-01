@@ -24,7 +24,7 @@ export type AI500SelectionMode = 'legacy' | 'funnel'
 export type FunnelSideMode = 'mixed' | 'long_only' | 'short_only'
 
 /** Auto = 0: depth follows the regime quota table (UP 12L/0S,
- * DOWN & CHOP 6 per side). Explicit depths are per-side caps. */
+ * DOWN 0L/12S, CHOP 6 per side). Explicit depths are per-side caps. */
 export const FUNNEL_POOL_DEPTH_AUTO = 0
 export const FUNNEL_POOL_DEPTH_OPTIONS = [3, 6, 9, 12, 15, 20] as const
 export const FUNNEL_POOL_DEPTH_MAX = 30

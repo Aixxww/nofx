@@ -58,11 +58,9 @@ const (
 	AI500SelectionModeFunnel = "funnel"
 
 	MaxFunnelPoolDepth            = 30
-	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED] UP trend side Stage 1 pool depth
-	DefaultFunnelDownPoolDepth    = 6  // [UNVALIDATED] per side in DOWN when regime gate is on (1L/1S; FUNNEL-BACKTEST-0101 §0.2)
-	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED] per side in CHOP
-	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED] UP trend side Stage 2 prompt cap (2L/0S)
-	DefaultFunnelDownPromptCap    = 1  // [UNVALIDATED] per side in DOWN when regime gate is on (1L/1S; FUNNEL-BACKTEST-0101 §0.2)
+	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED] UP/DOWN trend side Stage 1 pool depth (UP 12L/0S, DOWN 0L/12S)
+	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED] per side in CHOP (6L/6S)
+	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED] UP/DOWN trend side Stage 2 prompt cap (UP 2L/0S, DOWN 0L/2S)
 	DefaultFunnelChopPromptCap    = 1  // [UNVALIDATED] per side in CHOP (1L/1S)
 	DefaultFunnelUngatedPromptCap = 4  // [UNVALIDATED] total across enabled sides when regime gate is off
 )

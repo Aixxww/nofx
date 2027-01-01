@@ -121,9 +121,8 @@ const (
 	funnelV2ReachPlateauHigh = 25.0
 	funnelV2ReachMaxAmp      = 50.0
 
-	// Stage 1 pool depth & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2 + FUNNEL-BACKTEST-0101 §0.2).
-	funnelV2TrendAutoDepth     = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED] UP trend side
-	funnelV2DownAutoDepth      = store.DefaultFunnelDownPoolDepth  // 6  [UNVALIDATED] per side in DOWN (1L/1S)
+	// Stage 1 pool depth & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2 + FUNNEL-REBACKTEST-0101 §0.3/§4.1).
+	funnelV2TrendAutoDepth     = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED] UP/DOWN trend side (UP 12L/0S, DOWN 0L/12S)
 	funnelV2ChopAutoDepth      = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED] per side in CHOP (1L/1S)
 	funnelV2ShadowEvalDepth    = 12                                // shadow always records top 12/side
 	funnelV2MinTenureCycles    = 3                                 // 15m [UNVALIDATED]
@@ -457,11 +456,9 @@ func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw 
 
 // ResolveFunnelStage1Quotas computes per-side live Stage 1 pool depths from
 // regime, funnel_long_enabled, funnel_short_enabled, funnel_regime_gate, and
-// funnel_pool_depth (Opus §2.3, §5.2 + FUNNEL-BACKTEST-0101 §0.2):
-//   - UP keeps short closed (12L / 0S auto; shadow shorts had p_res = 32.5%).
-//   - DOWN keeps BOTH sides open (6L / 6S auto -> 1L/1S Stage 2 quota; Stage 0
-//     4h DOWN persistence was 42.4% with longs outnumbering shorts in 55.6% of
-//     DOWN rounds and shadow DOWN longs achieving 47.4% / 53.8% recent-7d p_res).
+// funnel_pool_depth (Opus §2.3, §5.2 + FUNNEL-REBACKTEST-0101 §0.3/§4.1):
+//   - UP keeps short closed (12L / 0S auto -> 2L/0S Stage 2 quota; shorts shadow-only).
+//   - DOWN keeps long closed (0L / 12S auto -> 0L/2S Stage 2 quota; longs shadow-only).
 //   - CHOP keeps 6L / 6S auto (-> 1L/1S Stage 2 quota).
 func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeGate bool, customDepth int) (longDepth, shortDepth int) {
 	depthFor := func(auto int) int {
@@ -482,11 +479,9 @@ func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeG
 			}
 			shortDepth = 0
 		case FunnelRegimeDOWN:
-			if longEnabled {
-				longDepth = depthFor(funnelV2DownAutoDepth)
-			}
+			longDepth = 0
 			if shortEnabled {
-				shortDepth = depthFor(funnelV2DownAutoDepth)
+				shortDepth = depthFor(funnelV2TrendAutoDepth)
 			}
 		default: // CHOP
 			if longEnabled {
@@ -958,7 +953,7 @@ func selectSideWithQuotaAndHysteresis(
 	}
 
 	// Stateless or cold-pool fast path: pick top depth entry-passing candidates
-	// respecting cooldowns and short_distribution <= 3 cap.
+	// respecting cooldowns and short_distribution <= distMaxSlots cap.
 	if len(prevMembers) == 0 {
 		out := make([]SelectedCoin, 0, min(depth, len(scored)))
 		nextMembers := make(map[string]FunnelPoolMemberState)
@@ -1173,7 +1168,7 @@ func selectSideWithQuotaAndHysteresis(
 		if selectedSet[c.symbol] || !c.entryPass || isOnCooldown(c.symbol, c.archetype) {
 			continue
 		}
-		if side == "short" && c.archetype == PatternShortDistribution && distUsed >= funnelV2ShortDistMaxSlots {
+		if side == "short" && c.archetype == PatternShortDistribution && distUsed >= distMaxSlots {
 			continue
 		}
 		if side == "short" && c.archetype == PatternShortDistribution {

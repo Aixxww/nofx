@@ -279,7 +279,7 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 	// - NEWLOWUSDT: CLV = 0.01 (making fresh 24h lows — allowed in DOWN because 0.10 CLV floor was deleted!)
 	// - 4 distribution shorts (mom24 >= +8%, mom4h <= -1.5%, CLV <= 0.75) -> capped at <= 3 slots!
 	// - DOWNRELSTRENGTHUSDT: counter-trend long survivor (mom24=+6%, mom4h=+1.5%, rel4h>=+1.0%, CLV=0.62)
-	//   admitted in DOWN because DOWN no longer closes the long side (6L/6S Stage 1 -> 1L/1S Stage 2)!
+	//   closed from live routing in DOWN (0L/12S Stage 1 -> 0L/2S Stage 2) and shadow-logged only!
 	snaps = append(snaps, makeFunnelSnap("NEWLOWUSDT", 10, -8.0, 20_000_000, 12_000_000, 14.0, 0.01, 0.0000))
 	m4["NEWLOWUSDT"] = -5.0
 	m1["NEWLOWUSDT"] = -1.2
@@ -311,18 +311,20 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 	if rep.Stage0.Regime != FunnelRegimeDOWN {
 		t.Fatalf("expected DOWN regime, got %+v", rep.Stage0)
 	}
-	if rep.LongDepth != 6 || rep.ShortDepth != 6 {
-		t.Fatalf("expected DOWN quotas (6, 6) keeping long side open, got (%d, %d)", rep.LongDepth, rep.ShortDepth)
+	if rep.LongDepth != 0 || rep.ShortDepth != 12 {
+		t.Fatalf("expected DOWN quotas (0, 12) closing live longs (shadow-only), got (%d, %d)", rep.LongDepth, rep.ShortDepth)
 	}
-	if len(rep.ShadowClosedCoins) != 0 {
-		t.Fatalf("expected no regime-closed sides in DOWN when both sides enabled, got %+v", rep.ShadowClosedCoins)
+	if len(rep.ShadowLongPool) != 1 || rep.ShadowLongPool[0].Symbol != "DOWNRELSTRENGTHUSDT" {
+		t.Fatalf("expected DOWNRELSTRENGTHUSDT recorded in ShadowLongPool, got %+v", rep.ShadowLongPool)
+	}
+	if len(rep.ShadowClosedCoins) != 1 || rep.ShadowClosedCoins[0].Coin.Symbol != "DOWNRELSTRENGTHUSDT" || rep.ShadowClosedCoins[0].Reason != "funnel_regime_closed_DOWN" {
+		t.Fatalf("expected ShadowClosedCoins funnel_regime_closed_DOWN for DOWNRELSTRENGTHUSDT, got %+v", rep.ShadowClosedCoins)
 	}
 	distCount := 0
 	foundNewLow := false
-	foundDownLong := false
 	for _, c := range rep.LiveCoins {
-		if c.Symbol == "DOWNRELSTRENGTHUSDT" && c.Side == "long" {
-			foundDownLong = true
+		if c.Side == "long" {
+			t.Fatalf("expected 0 live longs in DOWN regime when regime_gate=true, got %+v", c)
 		}
 		if c.Symbol == "NEWLOWUSDT" && c.Side == "short" {
 			foundNewLow = true
@@ -331,14 +333,33 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 			distCount++
 		}
 	}
-	if !foundDownLong {
-		t.Fatalf("expected relative-strength long DOWNRELSTRENGTHUSDT admitted in DOWN regime, got %+v", rep.LiveCoins)
-	}
 	if !foundNewLow {
 		t.Fatalf("expected fresh-low coin NEWLOWUSDT (CLV=0.01) admitted in DOWN regime")
 	}
 	if distCount != funnelV2ShortDistMaxSlots {
 		t.Fatalf("expected short_distribution capped at %d, got %d", funnelV2ShortDistMaxSlots, distCount)
+	}
+
+	// Stateful distribution cap check in DOWN: when ShortMembers already holds 2 distribution
+	// incumbents and 3 new distribution entrants arrive on the next 5m round, total live
+	// short_distribution slots (incumbents + new entrants) must still be capped at distMaxSlots (3).
+	stDown := newFunnelV2State()
+	stDown.ConfirmedRegime = FunnelRegimeDOWN
+	stDown.LastRoundAt = t0
+	stDown.ShortMembers["DIST1USDT"] = FunnelPoolMemberState{Symbol: "DIST1USDT", Side: "short", Archetype: PatternShortDistribution, EnteredAt: t0, TenureCycles: 1, LastScore: 0.90}
+	stDown.ShortMembers["DIST2USDT"] = FunnelPoolMemberState{Symbol: "DIST2USDT", Side: "short", Archetype: PatternShortDistribution, EnteredAt: t0, TenureCycles: 1, LastScore: 0.88}
+	snaps = append(snaps, makeFunnelSnap("DIST5USDT", 10, 18.0, 20_000_000, 12_000_000, 18.0, 0.58, 0.0001))
+	m4["DIST5USDT"] = -3.8
+	m1["DIST5USDT"] = -1.2
+	repDownStateful := SelectFunnelFromSnapshots(snaps, t0.Add(5*time.Minute), m1, m4, nil, params, stDown)
+	statefulDistCount := 0
+	for _, c := range repDownStateful.LiveCoins {
+		if c.Archetype == PatternShortDistribution {
+			statefulDistCount++
+		}
+	}
+	if statefulDistCount != funnelV2ShortDistMaxSlots {
+		t.Fatalf("expected stateful short_distribution capped at %d, got %d (live=%+v)", funnelV2ShortDistMaxSlots, statefulDistCount, repDownStateful.LiveCoins)
 	}
 }
 
@@ -436,6 +457,42 @@ func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	}
 	if !foundShadowDist {
 		t.Fatalf("expected CHOPDISTSHORTUSDT recorded in ShadowClosedCoins as funnel_chop_short_distribution_shadow, got %+v", repBoth.ShadowClosedCoins)
+	}
+
+	// Stateful hysteresis regression test for selectSideWithQuotaAndHysteresis new-entrant loop:
+	// when ShortMembers is already non-empty in CHOP (round 1 admitted CHOPDOWNSHORTUSDT),
+	// a new short_distribution entrant on round 2 (+5m) must ALSO respect distMaxSlots=0
+	// rather than leaking through via funnelV2ShortDistMaxSlots.
+	stChop := newFunnelV2State()
+	repChopR1 := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, params, stChop)
+	if len(stChop.ShortMembers) == 0 {
+		t.Fatalf("expected round 1 CHOP to populate ShortMembers, got %+v (live=%+v)", stChop.ShortMembers, repChopR1.LiveCoins)
+	}
+	snaps = append(snaps, makeFunnelSnap("CHOPNEWDIST2USDT", 10, 16.0, 20_000_000, 12_000_000, 18.0, 0.50, 0.0001))
+	m4["CHOPNEWDIST2USDT"] = -4.2
+	m1["CHOPNEWDIST2USDT"] = -1.4
+	// Balance breadth with 1 mildly positive coin so B4 stays 0.50 -> CHOP.
+	snaps = append(snaps, makeFunnelSnap("CHOPPOS3USDT", 10, 1.0, 6_000_000, 5_000_000, 8.0, 0.55, 0.0))
+	m4["CHOPPOS3USDT"] = 0.4
+	m1["CHOPPOS3USDT"] = 0.1
+
+	repChopR2 := SelectFunnelFromSnapshots(snaps, t0.Add(5*time.Minute), m1, m4, flow, params, stChop)
+	if repChopR2.Stage0.Regime != FunnelRegimeCHOP {
+		t.Fatalf("expected CHOP regime on round 2, got %+v", repChopR2.Stage0)
+	}
+	for _, c := range repChopR2.LiveCoins {
+		if c.Archetype == PatternShortDistribution {
+			t.Fatalf("expected 0 live short_distribution in stateful CHOP round 2 (distMaxSlots=0), got %+v in %+v", c, repChopR2.LiveCoins)
+		}
+	}
+	foundNewShadowDist := false
+	for _, sc := range repChopR2.ShadowClosedCoins {
+		if sc.Coin.Symbol == "CHOPNEWDIST2USDT" && sc.Reason == "funnel_chop_short_distribution_shadow" {
+			foundNewShadowDist = true
+		}
+	}
+	if !foundNewShadowDist {
+		t.Fatalf("expected stateful new entrant CHOPNEWDIST2USDT shadow-logged as funnel_chop_short_distribution_shadow, got %+v", repChopR2.ShadowClosedCoins)
 	}
 }
 

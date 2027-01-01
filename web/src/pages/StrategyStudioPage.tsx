@@ -2501,8 +2501,8 @@ export function StrategyStudioPage() {
                             <span className="mt-0.5 block text-xs text-nofx-text-muted">
                               {text(
                                 language,
-                                '开启（默认）：UP 只送审多头（2L/0S，空头仅影子记账）；DOWN（1L/1S，允许抗跌多头）与 CHOP（1L/1S，两侧需相对强弱）双向保留。关闭：regime 仍计算并写入日志，但不再关闭任何一侧。',
-                                'On (default): UP sends only longs (2L/0S, shorts shadow-logged only); DOWN (1L/1S, relative-strength longs allowed) and CHOP (1L/1S, relative strength on both sides) keep both sides open. Off: the regime is still computed and logged but never closes a side.'
+                                '开启（默认）：UP 只送审多头（2L/0S，空头仅影子记账）；DOWN 只送审空头（0L/2S，多头仅影子记账）；CHOP 双向减半保留（1L/1S，两侧需相对强弱）。关闭：regime 仍计算并写入日志，但不再关闭任何一侧。',
+                                'On (default): UP sends only longs (2L/0S, shorts shadow-logged only); DOWN sends only shorts (0L/2S, longs shadow-logged only); CHOP keeps both sides open at half quota (1L/1S, relative strength on both sides). Off: the regime is still computed and logged but never closes a side.'
                               )}
                             </span>
                           </span>
@@ -2525,8 +2525,8 @@ export function StrategyStudioPage() {
                             <span className="mt-0.5 block text-xs text-nofx-text-muted">
                               {text(
                                 language,
-                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：UP 多 12 / 空 0（仅影子），DOWN 与 CHOP 每侧 6。',
-                                'Stage 1 pool cap per side. Auto = regime quota: UP 12L / 0S (shorts shadow only), DOWN and CHOP 6 per side.'
+                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：UP 多 12 / 空 0（仅影子），DOWN 多 0（仅影子）/ 空 12，CHOP 每侧 6。',
+                                'Stage 1 pool cap per side. Auto = regime quota: UP 12L / 0S (shorts shadow only), DOWN 0L (longs shadow only) / 12S, CHOP 6 per side.'
                               )}
                             </span>
                           </span>
