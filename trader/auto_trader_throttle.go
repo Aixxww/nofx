@@ -29,7 +29,7 @@ const (
 	// a close out when the AI has now asked for it in two consecutive
 	// cycles with the price loss at or past -1.5%.
 	autopilotMinHoldDuration        = 30 * time.Minute
-	autopilotNoiseCloseHoldDuration = 90 * time.Minute
+	autopilotNoiseCloseHoldDuration = 30 * time.Minute // 2027-01-02 backtest: 30-90m noise band blocked closes that all improved if allowed (8/8, +27.62U); keep 30m min hold only
 	// Re-entering a just-closed symbol was a consistent loss source: the
 	// replay's top-20 configs cluster tightly at ~4h.
 	autopilotReentryCooldown      = 4 * time.Hour
