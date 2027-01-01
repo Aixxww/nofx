@@ -172,15 +172,21 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	// R:R gate would pass instead of placing it at the structural
 	// invalidation point. The thresholds themselves are unchanged;
 	// what is removed is the discounting.
+	isFunnelV2 := e.config != nil && e.config.CoinSource.IsAI500FunnelMode()
 	sb.WriteString("# 🧭 Decision Discipline\n\n")
 	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
 	sb.WriteString("2. \"Marginal\", \"close enough\", \"early recovery\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure, timeframe alignment, OI). Do not talk yourself past a failed hard condition, and never trade around one by cutting size.\n")
-	sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its up-to-20-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries (trend_continuation): a truly quiet bar (ratio < 0.6) while price pulls back toward EMA20 is the healthy shape of a pullback (0 pts, no penalty) — do NOT treat it as a failed condition and do NOT halve size for it; constructive right-side advance near EMA20 (1.0 <= ratio < 1.5 with dist_to_ema20 <= +0.5 ATR) or rising expansion (ratio >= 1.5) earns +5 pts; weak stagnant churn (0.6 <= ratio < 1.0) is a soft fail (-5 pts). A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries (strong_breakout): a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5) (+5 pts); constructive participation (1.0 <= ratio < 1.5) earns +3 pts (no soft fail, though NOT breakout confirmation — see rule 4 when extended); weak churn (0.6 <= ratio < 1.0) or a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail (-5 pts). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
-	chasingEnforcement := "Do not submit such chasing opens."
-	if riskControl.P43HardGates {
-		chasingEnforcement = "The kernel rejects such opens outright; do not submit them."
+	if isFunnelV2 {
+		sb.WriteString("3. AI500 Regime Funnel Board & Archetype Contract: every candidate reaching this prompt has ALREADY passed Stage 0 market-breadth regime screening, Stage 1 directional momentum corridors, and Stage 2 5-gate deterministic pre-screens (L1-L5 for [patterns: funnel_long]; S1-S5 for [patterns: short_downtrend] or [patterns: short_distribution]). Respect the printed [board: long] / [board: short] tag strictly (cross-side opens are rejected by the kernel). Note that 1h structure is primary for Stage 2 and 4h_aligned / 4h_short_aligned is context rather than a hard requirement — in particular, short_distribution setups legitimately roll over below 15m & 1h EMA20 before a lagging 4h EMA50 death cross.\n")
+		sb.WriteString("4. Participation & Extension Context: Stage 2 has already rejected dry-volume longs (< 0.6x), over-extended blow-offs (> +2.5 ATR or 1h RSI > 80), deep-in-the-hole shorts (< -1.2 ATR or 1h RSI < 30), selling climaxes, and cramped 4h barriers (< 2.5% room). Focus your discretionary judgment on clean candle structure, clear invalidation placement, and avoiding entries directly into immediate intraday congestion.\n")
+	} else {
+		sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its up-to-20-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries (trend_continuation): a truly quiet bar (ratio < 0.6) while price pulls back toward EMA20 is the healthy shape of a pullback (0 pts, no penalty) — do NOT treat it as a failed condition and do NOT halve size for it; constructive right-side advance near EMA20 (1.0 <= ratio < 1.5 with dist_to_ema20 <= +0.5 ATR) or rising expansion (ratio >= 1.5) earns +5 pts; weak stagnant churn (0.6 <= ratio < 1.0) is a soft fail (-5 pts). A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries (strong_breakout): a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5) (+5 pts); constructive participation (1.0 <= ratio < 1.5) earns +3 pts (no soft fail, though NOT breakout confirmation — see rule 4 when extended); weak churn (0.6 <= ratio < 1.0) or a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail (-5 pts). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
+		chasingEnforcement := "Do not submit such chasing opens."
+		if riskControl.P43HardGates {
+			chasingEnforcement = "The kernel rejects such opens outright; do not submit them."
+		}
+		sb.WriteString(fmt.Sprintf("4. Chasing guard (HARD): if the volume ratio is between 1.0 and 1.5 AND price is extended above EMA20 (dist_to_ema20 > +0.5 ATR, or the last completed bar closed green pushing farther away from EMA20), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime (31%% positive at both 1h and 4h). %s Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n", chasingEnforcement))
 	}
-	sb.WriteString(fmt.Sprintf("4. Chasing guard (HARD): if the volume ratio is between 1.0 and 1.5 AND price is extended above EMA20 (dist_to_ema20 > +0.5 ATR, or the last completed bar closed green pushing farther away from EMA20), you are chasing an active push, not entering a pullback — in this system's own matured candidate data that configuration has the worst forward record of any volume regime (31%% positive at both 1h and 4h). %s Wait for the pullback or skip the trade. For EVERY open, your <reasoning> must state: (a) the volume regime (quiet < 0.6 / normal 0.6-1.0 / chasing 1.0-1.5 / expanding >= 1.5), (b) what that regime means for the playbook you are using, and (c) the size treatment that follows from it. An open whose reasoning lacks (a)-(c) is an audit failure.\n", chasingEnforcement))
 	sb.WriteString("5. Stop placement order: (a) find the structural invalidation point (beyond the swing point), (b) place the stop there, (c) compute R:R from THAT stop. Never move a stop inward to make R:R pass — if R:R fails at the structural stop, the correct decision is to wait for a deeper pullback or a better entry, not a tighter stop.\n")
 	// P42.1: the conditional items use a running counter (enabling
 	// only one guard must not print a gapped list like 1,2,3,4,7)
@@ -217,7 +223,23 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		}
 		disciplineNo++
 	}
-	if riskControl.GuardPricingMode && riskControl.P43HardGates {
+	if isFunnelV2 {
+		if riskControl.GuardPricingMode {
+			if riskControl.MinRiskRewardRatio > 0 {
+				sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point and an R:R below %s are NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. If your R:R is below %s, your <reasoning> MUST state why this trade is still worth taking at that geometry; a sub-threshold open without that justification is an audit failure. Rule 5 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(riskControl.MinRiskRewardRatio), trimFloat(rrPricingHardFloor), trimFloat(riskControl.MinRiskRewardRatio)))
+			} else {
+				sb.WriteString(fmt.Sprintf("%d. PRICING MODE (kernel): a stop inside the swing point is NOT rejected — the kernel prices your position size by the STRUCTURAL risk distance (entry to the swing point, floored at the ATR distance when configured), so fitting a stop inward only shrinks your size. An R:R below %s is rejected outright. Rule 5 still applies in spirit: place the stop at the structural point when you can — pricing is a fallback, not a license to fit stops.\n", disciplineNo, trimFloat(rrPricingHardFloor)))
+			}
+			disciplineNo++
+		}
+		if riskControl.P43HardGates || riskControl.SymmetricShortGates {
+			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL KERNEL GATES (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED; funding must be known (fail-closed) with open_long REJECTED at funding_rate >= +0.05%% per 8h and open_short REJECTED at funding_rate <= -0.05%% per 8h.\n", disciplineNo))
+			disciplineNo++
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL BOARD GATE (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED.\n", disciplineNo))
+			disciplineNo++
+		}
+	} else if riskControl.GuardPricingMode && riskControl.P43HardGates {
 		// P43 (H7 reverted 2026-12-09): the H-gates H1-H6 and H8
 		// reject in code; H7 (structural stop / R:R) is NOT a hard
 		// gate — pricing mode governs it exactly as in P42.3.
@@ -243,14 +265,14 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		}
 		disciplineNo++
 	}
-	if riskControl.P43HardGates && !riskControl.GuardPricingMode {
+	if !isFunnelV2 && riskControl.P43HardGates && !riskControl.GuardPricingMode {
 		sb.WriteString(fmt.Sprintf("%d. P43 HARD GATES (kernel): every long open is validated in code against the H1-H6 and H8 entry rules using the Computed checks printed for the candidate — a violation is REJECTED. (H7 — structural stop and R:R — follows the structural-stop and R:R rules above, not the P43 gates.) Do not submit opens that fail any gated H-rule.\n", disciplineNo))
 		disciplineNo++
 		if riskControl.SymmetricShortGates {
 			sb.WriteString(fmt.Sprintf("%d. SYMMETRIC FUNDING & SHORT HARD GATES (G-S2 / G-S3, kernel): funding must be known (fail-closed) with open_long rejected at funding_rate >= +0.05%% and open_short rejected at funding_rate <= -0.05%% (G-S2); every open_short is ALSO validated in code against symmetric short H-rules using the printed Computed checks (G-S3: board hygiene H1-S, 4h_short_aligned = yes and 1h_short_aligned = yes requiring price < EMA20 < EMA50 H2-S, primary dist_to_ema20 in [-1.8, +0.8] ATR H3-S, 1h dist_to_ema20 >= -2.5 ATR and 1h RSI14 >= 22 H4-S, OI participation H5-S, short volume-chasing block [1.0, 1.5) when dist_to_ema20 < -0.5 ATR H6-S, extreme negative funding H8-S) — any violation is REJECTED.\n", disciplineNo))
 			disciplineNo++
 		}
-	} else if !riskControl.P43HardGates && riskControl.SymmetricShortGates {
+	} else if !isFunnelV2 && !riskControl.P43HardGates && riskControl.SymmetricShortGates {
 		sb.WriteString(fmt.Sprintf("%d. SYMMETRIC FUNDING GATE (G-S2, kernel): funding must be known (fail-closed); open_long is REJECTED when funding_rate >= +0.05%% and open_short is REJECTED when funding_rate <= -0.05%%.\n", disciplineNo))
 		disciplineNo++
 	}
@@ -851,7 +873,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	}
 
 	candidateHeaderCount := len(ctx.MarketDataMap)
-	if e.config != nil && e.config.CoinSource.AI500FunnelEnabled {
+	if e.config != nil && (e.config.CoinSource.AI500FunnelEnabled || e.config.CoinSource.IsAI500FunnelMode()) {
 		candidateHeaderCount = 0
 		for _, coin := range ctx.CandidateCoins {
 			if positionSymbols[market.Normalize(coin.Symbol)] {
@@ -899,10 +921,10 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		// in ATR, swing points, volume ratio) — the model cites these
 		// instead of hand-computing them.
 		checks := computePrimaryChecks(marketData, resolvePrimaryTimeframe(e.config.Indicators.Klines))
-		if e.config != nil && e.config.CoinSource.AI500FunnelEnabled {
+		if e.config != nil && (e.config.CoinSource.AI500FunnelEnabled || e.config.CoinSource.IsAI500FunnelMode()) {
 			populateFunnelRoomCheck(marketData, checks, coin.BoardSide)
 		}
-		if line := formatComputedChecks(checks, e.config != nil && e.config.RiskControl.SymmetricShortGates); line != "" {
+		if line := formatComputedChecks(checks, e.config != nil && (e.config.RiskControl.SymmetricShortGates || e.config.CoinSource.IsAI500FunnelMode())); line != "" {
 			sb.WriteString(line)
 		}
 		if e.config != nil && e.config.CoinSource.EnableMicrostructureContext {

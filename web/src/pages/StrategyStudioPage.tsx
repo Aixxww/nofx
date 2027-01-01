@@ -48,6 +48,17 @@ import {
   type RiskWarning,
 } from '../lib/riskWarnings'
 import { t as translate, type Language } from '../i18n/translations'
+import {
+  FUNNEL_POOL_DEPTH_AUTO,
+  FUNNEL_POOL_DEPTH_OPTIONS,
+  hasNoFunnelSide,
+  passThroughFunnelFields,
+  poolDepthPatch,
+  regimeGatePatch,
+  resolveFunnelSettings,
+  selectionModePatch,
+  sideModePatch,
+} from '../lib/ai500Funnel'
 import type { MarketSymbol } from '../lib/api/data'
 import { buildDashboardPath, ROUTES } from '../router/paths'
 
@@ -436,6 +447,8 @@ function defaultCoinSource(
     ai500_exclude_top_gainer: source?.ai500_exclude_top_gainer,
     ai500_tiered: source?.ai500_tiered,
     ai500_min_oi_value_usd: source?.ai500_min_oi_value_usd,
+    // AI500 funnel keys pass through untouched (same no-data-loss rule).
+    ...passThroughFunnelFields(source),
     use_oi_top: sourceType === 'oi_top',
     oi_top_limit: source?.oi_top_limit ?? 0,
     use_oi_low: sourceType === 'oi_low',
@@ -709,6 +722,9 @@ export function StrategyStudioPage() {
       : 'hyper_main'
   const isBoardSource =
     sourceType === 'ai500' || sourceType === 'oi_top' || sourceType === 'oi_low'
+  // AI500 funnel: effective settings with absent-key defaults applied.
+  const funnelSettings = resolveFunnelSettings(coinSource)
+  const funnelMode = sourceType === 'ai500' && funnelSettings.mode === 'funnel'
   const boardLimitField =
     sourceType === 'ai500'
       ? 'ai500_limit'
@@ -2224,6 +2240,240 @@ export function StrategyStudioPage() {
                     </p>
 
                     <div className="mb-2 text-xs font-medium text-nofx-text-muted">
+                      {text(language, '选币方式', 'Selection mode')}
+                    </div>
+                    <div
+                      className="mb-4 grid gap-3 sm:grid-cols-2"
+                      data-testid="ai500-selection-mode"
+                    >
+                      {(
+                        [
+                          {
+                            value: 'legacy',
+                            zh: '旧版 AI500 评分榜（默认）',
+                            en: 'Legacy AI500 score board (default)',
+                            zhDesc: '按加权综合分取 Top-N，支持下方的权重、方向与形态筛选。',
+                            enDesc: 'Top-N by weighted composite score, with the weight, direction and pattern settings below.',
+                          },
+                          {
+                            value: 'funnel',
+                            zh: 'Regime 漏斗（Stage 0/1/2）',
+                            en: 'Regime funnel (Stage 0/1/2)',
+                            zhDesc: 'Stage 0 按市场宽度判定 UP / DOWN / CHOP；Stage 1 多空走廊分池；Stage 2 每侧 5 道硬门；存活者按分数送入 LLM。',
+                            enDesc: 'Stage 0 classifies the regime (UP / DOWN / CHOP) from market breadth; Stage 1 builds long/short corridor pools; Stage 2 applies 5 hard gates per side; survivors go to the LLM by score.',
+                          },
+                        ] as const
+                      ).map((option) => {
+                        const active = funnelSettings.mode === option.value
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              patchCoinSource(
+                                selectionModePatch(option.value, coinSource)
+                              )
+                            }
+                            className={`rounded-lg border p-3 text-left transition ${
+                              active
+                                ? 'border-nofx-gold bg-nofx-gold/10'
+                                : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg hover:border-[rgba(25,36,52,0.24)]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="text-sm font-semibold text-nofx-text">
+                                {text(language, option.zh, option.en)}
+                              </div>
+                              {active ? (
+                                <Check className="h-4 w-4 shrink-0 text-nofx-gold" />
+                              ) : null}
+                            </div>
+                            <div className="mt-1.5 text-xs text-nofx-text-muted">
+                              {text(language, option.zhDesc, option.enDesc)}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    {funnelMode ? (
+                      <div
+                        className="mb-4 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg p-4"
+                        data-testid="ai500-funnel-settings"
+                      >
+                        <div className="mb-1 text-sm font-semibold text-nofx-text">
+                          {text(language, '漏斗设置', 'Funnel settings')}
+                        </div>
+                        <div className="mb-4 flex items-start gap-2 text-xs leading-snug text-amber-600">
+                          <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {text(
+                              language,
+                              '所有走廊与硬门阈值均未经验证（UNVALIDATED），需回放校准与影子期样本外检验后才能作为实盘依据。',
+                              'All corridor and gate thresholds are UNVALIDATED: they need replay calibration and out-of-sample shadow validation before being relied on live.'
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="mb-2 text-xs font-medium text-nofx-text-muted">
+                          {text(language, '多空方向', 'Long / short sides')}
+                        </div>
+                        <div
+                          className="mb-2 grid gap-3 sm:grid-cols-3"
+                          data-testid="ai500-funnel-sides"
+                        >
+                          {(
+                            [
+                              {
+                                value: 'mixed',
+                                zh: '多空混合（默认）',
+                                en: 'Long + short mixed (default)',
+                                zhDesc: '两侧各自建池、各自过门，送审时按分数合并排序。',
+                                enDesc: 'Each side builds its own pool and runs its own gates; survivors are merged by score for the LLM.',
+                              },
+                              {
+                                value: 'long_only',
+                                zh: '仅多头',
+                                en: 'Long only',
+                                zhDesc: '只运行多头走廊与多头硬门，空头侧不送审。',
+                                enDesc: 'Only the long corridor and long gates run; the short side is never sent to the LLM.',
+                              },
+                              {
+                                value: 'short_only',
+                                zh: '仅空头',
+                                en: 'Short only',
+                                zhDesc: '只运行空头走廊与空头硬门，多头侧不送审。',
+                                enDesc: 'Only the short corridor and short gates run; the long side is never sent to the LLM.',
+                              },
+                            ] as const
+                          ).map((option) => {
+                            const active =
+                              !hasNoFunnelSide(coinSource) &&
+                              funnelSettings.sideMode === option.value
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  patchCoinSource(sideModePatch(option.value))
+                                }
+                                className={`rounded-lg border p-3 text-left transition ${
+                                  active
+                                    ? 'border-nofx-gold bg-nofx-gold/10'
+                                    : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg hover:border-[rgba(25,36,52,0.24)]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="text-sm font-semibold text-nofx-text">
+                                    {text(language, option.zh, option.en)}
+                                  </div>
+                                  {active ? (
+                                    <Check className="h-4 w-4 shrink-0 text-nofx-gold" />
+                                  ) : null}
+                                </div>
+                                <div className="mt-1.5 text-xs text-nofx-text-muted">
+                                  {text(language, option.zhDesc, option.enDesc)}
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                        {hasNoFunnelSide(coinSource) ? (
+                          <div className="mb-2 flex items-start gap-2 text-xs leading-snug text-nofx-danger">
+                            <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              {text(
+                                language,
+                                '已保存的配置把多头与空头都关闭了，漏斗不会产出任何候选。请选择一种方向。',
+                                'The stored config disables both the long and the short side, so the funnel yields no candidates. Pick a side mode.'
+                              )}
+                            </span>
+                          </div>
+                        ) : null}
+                        <div className="mb-4" />
+
+                        <label className="mb-4 flex cursor-pointer items-center justify-between gap-4">
+                          <span>
+                            <span className="block text-sm text-nofx-text">
+                              {text(language, '市场状态门控（Regime gate）', 'Regime gating')}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                              {text(
+                                language,
+                                '开启（默认）：UP 只送审多头、DOWN 只送审空头、CHOP 两侧须有相对强弱且额度减半；逆势侧只做影子记账。关闭：regime 仍计算并写入日志，但不再关闭任何一侧。',
+                                'On (default): UP sends only longs, DOWN only shorts, CHOP requires relative strength on both sides with half quotas; the counter-trend side is shadow-logged only. Off: the regime is still computed and logged but never closes a side.'
+                              )}
+                            </span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            data-testid="ai500-funnel-regime-gate"
+                            checked={funnelSettings.regimeGate}
+                            onChange={(event) =>
+                              patchCoinSource(regimeGatePatch(event.target.checked))
+                            }
+                            className="shrink-0"
+                          />
+                        </label>
+
+                        <div className="mb-4 flex items-center justify-between gap-4">
+                          <span>
+                            <span className="block text-sm text-nofx-text">
+                              {text(language, '每侧入池深度', 'Pool depth per side')}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-nofx-text-muted">
+                              {text(
+                                language,
+                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：趋势侧 12、逆势侧 0（仅影子）、CHOP 每侧 6。',
+                                'Stage 1 pool cap per side. Auto = regime quota: trend side 12, counter-trend side 0 (shadow only), CHOP 6 per side.'
+                              )}
+                            </span>
+                          </span>
+                          <select
+                            data-testid="ai500-funnel-pool-depth"
+                            value={funnelSettings.poolDepth}
+                            onChange={(event) =>
+                              patchCoinSource(poolDepthPatch(event.target.value))
+                            }
+                            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-3 py-2 text-sm text-nofx-text"
+                          >
+                            <option value={FUNNEL_POOL_DEPTH_AUTO}>
+                              {text(language, '自动（按 regime）', 'Auto (by regime)')}
+                            </option>
+                            {withCurrentValue(
+                              [...FUNNEL_POOL_DEPTH_OPTIONS],
+                              funnelSettings.poolDepth || undefined
+                            ).map((value) => (
+                              <option key={value} value={value}>
+                                {value}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <p className="text-[11px] leading-snug text-nofx-text-muted">
+                          {text(
+                            language,
+                            '影子记账：每轮的 regime、两侧入池名单与各硬门否决原因都会写入决策日志（包括被 regime 关掉的一侧），供回放与影子期验证。送审数为 0 时本轮跳过 LLM。',
+                            'Shadow logging: every cycle records the regime, both sides’ pool picks and each gate rejection reason in the decision log (including the side closed by the regime) for replay and shadow validation. Zero survivors skips the LLM for that cycle.'
+                          )}
+                        </p>
+                      </div>
+                    ) : null}
+
+                    {funnelMode ? (
+                      <p className="mb-4 text-[11px] leading-snug text-nofx-text-muted">
+                        {text(
+                          language,
+                          '漏斗模式下，旧版的评分权重、方向信号、形态筛选与分层分位不参与选币；已保存的值保留，切回旧版即恢复。',
+                          'In funnel mode the legacy scoring weights, direction, pattern screens and tiered percentiles are not used; stored values are kept and come back when you switch to legacy.'
+                        )}
+                      </p>
+                    ) : (
+                    <>
+                    <div className="mb-2 text-xs font-medium text-nofx-text-muted">
                       {text(language, '评分权重（留空 = 默认）', 'Scoring weights (blank = default)')}
                     </div>
                     <div className="mb-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -2497,6 +2747,8 @@ export function StrategyStudioPage() {
                         className="shrink-0"
                       />
                     </label>
+                    </>
+                    )}
 
                     <div className="mt-4 flex items-center justify-between gap-4">
                       <span>

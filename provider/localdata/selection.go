@@ -126,6 +126,17 @@ type SelectionParams struct {
 	// and CoinFlow CVD divergence filter). Default false = exact
 	// pre-P46 behavior.
 	FunnelMode bool
+
+	// FunnelV2Mode enables the revised AI500 Stage 0 (breadth regime) +
+	// Stage 1 (directional long/short corridors, ReachScore ranking,
+	// hysteresis & cooldowns) per AI500-FUNNEL-OPUS-REVIEW-0101 §5.
+	// Default false = legacy behavior. All thresholds [UNVALIDATED].
+	FunnelV2Mode       bool
+	FunnelLongEnabled  bool
+	FunnelShortEnabled bool
+	FunnelRegimeGate   bool
+	FunnelPoolDepth    int      // per-side Stage 1 depth; 0 = auto by regime (12 trend, 6 CHOP)
+	ExcludedSymbols    []string // pre-excluded symbols so Stage 1 slots fill with tradable coins
 }
 
 // DefaultMinOIValueUSD is the OI value floor applied when a strategy
@@ -166,7 +177,7 @@ func (p SelectionParams) EffectiveMinOIValueUSD() float64 {
 	if p.MinOIValueUSD > 0 {
 		return p.MinOIValueUSD
 	}
-	if p.FunnelMode {
+	if p.FunnelMode || p.FunnelV2Mode {
 		return FunnelDefaultMinOIValueUSD
 	}
 	return DefaultMinOIValueUSD
@@ -179,7 +190,7 @@ func (p SelectionParams) IsDefault() bool {
 	return p.Weights == nil &&
 		(p.Direction == "" || p.Direction == DirectionBoth) &&
 		len(p.IncludePatterns) == 0 && !p.ExcludeOverheated && !p.ExcludeTopGainer && !p.Tiered &&
-		p.MinOIValueUSD == 0 && !p.FunnelMode
+		p.MinOIValueUSD == 0 && !p.FunnelMode && !p.FunnelV2Mode
 }
 
 func (p SelectionParams) weights() ScoreWeights {
@@ -197,6 +208,22 @@ type SelectedCoin struct {
 	Score  float64
 	Tags   []string // matched pattern tags, in IncludePatterns order, overheated last
 	Side   string   // "long" | "short"
+
+	// Revised AI500 funnel (Stage 0+1) facts passed downstream to Stage 2
+	// gates and decision-log metadata. Populated only when FunnelV2Mode=true.
+	Archetype       string
+	Regime          string
+	RegimeDetail    string
+	Mom24hPct       float64
+	Mom4hPct        *float64
+	Mom1hPct        *float64
+	Amp24Pct        float64
+	CLV24h          *float64
+	Funding8hEquiv  float64
+	TakerBuyShare1h *float64
+	VolAccel1h      *float64
+	LSDivergence    *float64
+	NetFlow1hUSD    *float64
 }
 
 // rankedCoin is the internal scored candidate before direction handling.
@@ -568,6 +595,16 @@ const maxAI500SnapshotAge = 15 * time.Minute
 func (p *Provider) SelectAI500Coins(params SelectionParams, limit int) ([]SelectedCoin, error) {
 	if p.repo == nil {
 		return []SelectedCoin{}, nil
+	}
+	if params.FunnelV2Mode {
+		rep, err := p.SelectAI500Funnel(params)
+		if err != nil {
+			return nil, err
+		}
+		if rep == nil || len(rep.LiveCoins) == 0 {
+			return []SelectedCoin{}, nil
+		}
+		return rep.LiveCoins, nil
 	}
 	latest, err := p.repo.LatestSnapshots()
 	if err != nil {

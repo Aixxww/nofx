@@ -133,11 +133,19 @@ func (e *StrategyEngine) appendShadowSupplementCandidates(candidates []Candidate
 		return candidates
 	}
 	maxSlots := cs.EffectiveShadowSupplementMaxSlots()
-	if maxSlots <= 0 || len(candidates) >= store.MaxCandidateCoins {
+	if maxSlots <= 0 {
 		return candidates
 	}
-	if rem := store.MaxCandidateCoins - len(candidates); rem < maxSlots {
-		maxSlots = rem
+	// When AI500 funnel mode (Stage 1 -> Stage 2) is active, candidates holds
+	// up to 12-24 coarse Stage 1 coins that applyAI500Stage2Funnel subsequently
+	// trims to <= 2..4 (and caps overall at store.MaxCandidateCoins).
+	if !cs.IsAI500FunnelMode() {
+		if len(candidates) >= store.MaxCandidateCoins {
+			return candidates
+		}
+		if rem := store.MaxCandidateCoins - len(candidates); rem < maxSlots {
+			maxSlots = rem
+		}
 	}
 
 	buckets := cs.EffectiveShadowSupplementBuckets()
@@ -172,7 +180,7 @@ func (e *StrategyEngine) appendShadowSupplementCandidates(candidates []Candidate
 	out := candidates
 	added := 0
 	for _, sig := range signals {
-		if added >= maxSlots || len(out) >= store.MaxCandidateCoins {
+		if added >= maxSlots || (!cs.IsAI500FunnelMode() && len(out) >= store.MaxCandidateCoins) {
 			break
 		}
 		bucketID := strings.ToLower(strings.TrimSpace(sig.BucketID))

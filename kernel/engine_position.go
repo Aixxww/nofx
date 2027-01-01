@@ -98,6 +98,7 @@ type decisionGateParams struct {
 	// Multi-route & symmetric short kernel gates (MULTI-ROUTE-DESIGN.md §5.2,
 	// all opt-in, default false = exact 3bcfc139 behavior).
 	symmetricShortGates bool
+	ai500FunnelV2       bool
 	routeMode           bool
 	routeCandidates     []RouteSignal
 	routeCandidateOf    func(symbol string) (*RouteSignal, bool)
@@ -636,10 +637,14 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 		}
 
 		// P43 hard gates (H1-H8). Bypassed when routeCand != nil (§5.2 G-S3).
-		// When symmetric_short_gates is enabled alongside p43_hard_gates on
-		// discretionary opens (route == nil), validateP43ShortGates mirrors
-		// the Playbook-B long gates for open_short.
-		if gates.p43HardGates && !gates.p47H1Mode && !gates.routeMode {
+		// When revised AI500 funnel (selection_mode="funnel") is active, Stage 2
+		// already enforced L1..L5 / S1..S5 pre-LLM; post-LLM enforces board-side
+		// consistency and Opus §5.2 funding safety without contradicting L1/L3/S1.
+		if gates.ai500FunnelV2 && !gates.p47H1Mode && !gates.routeMode {
+			if err := validateFunnelV2PostLLMGates(d, gates); err != nil {
+				return err
+			}
+		} else if gates.p43HardGates && !gates.p47H1Mode && !gates.routeMode {
 			if d.Action == "open_long" {
 				if err := validateP43LongGates(d, gates); err != nil {
 					return err

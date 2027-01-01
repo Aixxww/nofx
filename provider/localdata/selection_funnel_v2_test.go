@@ -1,0 +1,525 @@
+package localdata
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"nofx/store"
+)
+
+type funnelTestRepo struct {
+	latest    []store.MarketSnapshot
+	batches   [][]store.MarketSnapshot
+	flowBatch map[string][]store.FlowStatsSnapshot
+	kv        map[string]string
+}
+
+func (r *funnelTestRepo) LatestSnapshots() ([]store.MarketSnapshot, error) {
+	return r.latest, nil
+}
+
+func (r *funnelTestRepo) SnapshotsNear(t time.Time) ([]store.MarketSnapshot, error) {
+	// Intentionally mimic store.SnapshotsNear (which can fall back to earliest/future batch)
+	// when SnapshotsAsOf is not used, while causal interface below tests SnapshotsAsOf.
+	var best []store.MarketSnapshot
+	var bestAt time.Time
+	for _, b := range r.batches {
+		if len(b) == 0 {
+			continue
+		}
+		bt := batchTime(b)
+		if !bt.After(t) && (best == nil || bt.After(bestAt)) {
+			best = b
+			bestAt = bt
+		}
+	}
+	if best == nil && len(r.batches) > 0 {
+		return r.batches[0], nil
+	}
+	return best, nil
+}
+
+func (r *funnelTestRepo) SnapshotsAsOf(t time.Time, maxStale time.Duration) ([]store.MarketSnapshot, error) {
+	var best []store.MarketSnapshot
+	var bestAt time.Time
+	for _, b := range r.batches {
+		if len(b) == 0 {
+			continue
+		}
+		bt := batchTime(b)
+		if bt.After(t) {
+			continue
+		}
+		if maxStale > 0 && t.Sub(bt) > maxStale {
+			continue
+		}
+		if best == nil || bt.After(bestAt) {
+			best = b
+			bestAt = bt
+		}
+	}
+	return best, nil
+}
+
+func (r *funnelTestRepo) LatestPool() ([]store.AI500PoolEntry, error) { return nil, nil }
+func (r *funnelTestRepo) FlowStatsSince(string, string, time.Time) ([]store.FlowStatsSnapshot, error) {
+	return nil, nil
+}
+func (r *funnelTestRepo) FlowStatsWindowBatch(_ string, symbols []string, since, until time.Time) (map[string][]store.FlowStatsSnapshot, error) {
+	out := make(map[string][]store.FlowStatsSnapshot)
+	for _, s := range symbols {
+		for _, row := range r.flowBatch[s] {
+			// Repository window query may return rows up to until; caller must also enforce ts <= roundAt.
+			if row.Ts >= since.Unix() && row.Ts <= until.Unix()+600 {
+				out[s] = append(out[s], row)
+			}
+		}
+	}
+	return out, nil
+}
+func (r *funnelTestRepo) GetSystemConfig(key string) (string, error) {
+	if r.kv == nil {
+		return "", nil
+	}
+	return r.kv[key], nil
+}
+func (r *funnelTestRepo) SetSystemConfig(key, value string) error {
+	if r.kv == nil {
+		r.kv = make(map[string]string)
+	}
+	r.kv[key] = value
+	return nil
+}
+
+func f64p(v float64) *float64 { return &v }
+
+func makeFunnelSnap(sym string, last, mom24, qv, oiUSD, ampPct, clv, funding float64) SymbolSnapshot {
+	// Derive LowPrice & HighPrice so (High-Low)/Last*100 == ampPct and (Last-Low)/(High-Low) == clv.
+	span := last * (ampPct / 100.0)
+	low := last - clv*span
+	high := low + span
+	var oiPtr, oiValPtr *float64
+	if oiUSD > 0 {
+		oi := oiUSD / last
+		oiPtr = &oi
+		oiValPtr = f64p(oiUSD)
+	}
+	return SymbolSnapshot{
+		Symbol:          sym,
+		LastPrice:       last,
+		MarkPrice:       last,
+		PriceChangePct:  mom24,
+		QuoteVolume:     qv,
+		HighPrice:       high,
+		LowPrice:        low,
+		FundingRate:     funding,
+		OpenInterest:    oiPtr,
+		OpenInterestVal: oiValPtr,
+	}
+}
+
+func TestStage0Regime_BreadthAndHysteresis(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	var snaps []SymbolSnapshot
+	m1 := make(map[string]float64)
+	m4 := make(map[string]float64)
+
+	// 10 symbols >= $5M: 8 positive 4h (+2.0%), 2 negative (-1.0%) -> B4=0.80, M4=+2.0, B1=0.70 -> UP.
+	for i := 0; i < 10; i++ {
+		sym := fmt.Sprintf("COIN%02dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 5, 6_000_000, 9_000_000, 12, 0.70, 0.0001))
+		if i < 8 {
+			m4[sym] = 2.0
+		} else {
+			m4[sym] = -1.0
+		}
+		if i < 7 {
+			m1[sym] = 0.6
+		} else {
+			m1[sym] = -0.3
+		}
+	}
+	// Thin <$5M coins must NOT pollute Stage 0 breadth even if crashing.
+	for i := 0; i < 10; i++ {
+		sym := fmt.Sprintf("THIN%02dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, -15, 2_000_000, 2_000_000, 15, 0.2, 0))
+		m4[sym] = -12.0
+		m1[sym] = -4.0
+	}
+
+	st := newFunnelV2State()
+	r1 := advanceStage0RegimeHysteresis(st, t0, ComputeStage0Regime(snaps, m1, m4, true))
+	if r1.Regime != FunnelRegimeUP || r1.EligibleCount != 10 {
+		t.Fatalf("expected UP with 10 eligible $5M coins, got %+v", r1)
+	}
+
+	// Dip B4 to 0.60 (6/10 positive, M4 > 0): exit band [0.60, 0.65) must HOLD UP without switching.
+	m4[fmt.Sprintf("COIN%02dUSDT", 6)] = -0.5
+	m4[fmt.Sprintf("COIN%02dUSDT", 7)] = -0.5
+	r2 := advanceStage0RegimeHysteresis(st, t0.Add(5*time.Minute), ComputeStage0Regime(snaps, m1, m4, true))
+	if r2.Regime != FunnelRegimeUP {
+		t.Fatalf("expected UP held at B4=0.60 exit band, got %+v", r2)
+	}
+
+	// Drop B4 to 0.50 (CHOP): 1st cycle stays UP (2-cycle debounce), 2nd consecutive cycle switches to CHOP.
+	m4[fmt.Sprintf("COIN%02dUSDT", 5)] = -0.5
+	r3 := advanceStage0RegimeHysteresis(st, t0.Add(10*time.Minute), ComputeStage0Regime(snaps, m1, m4, true))
+	if r3.Regime != FunnelRegimeUP {
+		t.Fatalf("1st CHOP cycle must debounce and remain UP, got %+v", r3)
+	}
+	r4 := advanceStage0RegimeHysteresis(st, t0.Add(15*time.Minute), ComputeStage0Regime(snaps, m1, m4, true))
+	if r4.Regime != FunnelRegimeCHOP {
+		t.Fatalf("2nd consecutive CHOP cycle must switch to CHOP, got %+v", r4)
+	}
+
+	// Cold-start missing 4h deltas degrades to CHOP with DegradedNo4hSnap=true.
+	rCold := ComputeStage0Regime(snaps, m1, nil, true)
+	if rCold.Regime != FunnelRegimeCHOP || !rCold.DegradedNo4hSnap {
+		t.Fatalf("expected cold-start CHOP + DegradedNo4hSnap, got %+v", rCold)
+	}
+}
+
+func TestStage1Corridors_LongShortArchetypesAndShadowQuotas(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	// Construct an UP regime universe (8 of 10 breadth coins positive 4h) PLUS specific test candidates.
+	var snaps []SymbolSnapshot
+	m1 := map[string]float64{}
+	m4 := map[string]float64{}
+
+	// 3 huge pumps (+40..+45%) to occupy top-3 gainers (must be excluded from LongPool).
+	for i, sym := range []string{"PUMP1USDT", "PUMP2USDT", "PUMP3USDT"} {
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 40+float64(i), 25_000_000, 15_000_000, 35, 0.90, 0.0001))
+		m4[sym] = 12.0
+		m1[sym] = 2.0
+	}
+	// Valid UP-regime longs:
+	// - BREAKHIGHUSDT: CLV=0.96 (allowed in UP because UP removes 0.92 CLV ceiling!)
+	// - HEALTHYLONGUSDT: CLV=0.72, Nil OI (#81+ rank exemption in Stage 1), good amp=14% (ReachScore=1)
+	snaps = append(snaps,
+		makeFunnelSnap("BREAKHIGHUSDT", 10, 12.0, 20_000_000, 12_000_000, 15.0, 0.96, 0.0002),
+		makeFunnelSnap("HEALTHYLONGUSDT", 10, 8.0, 15_000_000, 0 /*nil OI*/, 14.0, 0.72, 0.0001),
+		// Bad longs: high funding (+0.06%), low turnover (QV=10M, OI=50M -> 0.20 < 0.30), flow trap (TBR=0.40)
+		makeFunnelSnap("CROWDEDFUNDUSDT", 10, 8.0, 18_000_000, 12_000_000, 14.0, 0.70, 0.0006),
+		makeFunnelSnap("ZOMBIEOIUSDT", 10, 8.0, 10_000_000, 50_000_000, 14.0, 0.70, 0.0001),
+		makeFunnelSnap("FLOWTRAPUSDT", 10, 8.0, 18_000_000, 12_000_000, 14.0, 0.70, 0.0001),
+	)
+	for _, sym := range []string{"BREAKHIGHUSDT", "HEALTHYLONGUSDT", "CROWDEDFUNDUSDT", "ZOMBIEOIUSDT", "FLOWTRAPUSDT"} {
+		m4[sym] = 4.5
+		m1[sym] = 1.2
+	}
+
+	// Counter-trend short in UP regime (must be closed from LiveCoins when regime_gate=true,
+	// YET recorded in ShadowShortPool and ShadowClosedCoins per Opus §2.3 D7!).
+	// Note mom24 = +2.0% (> 0, turning down early: mom4h = -3.5%, rel4h << -1.0, CLV = 0.25):
+	// verifies deletion of the old negative-mom24 requirement!
+	snaps = append(snaps, makeFunnelSnap("EARLYTURNSHORTUSDT", 10, 2.0, 16_000_000, 10_000_000, 12.0, 0.25, 0.0001))
+	m4["EARLYTURNSHORTUSDT"] = -3.5
+	m1["EARLYTURNSHORTUSDT"] = -0.8
+
+	flow := map[string]*FunnelV2FlowFacts{
+		"FLOWTRAPUSDT": {TakerBuyShare1h: f64p(0.40)},
+	}
+
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+	}
+	rep := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, params, nil)
+	if rep.Stage0.Regime != FunnelRegimeUP {
+		t.Fatalf("expected UP regime, got %+v", rep.Stage0)
+	}
+	if rep.LongDepth != 12 || rep.ShortDepth != 0 {
+		t.Fatalf("expected UP quotas (12, 0), got (%d, %d)", rep.LongDepth, rep.ShortDepth)
+	}
+
+	gotLive := map[string]string{}
+	for _, c := range rep.LiveCoins {
+		gotLive[c.Symbol] = c.Side
+	}
+	if gotLive["BREAKHIGHUSDT"] != "long" || gotLive["HEALTHYLONGUSDT"] != "long" || len(rep.LiveCoins) != 2 {
+		t.Fatalf("expected exactly BREAKHIGHUSDT & HEALTHYLONGUSDT live longs, got %+v", rep.LiveCoins)
+	}
+	for _, bad := range []string{"PUMP1USDT", "CROWDEDFUNDUSDT", "ZOMBIEOIUSDT", "FLOWTRAPUSDT", "EARLYTURNSHORTUSDT"} {
+		if _, ok := gotLive[bad]; ok {
+			t.Fatalf("expected %s excluded from live pool in UP regime", bad)
+		}
+	}
+	if len(rep.ShadowShortPool) != 1 || rep.ShadowShortPool[0].Symbol != "EARLYTURNSHORTUSDT" || rep.ShadowShortPool[0].Archetype != PatternShortDowntrend {
+		t.Fatalf("expected EARLYTURNSHORTUSDT recorded in ShadowShortPool as short_downtrend, got %+v", rep.ShadowShortPool)
+	}
+	if len(rep.ShadowClosedCoins) != 1 || rep.ShadowClosedCoins[0].Reason != "funnel_regime_closed_UP" {
+		t.Fatalf("expected ShadowClosedCoins reason funnel_regime_closed_UP, got %+v", rep.ShadowClosedCoins)
+	}
+
+	// Turn regime_gate OFF: mixed mode merges live longs and live shorts by score!
+	params.FunnelRegimeGate = false
+	repUngated := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, params, nil)
+	if len(repUngated.LiveCoins) != 3 {
+		t.Fatalf("expected 3 merged live coins (2L + 1S) when regime_gate=false, got %+v", repUngated.LiveCoins)
+	}
+	for i := 1; i < len(repUngated.LiveCoins); i++ {
+		if repUngated.LiveCoins[i].Score > repUngated.LiveCoins[i-1].Score {
+			t.Fatalf("expected mixed LiveCoins sorted by Score descending: %+v", repUngated.LiveCoins)
+		}
+	}
+}
+
+func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 16, 0, 0, 0, time.UTC)
+	var snaps []SymbolSnapshot
+	m1 := map[string]float64{}
+	m4 := map[string]float64{}
+
+	// 8 bearish breadth coins -> DOWN regime (B4 <= 0.35, B1 <= 0.50, M4 <= -0.8).
+	// Include:
+	// - NEWLOWUSDT: CLV = 0.01 (making fresh 24h lows — allowed in DOWN because 0.10 CLV floor was deleted!)
+	// - 4 distribution shorts (mom24 >= +8%, mom4h <= -1.5%, CLV <= 0.75) -> capped at <= 3 slots!
+	snaps = append(snaps, makeFunnelSnap("NEWLOWUSDT", 10, -8.0, 20_000_000, 12_000_000, 14.0, 0.01, 0.0000))
+	m4["NEWLOWUSDT"] = -5.0
+	m1["NEWLOWUSDT"] = -1.2
+
+	for i := 1; i <= 4; i++ {
+		sym := fmt.Sprintf("DIST%dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 12.0+float64(i), 20_000_000, 12_000_000, 18.0, 0.60, 0.0001))
+		m4[sym] = -2.5 - float64(i)*0.2
+		m1[sym] = -1.0
+	}
+	for i := 1; i <= 5; i++ {
+		sym := fmt.Sprintf("BEAR%dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, -5.0, 15_000_000, 10_000_000, 12.0, 0.30, -0.0001))
+		m4[sym] = -2.0
+		m1[sym] = -0.5
+	}
+
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+	}
+	rep := SelectFunnelFromSnapshots(snaps, t0, m1, m4, nil, params, nil)
+	if rep.Stage0.Regime != FunnelRegimeDOWN {
+		t.Fatalf("expected DOWN regime, got %+v", rep.Stage0)
+	}
+	distCount := 0
+	foundNewLow := false
+	for _, c := range rep.LiveCoins {
+		if c.Side != "short" {
+			t.Fatalf("expected only shorts in DOWN regime with regime_gate=true, got %+v", c)
+		}
+		if c.Symbol == "NEWLOWUSDT" {
+			foundNewLow = true
+		}
+		if c.Archetype == PatternShortDistribution {
+			distCount++
+		}
+	}
+	if !foundNewLow {
+		t.Fatalf("expected fresh-low coin NEWLOWUSDT (CLV=0.01) admitted in DOWN regime")
+	}
+	if distCount != funnelV2ShortDistMaxSlots {
+		t.Fatalf("expected short_distribution capped at %d, got %d", funnelV2ShortDistMaxSlots, distCount)
+	}
+}
+
+func TestSelectAI500Funnel_CausalityAndCooldownPersistence(t *testing.T) {
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	mkBatch := func(ts time.Time, priceScale float64) []store.MarketSnapshot {
+		var rows []store.MarketSnapshot
+		for i := 0; i < 6; i++ {
+			sym := fmt.Sprintf("ALT%dUSDT", i)
+			p := 10.0 * priceScale
+			oi := 1_200_000.0
+			oiv := oi * p
+			rows = append(rows, store.MarketSnapshot{
+				Symbol:          sym,
+				LastPrice:       p,
+				MarkPrice:       p,
+				PriceChangePct:  8.0 + float64(i)*3.0, // ALT3..ALT5 are top-3 gainers; ALT0..ALT2 in corridor
+				QuoteVolume:     20_000_000,
+				HighPrice:       p * 1.04,
+				LowPrice:        p * 0.90, // amp=14%, CLV = 0.10/0.14 = 0.714
+				FundingRate:     0.0001,
+				OpenInterest:    &oi,
+				OpenInterestVal: &oiv,
+				CapturedAt:      ts,
+			})
+		}
+		return rows
+	}
+
+	batch4h := mkBatch(now.Add(-4*time.Hour), 0.95) // -> +5.26% 4h move
+	batch1h := mkBatch(now.Add(-1*time.Hour), 0.99) // -> +1.01% 1h move
+	batchNow := mkBatch(now, 1.00)
+	// Inject contaminated future snapshot (+5m) and future flow (+5m) trying to poison ALT0USDT!
+	batchFuture := mkBatch(now.Add(5*time.Minute), 2.50)
+
+	futureFlow := map[string][]store.FlowStatsSnapshot{}
+	for k := 0; k < 12; k++ {
+		ts := now.Add(-time.Duration(11-k) * 5 * time.Minute).Unix()
+		futureFlow["ALT0USDT"] = append(futureFlow["ALT0USDT"], store.FlowStatsSnapshot{
+			Exchange:            "binance",
+			Symbol:              "ALT0USDT",
+			Ts:                  ts,
+			BucketQuoteVolume:   f64p(100_000),
+			BucketTakerBuyQuote: f64p(55_000), // healthy 0.55 causal TBR
+		})
+	}
+	// Future poison row at now + 5m with 0 taker buy trying to drag TBR < 0.44: must be ignored!
+	futureFlow["ALT0USDT"] = append(futureFlow["ALT0USDT"], store.FlowStatsSnapshot{
+		Exchange:            "binance",
+		Symbol:              "ALT0USDT",
+		Ts:                  now.Add(5 * time.Minute).Unix(),
+		BucketQuoteVolume:   f64p(10_000_000),
+		BucketTakerBuyQuote: f64p(0),
+	})
+
+	repo := &funnelTestRepo{
+		latest:    batchNow,
+		batches:   [][]store.MarketSnapshot{batch4h, batch1h, batchNow, batchFuture},
+		flowBatch: futureFlow,
+		kv:        map[string]string{},
+	}
+	prov := NewProviderWithClock(repo, func() time.Time { return now })
+
+	// 1. Legacy mode must NOT write FunnelV2SystemConfigKey.
+	legacyCoins, err := prov.SelectAI500Coins(SelectionParams{}, 5)
+	if err != nil || len(legacyCoins) != 5 {
+		t.Fatalf("legacy SelectAI500Coins failed: %v (%d)", err, len(legacyCoins))
+	}
+	if _, wrote := repo.kv[FunnelV2SystemConfigKey]; wrote {
+		t.Fatalf("legacy mode must never write %s", FunnelV2SystemConfigKey)
+	}
+
+	// 2. Funnel mode: future rows ignored, ALT0USDT survives, state persisted.
+	fParams := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+	}
+	rep, err := prov.SelectAI500Funnel(fParams)
+	if err != nil {
+		t.Fatalf("SelectAI500Funnel error: %v", err)
+	}
+	if rep.Stage0.Regime != FunnelRegimeUP {
+		t.Fatalf("expected UP regime from causal -4h/-1h snapshots, got %+v", rep.Stage0)
+	}
+	foundAlt0 := false
+	for _, c := range rep.LiveCoins {
+		if c.Symbol == "ALT0USDT" {
+			foundAlt0 = true
+			if c.TakerBuyShare1h == nil || *c.TakerBuyShare1h < 0.54 {
+				t.Fatalf("future flow row leaked into TakerBuyShare1h: %v", c.TakerBuyShare1h)
+			}
+		}
+	}
+	if !foundAlt0 {
+		t.Fatalf("expected ALT0USDT in LiveCoins, got %+v", rep.LiveCoins)
+	}
+	if repo.kv[FunnelV2SystemConfigKey] == "" {
+		t.Fatalf("expected funnel hysteresis state persisted to system_config")
+	}
+
+	// 3. Record 3h post-stop cooldown on (ALT0USDT, long) -> blocked on next 5m round!
+	prov.RecordFunnelStopCooldown("ALT0USDT", "long", now)
+	now2 := now.Add(5 * time.Minute)
+	repo.latest = mkBatch(now2, 1.002)
+	repo.batches = append(repo.batches, repo.latest)
+	prov2 := NewProviderWithClock(repo, func() time.Time { return now2 })
+	rep2, err := prov2.SelectAI500Funnel(fParams)
+	if err != nil {
+		t.Fatalf("SelectAI500Funnel round 2 error: %v", err)
+	}
+	for _, c := range rep2.LiveCoins {
+		if c.Symbol == "ALT0USDT" {
+			t.Fatalf("ALT0USDT must be blocked by 3h post-stop cooldown, got %+v", rep2.LiveCoins)
+		}
+	}
+}
+
+func TestReachScoreAndStage1HysteresisFlipCooldown(t *testing.T) {
+	// 1. ReachScore trapezoid geometry (Opus §5.2).
+	if got := ReachScore(4.5); got != 0 {
+		t.Fatalf("ReachScore(4.5) = %v, want 0", got)
+	}
+	if got := ReachScore(6.5); got < 0.49 || got > 0.51 {
+		t.Fatalf("ReachScore(6.5) = %v, want 0.5", got)
+	}
+	if got := ReachScore(15.0); got != 1.0 {
+		t.Fatalf("ReachScore(15.0) = %v, want 1.0", got)
+	}
+	if got := ReachScore(37.5); got < 0.49 || got > 0.51 {
+		t.Fatalf("ReachScore(37.5) = %v, want 0.5", got)
+	}
+	if got := ReachScore(52.0); got != 0 {
+		t.Fatalf("ReachScore(52.0) = %v, want 0", got)
+	}
+
+	// 2. Incumbent min-tenure (3 cycles) + 1h flip-side cooldown (with short_distribution exemption).
+	t0 := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	st := newFunnelV2State()
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   false, // both sides active to test flip cooldown
+	}
+
+	// Round 1: INCUMBENTUSDT enters LongPool in CHOP (M4 = 0, mom4h = +2.5 >= +1.0 rel4h).
+	// Include 3 >35% top gainers (so INCUMBENTUSDT at +6% is not in top-3 gainers) + 3 negative coins so B4=0.50 -> CHOP.
+	snaps := []SymbolSnapshot{
+		makeFunnelSnap("INCUMBENTUSDT", 10, 6.0, 15_000_000, 10_000_000, 12.0, 0.70, 0.0001),
+		makeFunnelSnap("PUMP1USDT", 10, 41.0, 15_000_000, 10_000_000, 38.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP2USDT", 10, 42.0, 15_000_000, 10_000_000, 38.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP3USDT", 10, 43.0, 15_000_000, 10_000_000, 38.0, 0.90, 0.0001),
+		makeFunnelSnap("NEUTRAL1USDT", 10, -0.2, 15_000_000, 10_000_000, 10.0, 0.50, 0.0),
+		makeFunnelSnap("NEUTRAL2USDT", 10, -0.3, 15_000_000, 10_000_000, 10.0, 0.50, 0.0),
+		makeFunnelSnap("NEUTRAL3USDT", 10, -0.4, 15_000_000, 10_000_000, 10.0, 0.50, 0.0),
+		makeFunnelSnap("NEUTRAL4USDT", 10, -0.5, 15_000_000, 10_000_000, 10.0, 0.50, 0.0),
+	}
+	m1 := map[string]float64{
+		"INCUMBENTUSDT": 0.5, "PUMP1USDT": 2.0, "PUMP2USDT": 2.0, "PUMP3USDT": 2.0,
+		"NEUTRAL1USDT": -0.1, "NEUTRAL2USDT": -0.1, "NEUTRAL3USDT": -0.1, "NEUTRAL4USDT": -0.1,
+	}
+	m4 := map[string]float64{
+		"INCUMBENTUSDT": 2.5, "PUMP1USDT": 8.0, "PUMP2USDT": 8.0, "PUMP3USDT": 8.0,
+		"NEUTRAL1USDT": -0.2, "NEUTRAL2USDT": -0.2, "NEUTRAL3USDT": -0.2, "NEUTRAL4USDT": -0.2,
+	}
+
+	r1 := SelectFunnelFromSnapshots(snaps, t0, m1, m4, nil, params, st)
+	if len(r1.LiveCoins) != 1 || r1.LiveCoins[0].Symbol != "INCUMBENTUSDT" {
+		t.Fatalf("round 1 expected INCUMBENTUSDT admitted, got %+v", r1.LiveCoins)
+	}
+
+	// Round 2 (+5m): soft dip (mom4h drops to +0.3%, below holdPass +0.6%, while mom1h=-0.3% is NOT a hard safety reversal):
+	// Min-tenure (TenureCycles=1 < 3) must retain INCUMBENTUSDT!
+	m4["INCUMBENTUSDT"] = 0.3
+	m1["INCUMBENTUSDT"] = -0.3
+	r2 := SelectFunnelFromSnapshots(snaps, t0.Add(5*time.Minute), m1, m4, nil, params, st)
+	if len(r2.LiveCoins) != 1 || r2.LiveCoins[0].Symbol != "INCUMBENTUSDT" {
+		t.Fatalf("round 2 expected min-tenure buffer to retain INCUMBENTUSDT, got %+v", r2.LiveCoins)
+	}
+
+	// Round 3 (+10m): hard 1h reversal (mom1h = -2.5% < -2.0%) immediately evicts INCUMBENTUSDT from LongPool,
+	// recording ExitAt["INCUMBENTUSDT:long"] = t0+10m, AND 1h flip-side cooldown blocks immediate short_downtrend flip!
+	snaps[0] = makeFunnelSnap("INCUMBENTUSDT", 10, -3.0, 15_000_000, 10_000_000, 12.0, 0.25, 0.0000)
+	m4["INCUMBENTUSDT"] = -3.0
+	m1["INCUMBENTUSDT"] = -2.5
+	r3 := SelectFunnelFromSnapshots(snaps, t0.Add(10*time.Minute), m1, m4, nil, params, st)
+	for _, c := range r3.LiveCoins {
+		if c.Symbol == "INCUMBENTUSDT" {
+			t.Fatalf("round 3 expected hard reversal eviction + 1h flip cooldown block on short_downtrend, got %+v", r3.LiveCoins)
+		}
+	}
+
+	// After 65 minutes (> 1h flip cooldown), short_downtrend is allowed!
+	r4 := SelectFunnelFromSnapshots(snaps, t0.Add(75*time.Minute), m1, m4, nil, params, st)
+	if len(r4.LiveCoins) != 1 || r4.LiveCoins[0].Symbol != "INCUMBENTUSDT" || r4.LiveCoins[0].Side != "short" {
+		t.Fatalf("round 4 (+75m) expected INCUMBENTUSDT admitted on short side after 1h flip cooldown, got %+v", r4.LiveCoins)
+	}
+}

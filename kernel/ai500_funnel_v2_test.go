@@ -1,0 +1,670 @@
+package kernel
+
+import (
+	"strings"
+	"testing"
+
+	"nofx/market"
+	"nofx/provider/localdata"
+	"nofx/store"
+)
+
+func f64PtrK(v float64) *float64 { return &v }
+func boolPtrK(v bool) *bool      { return &v }
+
+// buildFunnelV2MarketData constructs a clean deterministic multi-timeframe
+// market.Data fixture for testing Stage 2 L1..L5 and S1..S5 gates.
+func buildFunnelV2MarketData(
+	sym string,
+	price float64,
+	ema20_15m, atr15m, vol15Last, vol15Recent3, vol15Prior20 float64,
+	bar15Green bool,
+	swingLo15, swingHi15 float64,
+	ema20_1h, ema50_1h, atr1h, rsi1h, lastClose1h float64,
+	ema20_4h, ema50_4h float64,
+	pivotBarrier4h float64, // >0 places a 5-bar fractal high (if >price) or low (if <price); 0 = unbounded
+	oi1h, oi4h *float64,
+	fundingRate float64,
+) *market.Data {
+	// 26 bars on 15m -> 25 completed + 1 forming.
+	bars15 := make([]market.KlineBar, 26)
+	for i := 0; i < 25; i++ {
+		vol := vol15Prior20
+		if i >= 21 && i <= 23 {
+			vol = vol15Recent3
+		} else if i == 24 {
+			vol = vol15Last
+		}
+		lo := price * 0.990
+		hi := price * 1.010
+		op, cl := price*0.998, price*1.003
+		if !bar15Green {
+			op, cl = price*1.003, price*0.996
+		}
+		bars15[i] = market.KlineBar{
+			Open: op, High: hi, Low: lo, Close: cl, Volume: vol,
+			QuoteVolume: 1_000_000, TakerBuyQuoteVolume: 540_000,
+		}
+	}
+	// Place clean 5-bar fractal swing low at index 18 and swing high at index 12.
+	if swingLo15 > 0 {
+		for k := 16; k <= 20; k++ {
+			bars15[k].Low = swingLo15 * 1.01
+		}
+		bars15[18].Low = swingLo15
+	}
+	if swingHi15 > 0 {
+		for k := 10; k <= 14; k++ {
+			bars15[k].High = swingHi15 * 0.99
+		}
+		bars15[12].High = swingHi15
+	}
+	// Forming 15m bar.
+	bars15[25] = market.KlineBar{Open: price, High: price * 1.002, Low: price * 0.998, Close: price, Volume: vol15Prior20}
+
+	// 50 bars on 1h -> 49 completed + 1 forming.
+	bars1h := make([]market.KlineBar, 50)
+	for i := 0; i < 49; i++ {
+		c := price
+		if i == 48 && lastClose1h > 0 {
+			c = lastClose1h
+		}
+		bars1h[i] = market.KlineBar{Open: c, High: c * 1.005, Low: c * 0.995, Close: c, Volume: 1000}
+	}
+	bars1h[49] = market.KlineBar{Open: price, High: price * 1.002, Low: price * 0.998, Close: price, Volume: 500}
+
+	// 26 bars on 4h -> 25 completed + 1 forming (>= 24 completed bars lookback).
+	// Monotone baseline so no accidental opposing 5-bar pivot exists unless pivotBarrier4h > 0.
+	bars4h := make([]market.KlineBar, 26)
+	for i := 0; i < 25; i++ {
+		// Flat equal highs at price*0.98 and lows at price*1.02? Keep highs < price for longs / lows > price for shorts when unbounded:
+		// Strict inequality hi > bars[i-1].High in nearestOpposingPivotHigh means equal highs produce ZERO pivots!
+		bars4h[i] = market.KlineBar{
+			Open: price, High: price * 1.005, Low: price * 0.995, Close: price, Volume: 5000,
+		}
+	}
+	if pivotBarrier4h > 0 {
+		if pivotBarrier4h >= price {
+			bars4h[12].High = pivotBarrier4h
+		} else {
+			bars4h[12].Low = pivotBarrier4h
+		}
+	}
+	bars4h[25] = market.KlineBar{Open: price, High: price * 1.001, Low: price * 0.999, Close: price, Volume: 1000}
+
+	var oi *market.OIData
+	if oi1h != nil || oi4h != nil {
+		oi = &market.OIData{
+			Latest:      1_500_000,
+			ChangePct1h: oi1h,
+			ChangePct4h: oi4h,
+		}
+	}
+
+	return &market.Data{
+		Symbol:           sym,
+		CurrentPrice:     price,
+		OpenInterest:     oi,
+		FundingRate:      fundingRate,
+		FundingRateKnown: true,
+		TimeframeData: map[string]*market.TimeframeSeriesData{
+			"15m": {
+				Timeframe:   "15m",
+				Klines:      bars15,
+				FullKlines:  bars15,
+				ATR14:       atr15m,
+				EMA20Values: []float64{ema20_15m},
+				EMA50Values: []float64{ema20_15m * 0.99},
+				RSI14Values: []float64{55},
+			},
+			"1h": {
+				Timeframe:   "1h",
+				Klines:      bars1h,
+				FullKlines:  bars1h,
+				ATR14:       atr1h,
+				EMA20Values: []float64{ema20_1h},
+				EMA50Values: []float64{ema50_1h},
+				RSI14Values: []float64{rsi1h},
+			},
+			"4h": {
+				Timeframe:   "4h",
+				Klines:      bars4h,
+				FullKlines:  bars4h,
+				ATR14:       atr1h * 2.0,
+				EMA20Values: []float64{ema20_4h},
+				EMA50Values: []float64{ema50_4h},
+				RSI14Values: []float64{55},
+			},
+		},
+	}
+}
+
+func calmBTCData() *market.Data {
+	return buildFunnelV2MarketData(
+		"BTCUSDT", 100000,
+		99800, 500, 100, 100, 100, true, 98000, 102000,
+		99500, 99000, 1000, 55, 100000,
+		99000, 98000, 0,
+		f64PtrK(0.5), f64PtrK(1.0), 0.0001,
+	)
+}
+
+func TestAI500FunnelV2_Stage2LongGates_L1ToL5(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelShortEnabled = boolPtrK(false)
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(false) // cap = 2 longs
+	engine := NewStrategyEngine(&cfg)
+
+	// 1. PASSLONG1USDT:
+	//    - L1: 1h pullback (price 100 < EMA20_1h 100.2 > EMA50_1h 98.5, Dist1hATR = -0.20 >= -0.35),
+	//      while 4h is NOT aligned (EMA20_4h 101 < EMA50_4h 103) -> proves 4h alignment is record-only!
+	//    - L2: VolRatio15m = 1.80 (>=1.5 -> +0.10 bonus), VolRatio1h_agg = 1.35 >= 0.80
+	//    - L3: DistATR15m = (100 - 96)/2 = +2.00 in [+0.2, +2.5], RSI1h = 68 <= 80
+	//    - L4: Dual-positive OI (+1.2%, +2.5%) in NON-crowded context (mom24=+8%, funding=+0.01%, CLV=0.70) -> PASSES!
+	//    - L5: SwingLow = 97.5 (StopPct = 2.5% in [1.5%, 5.0%]), 4h resistance at 104.0 (+4.0% >= 2.5%) -> PASSES!
+	passLong1 := buildFunnelV2MarketData(
+		"PASSLONG1USDT", 100.0,
+		96.0, 2.0, 180, 120, 100, true, 97.5, 105.0,
+		100.2, 98.5, 1.0, 68.0, 100.0,
+		101.0, 103.0, 104.0,
+		f64PtrK(1.2), f64PtrK(2.5), 0.0001,
+	)
+
+	// 2. FAILL2VOLUSDT: VolRatio15m = 0.45 < 0.60 -> fails L2.
+	failL2 := buildFunnelV2MarketData(
+		"FAILL2VOLUSDT", 100.0,
+		98.0, 2.0, 45, 95, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.0, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.5), f64PtrK(-0.2), 0.0001,
+	)
+
+	// 3. FAILL4CROWDUSDT: Dual-positive OI (+1.8%, +4.0%) WITH crowded mom24 = +18% (>= 15%) -> fails L4!
+	failL4 := buildFunnelV2MarketData(
+		"FAILL4CROWDUSDT", 100.0,
+		98.0, 2.0, 150, 120, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.0, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(1.8), f64PtrK(4.0), 0.0001,
+	)
+
+	// 4. FAILL5ROOMUSDT: 4h resistance at 101.8 (+1.8% < 2.5%) -> fails L5!
+	failL5 := buildFunnelV2MarketData(
+		"FAILL5ROOMUSDT", 100.0,
+		98.0, 2.0, 150, 120, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.0, 60.0, 100.0,
+		98.0, 97.0, 101.8,
+		f64PtrK(0.5), f64PtrK(-0.2), 0.0001,
+	)
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{
+				Symbol: "PASSLONG1USDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.70, Mom24hPct: 8.0, CLV24h: f64PtrK(0.70)},
+			},
+			{
+				Symbol: "FAILL2VOLUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.65, Mom24hPct: 6.0},
+			},
+			{
+				Symbol: "FAILL4CROWDUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.80, Mom24hPct: 18.0},
+			},
+			{
+				Symbol: "FAILL5ROOMUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.60, Mom24hPct: 6.0},
+			},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":         calmBTCData(),
+			"PASSLONG1USDT":   passLong1,
+			"FAILL2VOLUSDT":   failL2,
+			"FAILL4CROWDUSDT": failL4,
+			"FAILL5ROOMUSDT":  failL5,
+		},
+	}
+
+	applyAI500Stage2Funnel(ctx, engine)
+
+	if len(ctx.CandidateCoins) != 1 || ctx.CandidateCoins[0].Symbol != "PASSLONG1USDT" {
+		t.Fatalf("expected only PASSLONG1USDT to survive Stage 2, got %+v (drops=%+v)", ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.CandidateDrops["FAILL2VOLUSDT"] != FunnelDropL2Volume {
+		t.Fatalf("FAILL2VOLUSDT drop = %q, want %q", ctx.CandidateDrops["FAILL2VOLUSDT"], FunnelDropL2Volume)
+	}
+	if ctx.CandidateDrops["FAILL4CROWDUSDT"] != FunnelDropL4OI {
+		t.Fatalf("FAILL4CROWDUSDT drop = %q, want %q", ctx.CandidateDrops["FAILL4CROWDUSDT"], FunnelDropL4OI)
+	}
+	if ctx.CandidateDrops["FAILL5ROOMUSDT"] != FunnelDropL5Room {
+		t.Fatalf("FAILL5ROOMUSDT drop = %q, want %q", ctx.CandidateDrops["FAILL5ROOMUSDT"], FunnelDropL5Room)
+	}
+	// Verify PASSLONG1USDT received +0.10 (vol>=1.5) + 0.05 (tbr1h=0.54>=0.52) = +0.15 bonus -> 0.85!
+	s2m := ctx.FunnelStage2Meta["PASSLONG1USDT"]
+	if s2m.Stage2Score < 0.849 || s2m.Stage2Score > 0.851 {
+		t.Fatalf("expected Stage2Score = 0.85 (0.70 + 0.15), got %.4f (%+v)", s2m.Stage2Score, s2m)
+	}
+	// Verify uncensored 5-gate bitmask recorded even on rejected coins.
+	if !strings.Contains(ctx.FunnelStage2Meta["FAILL2VOLUSDT"].GateSummary, "L2:fail") ||
+		!strings.Contains(ctx.FunnelStage2Meta["FAILL2VOLUSDT"].GateSummary, "L5:pass") {
+		t.Fatalf("expected full uncensored L1..L5 bitmask on rejected coin, got %q", ctx.FunnelStage2Meta["FAILL2VOLUSDT"].GateSummary)
+	}
+}
+
+func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelShortEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(false) // mixed mode merges by Stage2Score!
+	// Match WIN risk_control settings to verify post-LLM compatibility.
+	cfg.RiskControl.P43HardGates = true
+	cfg.RiskControl.SymmetricShortGates = true
+	cfg.RiskControl.MinCodeConfidence = 75
+	cfg.RiskControl.RequireStructuralStop = true
+	cfg.RiskControl.GuardPricingMode = true
+	cfg.RiskControl.MaxRiskPerTradePct = 2.5
+	cfg.RiskControl.MinRiskRewardRatio = 1.25
+	engine := NewStrategyEngine(&cfg)
+
+	// 1. DISTSHORTUSDT: short_distribution (no 1h/4h EMA50 death cross yet: EMA20_1h 100.5 > EMA50_1h 99.0,
+	//    but last completed 15m close 99.6 < EMA20_15m 100.5 AND last completed 1h close 99.8 < EMA20_1h 100.5,
+	//    bearish 15m close, DistATR15m = -0.25 in [-1.2, +0.8], VolRatio15m = 0.90 [proves mid-vol hole is gone!],
+	//    dual-pos OI +1.5%/+3.0% -> +0.10 bonus, funding +0.01% >= 0 -> +0.05 bonus -> Stage2Score = 0.78 + 0.15 = 0.93!).
+	distShort := buildFunnelV2MarketData(
+		"DISTSHORTUSDT", 100.0,
+		100.5, 2.0, 90, 100, 100, false, 95.0, 102.5,
+		100.5, 99.0, 1.5, 48.0, 99.8,
+		101.0, 98.0, 0,
+		f64PtrK(1.5), f64PtrK(3.0), 0.0001,
+	)
+
+	// 2. CLIMAXSHORTUSDT: DistATR15m = (100 - 102.0)/2 = -1.00 < -0.80 AND VolRatio15m = 2.40 >= 2.0 -> fails S4!
+	climaxShort := buildFunnelV2MarketData(
+		"CLIMAXSHORTUSDT", 100.0,
+		102.0, 2.0, 240, 100, 100, false, 95.0, 102.5,
+		102.0, 104.0, 1.5, 38.0, 100.0,
+		103.0, 105.0, 0,
+		f64PtrK(1.0), f64PtrK(1.0), 0.0001,
+	)
+
+	// 3. DUALNEGOISHORTUSDT: OI1h = -0.5% < 0 && OI4h = -1.2% < 0 -> fails S3!
+	dualNegShort := buildFunnelV2MarketData(
+		"DUALNEGOISHORTUSDT", 100.0,
+		101.0, 2.0, 100, 100, 100, false, 95.0, 102.5,
+		102.0, 104.0, 1.5, 42.0, 100.0,
+		103.0, 105.0, 0,
+		f64PtrK(-0.5), f64PtrK(-1.2), 0.0001,
+	)
+
+	// 4. GOODLONGUSDT: Stage1Score = 0.72, VolRatio15m = 1.10 (no vol bonus), TBR=0.54 (+0.05) -> Stage2Score = 0.77.
+	goodLong := buildFunnelV2MarketData(
+		"GOODLONGUSDT", 100.0,
+		98.5, 2.0, 110, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 62.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+
+	ctx := &Context{
+		Account: AccountInfo{TotalEquity: 1000, AvailableBalance: 1000},
+		CandidateCoins: []CandidateCoin{
+			{
+				Symbol: "GOODLONGUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.72},
+			},
+			{
+				Symbol: "DISTSHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short",
+				PatternTags:  []string{localdata.PatternShortDistribution},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternShortDistribution, Stage1Score: 0.78},
+			},
+			{
+				Symbol: "CLIMAXSHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short",
+				PatternTags:  []string{localdata.PatternShortDowntrend},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.85},
+			},
+			{
+				Symbol: "DUALNEGOISHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short",
+				PatternTags:  []string{localdata.PatternShortDowntrend},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.80},
+			},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":            calmBTCData(),
+			"GOODLONGUSDT":       goodLong,
+			"DISTSHORTUSDT":      distShort,
+			"CLIMAXSHORTUSDT":    climaxShort,
+			"DUALNEGOISHORTUSDT": dualNegShort,
+		},
+	}
+
+	applyAI500Stage2Funnel(ctx, engine)
+
+	// Mixed mode merges by Stage2Score descending: DISTSHORTUSDT (0.93) ranks #1, GOODLONGUSDT (0.77) ranks #2!
+	if len(ctx.CandidateCoins) != 2 ||
+		ctx.CandidateCoins[0].Symbol != "DISTSHORTUSDT" || ctx.CandidateCoins[0].BoardSide != "short" ||
+		ctx.CandidateCoins[1].Symbol != "GOODLONGUSDT" || ctx.CandidateCoins[1].BoardSide != "long" {
+		t.Fatalf("expected mixed-mode score merge [DISTSHORTUSDT(short), GOODLONGUSDT(long)], got %+v (drops=%+v)",
+			ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.CandidateDrops["CLIMAXSHORTUSDT"] != FunnelDropS4Climax {
+		t.Fatalf("CLIMAXSHORTUSDT drop = %q, want %q", ctx.CandidateDrops["CLIMAXSHORTUSDT"], FunnelDropS4Climax)
+	}
+	if ctx.CandidateDrops["DUALNEGOISHORTUSDT"] != FunnelDropS3OI {
+		t.Fatalf("DUALNEGOISHORTUSDT drop = %q, want %q", ctx.CandidateDrops["DUALNEGOISHORTUSDT"], FunnelDropS3OI)
+	}
+
+	// Verify post-LLM validation with WIN's p43_hard_gates=true & min_code_confidence=75:
+	// - Valid open_short on DISTSHORTUSDT is ADMITTED (even without legacy ShortAligned4h/oversold_bounce)!
+	// - Cross-side open_long on DISTSHORTUSDT (BoardSide="short") is REJECTED!
+	gates := decisionGateParams{
+		minRiskRewardRatio:    1.25,
+		minPositionSize:       12,
+		minConfidence:         75,
+		minCodeConfidence:     75,
+		maxRiskPerTradePct:    2.5,
+		requireStructuralStop: true,
+		guardPricingMode:      true,
+		p43HardGates:          true,
+		symmetricShortGates:   true,
+		ai500FunnelV2:         true,
+		priceOf: func(sym string) (float64, bool) {
+			if d := ctx.MarketDataMap[sym]; d != nil {
+				return d.CurrentPrice, true
+			}
+			return 0, false
+		},
+		checksOf: func(sym string) *primaryChecks {
+			if d := ctx.MarketDataMap[sym]; d != nil {
+				return computePrimaryChecks(d, "15m")
+			}
+			return nil
+		},
+		candidateMetaOf: func(sym string) (candidateMeta, bool) {
+			for _, c := range ctx.CandidateCoins {
+				if c.Symbol == sym {
+					return candidateMeta{BoardSide: c.BoardSide, PatternTags: c.PatternTags}, true
+				}
+			}
+			return candidateMeta{}, false
+		},
+	}
+
+	validShort := Decision{
+		Symbol: "DISTSHORTUSDT", Action: "open_short", Leverage: 10,
+		PositionSizeUSD: 250, StopLoss: 102.6, TakeProfit: 96.5, Confidence: 82,
+	}
+	if err := validateDecision(&validShort, 1000, 20, 20, 5, 3, gates); err != nil {
+		t.Fatalf("expected valid funnel short_distribution open admitted post-LLM, got err: %v", err)
+	}
+
+	crossSideLong := Decision{
+		Symbol: "DISTSHORTUSDT", Action: "open_long", Leverage: 10,
+		PositionSizeUSD: 250, StopLoss: 97.4, TakeProfit: 103.5, Confidence: 82,
+	}
+	if err := validateDecision(&crossSideLong, 1000, 20, 20, 5, 3, gates); err == nil {
+		t.Fatalf("expected cross-side open_long on short-funnel candidate to be rejected")
+	}
+}
+
+func TestAI500FunnelV2_BTCFlashValveAndGateToggleBypass(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(false)
+	engine := NewStrategyEngine(&cfg)
+
+	btcDump := calmBTCData()
+	// Last completed 15m BTC bar dropped 900 pts vs ATR14=500 -> 1.8 ATR >= 1.5 ATR flash dump!
+	n := len(btcDump.TimeframeData["15m"].FullKlines)
+	btcDump.TimeframeData["15m"].FullKlines[n-2].Open = 100900
+	btcDump.TimeframeData["15m"].FullKlines[n-2].Close = 100000
+
+	longData := buildFunnelV2MarketData(
+		"ALTLONGUSDT", 100.0,
+		98.5, 2.0, 120, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.5), f64PtrK(-0.2), 0.0001,
+	)
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{{Symbol: "ALTLONGUSDT", BoardSide: "long", Sources: []string{"ai500"}}},
+		MarketDataMap:  map[string]*market.Data{"BTCUSDT": btcDump, "ALTLONGUSDT": longData},
+	}
+	applyAI500Stage2Funnel(ctx, engine)
+	if len(ctx.CandidateCoins) != 0 || ctx.CandidateDrops["ALTLONGUSDT"] != FunnelDropBTCFlashDump {
+		t.Fatalf("expected BTC flash dump to drop ALTLONGUSDT, got coins=%+v drops=%+v", ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+
+	// Now disable BTCFlashValve toggle via FunnelStage2Gates: candidate survives while GateSummary logs BTC:bypass!
+	cfg.CoinSource.FunnelStage2Gates = &store.FunnelStage2GateConfig{BTCFlashValve: boolPtrK(false)}
+	ctx2 := &Context{
+		CandidateCoins: []CandidateCoin{{Symbol: "ALTLONGUSDT", BoardSide: "long", Sources: []string{"ai500"}}},
+		MarketDataMap:  map[string]*market.Data{"BTCUSDT": btcDump, "ALTLONGUSDT": longData},
+	}
+	applyAI500Stage2Funnel(ctx2, engine)
+	if len(ctx2.CandidateCoins) != 1 || !strings.Contains(ctx2.FunnelStage2Meta["ALTLONGUSDT"].GateSummary, "BTC:bypass") {
+		t.Fatalf("expected BTC:bypass when BTCFlashValve=false, got coins=%+v meta=%+v", ctx2.CandidateCoins, ctx2.FunnelStage2Meta["ALTLONGUSDT"])
+	}
+}
+
+func TestAI500FunnelV2_OIBackstopPromptAlignmentAndRegimeQuotas(t *testing.T) {
+	// 1. Verify Stage 2 Prompt Caps across UP / DOWN / CHOP / Ungated Mixed / Single-side.
+	csGated := store.CoinSourceConfig{
+		SourceType:         "ai500",
+		UseAI500:           true,
+		SelectionMode:      "funnel",
+		FunnelLongEnabled:  boolPtrK(true),
+		FunnelShortEnabled: boolPtrK(true),
+		FunnelRegimeGate:   boolPtrK(true),
+	}
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 || merge {
+		t.Fatalf("UP gated caps = (%d,%d,%d,%v), want (2,0,2,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 0 || s != 2 || tot != 2 || merge {
+		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (0,2,2,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("CHOP gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
+	}
+	csUngatedMixed := csGated
+	csUngatedMixed.FunnelRegimeGate = boolPtrK(false)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csUngatedMixed, localdata.FunnelRegimeUP); tot != 4 || !merge || l != 4 || s != 4 {
+		t.Fatalf("ungated mixed caps = (%d,%d,%d,%v), want (4,4,4,true)", l, s, tot, merge)
+	}
+
+	// 2. Verify Stage 2 $8M OI backstop drops thin-OI (#81+ nil-OI exempted in Stage 1) coins,
+	//    and FullKlines fallback survives short prompt Klines slice (len=4 < 6).
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource = csUngatedMixed
+	cfg.RiskControl.P43HardGates = true
+	cfg.RiskControl.SymmetricShortGates = true
+	cfg.RiskControl.GuardPricingMode = true
+	engine := NewStrategyEngine(&cfg)
+
+	lowOI := buildFunnelV2MarketData(
+		"LOWOIUSDT", 100.0,
+		98.5, 2.0, 120, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.5), f64PtrK(-0.2), 0.0001,
+	)
+	lowOI.OpenInterest.Latest = 30_000 // 30,000 * $100 = $3M < $8M funnel floor!
+
+	shortPromptSliceLong := buildFunnelV2MarketData(
+		"SHORTPROMPTUSDT", 100.0,
+		98.5, 2.0, 120, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.5), f64PtrK(-0.2), 0.0001,
+	)
+	// Shrink printed Klines to 4 (< 6) while FullKlines retains 26 bars.
+	shortPromptSliceLong.TimeframeData["15m"].Klines = shortPromptSliceLong.TimeframeData["15m"].FullKlines[22:]
+
+	ctx := &Context{
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "LOWOIUSDT", BoardSide: "long", Sources: []string{"ai500"}},
+			{Symbol: "SHORTPROMPTUSDT", BoardSide: "long", Sources: []string{"ai500"}},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":         calmBTCData(),
+			"LOWOIUSDT":       lowOI,
+			"SHORTPROMPTUSDT": shortPromptSliceLong,
+		},
+	}
+	applyAI500Stage2Funnel(ctx, engine)
+	if ctx.CandidateDrops["LOWOIUSDT"] != "oi_below_threshold" {
+		t.Fatalf("expected LOWOIUSDT dropped by oi_below_threshold, got %+v", ctx.CandidateDrops)
+	}
+	if len(ctx.CandidateCoins) != 1 || ctx.CandidateCoins[0].Symbol != "SHORTPROMPTUSDT" {
+		t.Fatalf("expected SHORTPROMPTUSDT to survive via FullKlines fallback, got %+v (drops=%+v)", ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+
+	// 3. Verify System Prompt in funnel mode omits contradicting legacy P43 chasing/4h_short_aligned hard vetoes.
+	funnelPrompt := engine.BuildSystemPrompt(1000, "balanced")
+	if strings.Contains(funnelPrompt, "Chasing guard (HARD)") || strings.Contains(funnelPrompt, "4h_short_aligned = yes and 1h_short_aligned = yes") {
+		t.Fatalf("funnel system prompt still contains contradicting legacy P43 discipline text:\n%s", funnelPrompt)
+	}
+	if !strings.Contains(funnelPrompt, "AI500 Regime Funnel Board & Archetype Contract") || !strings.Contains(funnelPrompt, "AI500 FUNNEL KERNEL GATES") {
+		t.Fatalf("funnel system prompt missing AI500 funnel contract:\n%s", funnelPrompt)
+	}
+
+	cfgLegacy := cfg
+	cfgLegacy.CoinSource.SelectionMode = "legacy"
+	legacyPrompt := NewStrategyEngine(&cfgLegacy).BuildSystemPrompt(1000, "balanced")
+	if !strings.Contains(legacyPrompt, "Chasing guard (HARD)") || !strings.Contains(legacyPrompt, "P43 HARD GATES") {
+		t.Fatalf("legacy system prompt regression: expected legacy P43 discipline preserved")
+	}
+}
+
+func TestAI500FunnelV2_PullbackReclaimStopCooldownAndShadowSupplementPassThrough(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.AI500Limit = 8 // WIN-style legacy board size must NOT inflate 2-cap
+	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelShortEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	engine := NewStrategyEngine(&cfg)
+
+	// 1. Verify AI500Limit=8 keeps UP cap at 2, whereas explicit AI500Limit=1 clamps cap to 1.
+	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(cfg.CoinSource, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 {
+		t.Fatalf("AI500Limit=8 should preserve (2,0,2) UP cap, got (%d,%d,%d)", l, s, tot)
+	}
+	csTop1 := cfg.CoinSource
+	csTop1.AI500Limit = 1
+	if _, _, tot, _ := ResolveFunnelStage2PromptCaps(csTop1, localdata.FunnelRegimeUP); tot != 1 {
+		t.Fatalf("AI500Limit=1 should clamp totalCap to 1, got %d", tot)
+	}
+
+	// 2. PULLBACKOKUSDT: DistATR15m = (100 - 100.4)/2 = -0.20 in [-0.40, +0.20) with green 15m reclaim -> PASSES L3!
+	pullbackOK := buildFunnelV2MarketData(
+		"PULLBACKOKUSDT", 100.0,
+		100.4, 2.0, 120, 100, 100, true /*green reclaim*/, 97.5, 105.0,
+		99.5, 98.0, 1.2, 58.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.3), f64PtrK(0.5), 0.0001,
+	)
+	// 3. PULLBACKNORECUSDT: same DistATR15m = -0.20, but last completed 15m bar is RED -> FAILS L3!
+	pullbackNoRec := buildFunnelV2MarketData(
+		"PULLBACKNORECUSDT", 100.0,
+		100.4, 2.0, 120, 100, 100, false /*red bar*/, 97.5, 105.0,
+		99.5, 98.0, 1.2, 58.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.3), f64PtrK(0.5), 0.0001,
+	)
+	// 4. STOPPEDLONGUSDT: clean market data, but stopped out at a loss 45m ago -> dropped by post-stop 3h cooldown!
+	stoppedLong := buildFunnelV2MarketData(
+		"STOPPEDLONGUSDT", 100.0,
+		98.5, 2.0, 130, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.3), f64PtrK(0.5), 0.0001,
+	)
+	// 5. SUPPSHORTUSDT: Scheme C* shadow_supplement short candidate (BoardSide="", PatternTags=nil, ShadowOrigin!=nil)
+	//    must pass through untouched even in UP regime without mutating BoardSide/PatternTags!
+	suppShortData := buildFunnelV2MarketData(
+		"SUPPSHORTUSDT", 50.0,
+		51.0, 1.0, 90, 100, 100, false, 48.0, 52.0,
+		51.5, 52.5, 1.0, 42.0, 50.0,
+		52.0, 53.0, 0,
+		f64PtrK(0.5), f64PtrK(0.8), 0.0001,
+	)
+
+	ctx := &Context{
+		CurrentTime: "2027-01-01 12:00:00 UTC",
+		RecentOrders: []RecentOrder{
+			{Symbol: "STOPPEDLONGUSDT", Side: "long", RealizedPnL: -18.5, ExitTime: "01-01 11:15 UTC"},
+		},
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeUP, RawRegime: localdata.FunnelRegimeUP, B4: 0.72, B1: 0.60, M4: 1.5, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{
+				Symbol: "PULLBACKOKUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.74},
+			},
+			{
+				Symbol: "PULLBACKNORECUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.73},
+			},
+			{
+				Symbol: "STOPPEDLONGUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.88},
+			},
+			{
+				Symbol:  "SUPPSHORTUSDT",
+				Sources: []string{"shadow_supplement"},
+				ShadowOrigin: &ShadowSupplementOrigin{
+					BucketID:      store.BucketIDAmpStructureMomentum,
+					Direction:     "short",
+					EvalHourUnix:  1798800000,
+					EntryRefPrice: 50.0,
+					StopDistance:  1.2,
+				},
+			},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":           calmBTCData(),
+			"PULLBACKOKUSDT":    pullbackOK,
+			"PULLBACKNORECUSDT": pullbackNoRec,
+			"STOPPEDLONGUSDT":   stoppedLong,
+			"SUPPSHORTUSDT":     suppShortData,
+		},
+	}
+
+	applyAI500Stage2Funnel(ctx, engine)
+
+	if ctx.CandidateDrops["PULLBACKNORECUSDT"] != FunnelDropL3Extension {
+		t.Fatalf("PULLBACKNORECUSDT drop = %q, want %q", ctx.CandidateDrops["PULLBACKNORECUSDT"], FunnelDropL3Extension)
+	}
+	if ctx.CandidateDrops["STOPPEDLONGUSDT"] != FunnelDropPostStopCooldown {
+		t.Fatalf("STOPPEDLONGUSDT drop = %q, want %q", ctx.CandidateDrops["STOPPEDLONGUSDT"], FunnelDropPostStopCooldown)
+	}
+	if len(ctx.CandidateCoins) != 2 || ctx.CandidateCoins[0].Symbol != "PULLBACKOKUSDT" || ctx.CandidateCoins[1].Symbol != "SUPPSHORTUSDT" {
+		t.Fatalf("expected [PULLBACKOKUSDT, SUPPSHORTUSDT], got %+v (drops=%+v)", ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if !containsTag(ctx.CandidateCoins[0].PatternTags, "pullback_reclaim") {
+		t.Fatalf("expected pullback_reclaim tag appended on PULLBACKOKUSDT, got %v", ctx.CandidateCoins[0].PatternTags)
+	}
+	if ctx.CandidateCoins[1].BoardSide != "" || len(ctx.CandidateCoins[1].PatternTags) != 0 {
+		t.Fatalf("shadow_supplement candidate BoardSide/PatternTags mutated: %+v", ctx.CandidateCoins[1])
+	}
+	if _, hasSuppData := ctx.MarketDataMap["SUPPSHORTUSDT"]; !hasSuppData {
+		t.Fatalf("expected SUPPSHORTUSDT retained in MarketDataMap after prune")
+	}
+}

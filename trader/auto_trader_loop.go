@@ -120,6 +120,7 @@ func (at *AutoTrader) runCycle() error {
 		record.Success = true // Not an error, just no candidate coins
 		record.CycleSkipReason = cycleSkipNoCandidates
 		record.ExecutionLog = append(record.ExecutionLog, "No candidate coins available, cycle skipped")
+		annotateFunnelShadowOnRecord(record, ctx)
 		if err := at.saveDecision(record); err != nil {
 			at.logWarnf("⚠ Failed to save decision record: %v", err)
 		}
@@ -140,7 +141,7 @@ func (at *AutoTrader) runCycle() error {
 		}
 		// P30 / Scheme C*: persist ai500 pattern tags + board side and/or
 		// internal shadow supplement origin per candidate for offline attribution.
-		if len(coin.PatternTags) > 0 || coin.BoardSide != "" || coin.ShadowOrigin != nil {
+		if len(coin.PatternTags) > 0 || coin.BoardSide != "" || coin.ShadowOrigin != nil || coin.FunnelOrigin != nil {
 			if record.CandidateMeta == nil {
 				record.CandidateMeta = make(map[string]store.CandidateMeta)
 			}
@@ -149,6 +150,7 @@ func (at *AutoTrader) runCycle() error {
 				Side: coin.BoardSide,
 			}
 			applyShadowOriginToCandidateMeta(&meta, coin.ShadowOrigin)
+			applyFunnelOriginToCandidateMeta(&meta, coin.FunnelOrigin)
 			record.CandidateMeta[coin.Symbol] = meta
 		}
 	}
@@ -233,10 +235,11 @@ func (at *AutoTrader) runCycle() error {
 	at.configMu.RLock()
 	if at.strategyEngine != nil && at.strategyEngine.GetConfig() != nil {
 		cs := at.strategyEngine.GetConfig().CoinSource
-		funnelEnabled = cs.AI500FunnelEnabled || cs.P47H1Enabled || cs.MultiRouteEnabled
+		funnelEnabled = cs.AI500FunnelEnabled || cs.IsAI500FunnelMode() || cs.P47H1Enabled || cs.MultiRouteEnabled
 	}
 	at.configMu.RUnlock()
 	finalizeRecordCandidates(record, initialCandidates, ctx, funnelEnabled)
+	annotateFunnelShadowOnRecord(record, ctx)
 
 	if err != nil {
 		at.consecutiveAIFailures++
@@ -530,6 +533,51 @@ func applyShadowOriginToCandidateMeta(meta *store.CandidateMeta, orig *kernel.Sh
 	meta.ShadowStopDistance = orig.StopDistance
 }
 
+func applyFunnelOriginToCandidateMeta(meta *store.CandidateMeta, fm *kernel.FunnelCandidateMeta) {
+	if meta == nil || fm == nil {
+		return
+	}
+	meta.FunnelRegime = fm.Regime
+	meta.FunnelRegimeDetail = fm.RegimeDetail
+	meta.FunnelArchetype = fm.Archetype
+	meta.FunnelStage1Score = fm.Stage1Score
+	if fm.Stage2Score > 0 {
+		meta.FunnelStage2Score = fm.Stage2Score
+	}
+	if fm.GateSummary != "" {
+		meta.FunnelGates = fm.GateSummary
+	}
+}
+
+func annotateFunnelShadowOnRecord(record *store.DecisionRecord, ctx *kernel.Context) {
+	if record == nil || ctx == nil {
+		return
+	}
+	if line := kernel.FormatFunnelCycleLogLine(ctx); line != "" {
+		record.ExecutionLog = append(record.ExecutionLog, line)
+	}
+	if ctx.FunnelReport != nil && len(ctx.FunnelReport.ShadowClosedCoins) > 0 {
+		if record.CandidateMeta == nil {
+			record.CandidateMeta = make(map[string]store.CandidateMeta)
+		}
+		for _, sc := range ctx.FunnelReport.ShadowClosedCoins {
+			if _, exists := record.CandidateMeta[sc.Coin.Symbol]; exists {
+				continue
+			}
+			record.CandidateMeta[sc.Coin.Symbol] = store.CandidateMeta{
+				Tags:               sc.Coin.Tags,
+				Side:               sc.Coin.Side,
+				Prompt:             false,
+				DropReason:         sc.Reason,
+				FunnelRegime:       sc.Coin.Regime,
+				FunnelRegimeDetail: sc.Coin.RegimeDetail,
+				FunnelArchetype:    sc.Coin.Archetype,
+				FunnelStage1Score:  sc.Coin.Score,
+			}
+		}
+	}
+}
+
 func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []kernel.CandidateCoin, ctx *kernel.Context, funnelEnabled bool) {
 	if record == nil || ctx == nil || len(initialCandidates) == 0 {
 		return
@@ -546,6 +594,11 @@ func finalizeRecordCandidates(record *store.DecisionRecord, initialCandidates []
 		meta := record.CandidateMeta[sym]
 		if coin.ShadowOrigin != nil && meta.ShadowBucket == "" {
 			applyShadowOriginToCandidateMeta(&meta, coin.ShadowOrigin)
+		}
+		if s2m, ok := ctx.FunnelStage2Meta[sym]; ok {
+			applyFunnelOriginToCandidateMeta(&meta, &s2m)
+		} else if coin.FunnelOrigin != nil {
+			applyFunnelOriginToCandidateMeta(&meta, coin.FunnelOrigin)
 		}
 		if reason := ctx.CandidateDrops[sym]; reason != "" {
 			meta.DropReason = reason
@@ -790,6 +843,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 		Positions:      positionInfos,
 		CandidateCoins: candidateCoins,
 		CandidateDrops: cooldownDrops,
+		FunnelReport:   at.strategyEngine.GetLastFunnelReport(),
 		Exchange:       at.exchange,
 	}
 
@@ -811,7 +865,11 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 				}
 				exitTimeStr := ""
 				if trade.ExitTime > 0 {
-					exitTimeStr = time.Unix(trade.ExitTime, 0).UTC().Format("01-02 15:04 UTC")
+					exitAt := time.Unix(trade.ExitTime, 0).UTC()
+					exitTimeStr = exitAt.Format("01-02 15:04 UTC")
+					if trade.RealizedPnL < 0 && strategyConfig.CoinSource.IsAI500FunnelMode() && time.Since(exitAt) < 3*time.Hour {
+						at.strategyEngine.RecordFunnelStopCooldown(trade.Symbol, trade.Side, exitAt)
+					}
 				}
 
 				ctx.RecentOrders = append(ctx.RecentOrders, kernel.RecentOrder{
@@ -862,7 +920,7 @@ func (at *AutoTrader) buildTradingContext() (*kernel.Context, error) {
 	if strategyConfig.Indicators.EnableQuantData {
 		// Collect symbols to query (candidate coins when funnel is off + position coins)
 		symbolsToQuery := make(map[string]bool)
-		if !strategyConfig.CoinSource.AI500FunnelEnabled {
+		if !strategyConfig.CoinSource.AI500FunnelEnabled && !strategyConfig.CoinSource.IsAI500FunnelMode() {
 			for _, coin := range candidateCoins {
 				symbolsToQuery[coin.Symbol] = true
 			}

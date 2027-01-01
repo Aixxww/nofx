@@ -51,6 +51,20 @@ const DefaultAI500Limit = 10
 // when AI500FunnelEnabled is true and AI500FunnelPromptLimit is unset (P46-2, F-09).
 const DefaultAI500FunnelPromptLimit = 6
 
+// AI500 directional regime funnel (Stage 0 + Stage 1 + Stage 2) constants.
+// All underlying thresholds are [UNVALIDATED] per AI500-FUNNEL-OPUS-REVIEW-0101 §5.
+const (
+	AI500SelectionModeLegacy = "legacy"
+	AI500SelectionModeFunnel = "funnel"
+
+	MaxFunnelPoolDepth            = 30
+	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED]
+	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED]
+	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED]
+	DefaultFunnelChopPromptCap    = 1  // [UNVALIDATED] per side
+	DefaultFunnelUngatedPromptCap = 4  // [UNVALIDATED] total across enabled sides when regime gate is off
+)
+
 const (
 	DefaultShadowSupplementMaxSlots = 2
 	MaxShadowSupplementSlots        = 2
@@ -270,6 +284,12 @@ func (c *StrategyConfig) ClampLimits() {
 	}
 	if c.CoinSource.AI500FunnelMinRoomATR > 10.0 {
 		c.CoinSource.AI500FunnelMinRoomATR = 10.0
+	}
+	if c.CoinSource.FunnelPoolDepth < 0 {
+		c.CoinSource.FunnelPoolDepth = 0
+	}
+	if c.CoinSource.FunnelPoolDepth > MaxFunnelPoolDepth {
+		c.CoinSource.FunnelPoolDepth = MaxFunnelPoolDepth
 	}
 	if c.CoinSource.OITopLimit > MaxCandidateCoins {
 		c.CoinSource.OITopLimit = MaxCandidateCoins
@@ -1149,6 +1169,7 @@ func StrategyClampWarnings(before, after StrategyConfig, lang string) []string {
 	appendInt("AI500 Funnel Stage-1 Limit", "ai500_funnel_stage1_limit", before.CoinSource.AI500FunnelStage1Limit, after.CoinSource.AI500FunnelStage1Limit)
 	appendInt("AI500 Funnel Prompt Limit", "ai500_funnel_prompt_limit", before.CoinSource.AI500FunnelPromptLimit, after.CoinSource.AI500FunnelPromptLimit)
 	appendFloat("AI500 Funnel Min Room ATR", "ai500_funnel_min_room_atr", before.CoinSource.AI500FunnelMinRoomATR, after.CoinSource.AI500FunnelMinRoomATR)
+	appendInt("AI500 Funnel Pool Depth", "funnel_pool_depth", before.CoinSource.FunnelPoolDepth, after.CoinSource.FunnelPoolDepth)
 	appendInt("Shadow Supplement Max Slots", "shadow_supplement_max_slots", before.CoinSource.ShadowSupplementMaxSlots, after.CoinSource.ShadowSupplementMaxSlots)
 
 	// P44 profit protector
@@ -1486,6 +1507,17 @@ type CoinSourceConfig struct {
 	// default ($5M); an explicit 0 disables the gate; negative values
 	// are clamped to 0 (disabled) at normalization.
 	AI500MinOIValueUSD *float64 `json:"ai500_min_oi_value_usd,omitempty"`
+	// Revised AI500 regime funnel (Stage 0 market breadth regime + Stage 1
+	// long/short corridors + Stage 2 5 gates/side; AI500-FUNNEL-OPUS-REVIEW-0101 §5).
+	// Default selection_mode is "legacy" (when absent or "legacy") so existing
+	// strategies stay 100% unchanged until explicitly flipped to "funnel".
+	// All underlying thresholds are [UNVALIDATED].
+	SelectionMode      string                  `json:"selection_mode,omitempty"`       // "legacy" | "funnel" (absent = "legacy")
+	FunnelLongEnabled  *bool                   `json:"funnel_long_enabled,omitempty"`  // absent = true
+	FunnelShortEnabled *bool                   `json:"funnel_short_enabled,omitempty"` // absent = true; both true = mixed mode (merged by score)
+	FunnelRegimeGate   *bool                   `json:"funnel_regime_gate,omitempty"`   // absent = true; false = regime recorded but does not close a side
+	FunnelPoolDepth    int                     `json:"funnel_pool_depth,omitempty"`    // per-side Stage 1 depth; 0 = auto by regime (trend 12, CHOP 6)
+	FunnelStage2Gates  *FunnelStage2GateConfig `json:"funnel_stage2_gates,omitempty"`  // optional Stage 2 per-gate toggles (absent = all enabled)
 	// P46-2 two-stage AI500 funnel (opt-in; false = exact pre-P46 behavior).
 	// Stage 1 applies absolute momentum corridors, CLV range location,
 	// raised liquidity/OI floors, and CoinFlow CVD divergence filters to
@@ -1553,6 +1585,116 @@ type AI500ScoreWeights struct {
 	Volatility  *float64 `json:"volatility,omitempty"`
 }
 
+// FunnelStage2GateConfig holds optional toggles for the revised AI500 Stage 2
+// deterministic gates (Opus Review §5.3, all thresholds [UNVALIDATED]).
+// A nil struct or nil pointer field resolves to true (gate enabled). When a
+// gate is toggled false, Stage 2 still evaluates and logs its pass/fail status
+// in funnel telemetry without dropping the candidate on that gate.
+type FunnelStage2GateConfig struct {
+	Enabled            *bool `json:"enabled,omitempty"`
+	L1Structure        *bool `json:"l1_structure,omitempty"`
+	L2Volume           *bool `json:"l2_volume,omitempty"`
+	L3Extension        *bool `json:"l3_extension,omitempty"`
+	L4OI               *bool `json:"l4_oi,omitempty"`
+	L5Room             *bool `json:"l5_room,omitempty"`
+	S1StructureTrigger *bool `json:"s1_structure_trigger,omitempty"`
+	S2Extension        *bool `json:"s2_extension,omitempty"`
+	S3OI               *bool `json:"s3_oi,omitempty"`
+	S4Climax           *bool `json:"s4_climax,omitempty"`
+	S5Room             *bool `json:"s5_room,omitempty"`
+	BTCFlashValve      *bool `json:"btc_flash_valve,omitempty"`
+}
+
+func boolPtrDefaultTrue(p *bool) bool {
+	return p == nil || *p
+}
+
+func (g *FunnelStage2GateConfig) EffectiveEnabled() bool {
+	return g == nil || boolPtrDefaultTrue(g.Enabled)
+}
+func (g *FunnelStage2GateConfig) EffectiveL1Structure() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.L1Structure))
+}
+func (g *FunnelStage2GateConfig) EffectiveL2Volume() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.L2Volume))
+}
+func (g *FunnelStage2GateConfig) EffectiveL3Extension() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.L3Extension))
+}
+func (g *FunnelStage2GateConfig) EffectiveL4OI() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.L4OI))
+}
+func (g *FunnelStage2GateConfig) EffectiveL5Room() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.L5Room))
+}
+func (g *FunnelStage2GateConfig) EffectiveS1StructureTrigger() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S1StructureTrigger))
+}
+func (g *FunnelStage2GateConfig) EffectiveS2Extension() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S2Extension))
+}
+func (g *FunnelStage2GateConfig) EffectiveS3OI() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S3OI))
+}
+func (g *FunnelStage2GateConfig) EffectiveS4Climax() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S4Climax))
+}
+func (g *FunnelStage2GateConfig) EffectiveS5Room() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S5Room))
+}
+func (g *FunnelStage2GateConfig) EffectiveBTCFlashValve() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.BTCFlashValve))
+}
+
+// EffectiveSelectionMode returns "funnel" only when explicitly configured;
+// absent or any other value defaults to "legacy".
+func (c CoinSourceConfig) EffectiveSelectionMode() string {
+	if strings.EqualFold(strings.TrimSpace(c.SelectionMode), AI500SelectionModeFunnel) {
+		return AI500SelectionModeFunnel
+	}
+	return AI500SelectionModeLegacy
+}
+
+// IsAI500FunnelMode reports whether the revised AI500 Stage 0+1+2 funnel is
+// active on an AI500-backed coin source. Inert when selection_mode is unset
+// or "legacy", or when the strategy uses a non-AI500 source (e.g. static).
+func (c CoinSourceConfig) IsAI500FunnelMode() bool {
+	if c.EffectiveSelectionMode() != AI500SelectionModeFunnel {
+		return false
+	}
+	if c.UseAI500 {
+		return true
+	}
+	st := strings.ToLower(strings.TrimSpace(c.SourceType))
+	return st == "ai500"
+}
+
+// EffectiveFunnelLongEnabled defaults to true when FunnelLongEnabled is nil.
+func (c CoinSourceConfig) EffectiveFunnelLongEnabled() bool {
+	return boolPtrDefaultTrue(c.FunnelLongEnabled)
+}
+
+// EffectiveFunnelShortEnabled defaults to true when FunnelShortEnabled is nil.
+func (c CoinSourceConfig) EffectiveFunnelShortEnabled() bool {
+	return boolPtrDefaultTrue(c.FunnelShortEnabled)
+}
+
+// EffectiveFunnelRegimeGate defaults to true when FunnelRegimeGate is nil.
+func (c CoinSourceConfig) EffectiveFunnelRegimeGate() bool {
+	return boolPtrDefaultTrue(c.FunnelRegimeGate)
+}
+
+// EffectiveFunnelPoolDepth returns 0 (auto by regime) or the clamped [1, 30] depth.
+func (c CoinSourceConfig) EffectiveFunnelPoolDepth() int {
+	if c.FunnelPoolDepth <= 0 {
+		return 0
+	}
+	if c.FunnelPoolDepth > MaxFunnelPoolDepth {
+		return MaxFunnelPoolDepth
+	}
+	return c.FunnelPoolDepth
+}
+
 // ai500IncludePatterns is the set of pattern tags valid as include
 // screens. Kept in sync with provider/localdata's IncludePatterns —
 // store cannot import localdata (localdata imports store), so the list
@@ -1603,6 +1745,16 @@ func (c *CoinSourceConfig) normalizeAI500Advanced() {
 	// the kernel/selection translation reads as "gate disabled".
 	if c.AI500MinOIValueUSD != nil && *c.AI500MinOIValueUSD < 0 {
 		*c.AI500MinOIValueUSD = 0
+	}
+	switch strings.ToLower(strings.TrimSpace(c.SelectionMode)) {
+	case "":
+		c.SelectionMode = ""
+	case AI500SelectionModeLegacy:
+		c.SelectionMode = AI500SelectionModeLegacy
+	case AI500SelectionModeFunnel:
+		c.SelectionMode = AI500SelectionModeFunnel
+	default:
+		c.SelectionMode = ""
 	}
 }
 
@@ -2652,6 +2804,34 @@ func (c *StrategyConfig) getEffectiveCoinCount() int {
 	if c.CoinSource.P47H1Enabled {
 		return DefaultAI500FunnelPromptLimit
 	}
+	if c.CoinSource.IsAI500FunnelMode() {
+		if c.CoinSource.AI500FunnelPromptLimit > 0 {
+			count := c.CoinSource.AI500FunnelPromptLimit
+			if count > MaxCandidateCoins {
+				count = MaxCandidateCoins
+			}
+			return count
+		}
+		longOn := c.CoinSource.EffectiveFunnelLongEnabled()
+		shortOn := c.CoinSource.EffectiveFunnelShortEnabled()
+		if !longOn && !shortOn {
+			return 0
+		}
+		capCount := DefaultFunnelUngatedPromptCap
+		if c.CoinSource.EffectiveFunnelRegimeGate() || !longOn || !shortOn {
+			capCount = DefaultFunnelTrendPromptCap
+		}
+		if c.CoinSource.AI500Limit > 0 && c.CoinSource.AI500Limit < capCount {
+			capCount = c.CoinSource.AI500Limit
+		}
+		if c.CoinSource.ShadowSupplementEnabled {
+			capCount += c.CoinSource.EffectiveShadowSupplementMaxSlots()
+			if capCount > MaxCandidateCoins {
+				capCount = MaxCandidateCoins
+			}
+		}
+		return capCount
+	}
 	if c.CoinSource.AI500FunnelEnabled {
 		count := c.CoinSource.AI500FunnelPromptLimit
 		if count <= 0 {
@@ -2751,6 +2931,20 @@ func (c *StrategyConfig) effectiveTimeframes() []string {
 		}
 		if !has1h {
 			tfs = append(tfs, "1h")
+		}
+	}
+	if c.CoinSource.IsAI500FunnelMode() {
+		for _, reqTF := range []string{"15m", "1h", "4h"} {
+			found := false
+			for _, tf := range tfs {
+				if tf == reqTF {
+					found = true
+					break
+				}
+			}
+			if !found {
+				tfs = append(tfs, reqTF)
+			}
 		}
 	}
 	return tfs

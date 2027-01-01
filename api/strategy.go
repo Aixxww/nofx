@@ -686,6 +686,20 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 			timeframes = append(timeframes, "1h")
 		}
 	}
+	if req.Config.CoinSource.IsAI500FunnelMode() {
+		for _, reqTF := range []string{"15m", "1h", "4h"} {
+			found := false
+			for _, tf := range timeframes {
+				if tf == reqTF {
+					found = true
+					break
+				}
+			}
+			if !found {
+				timeframes = append(timeframes, reqTF)
+			}
+		}
+	}
 	if klineCount <= 0 {
 		klineCount = 30
 	}
@@ -703,7 +717,9 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 		}
 		marketDataMap[coin.Symbol] = data
 	}
-	if req.Config.CoinSource.AI500FunnelEnabled && req.Config.CoinSource.AI500FunnelBTCRegimeGate {
+	needBTCPreview := (req.Config.CoinSource.AI500FunnelEnabled && req.Config.CoinSource.AI500FunnelBTCRegimeGate) ||
+		(req.Config.CoinSource.IsAI500FunnelMode() && req.Config.CoinSource.FunnelStage2Gates.EffectiveBTCFlashValve())
+	if needBTCPreview {
 		if _, hasBTC := marketDataMap["BTCUSDT"]; !hasBTC {
 			if data, err := testRunMarketDataFetcher("BTCUSDT", timeframes, primaryTimeframe, klineCount, timeframeCounts); err == nil && data != nil {
 				marketDataMap["BTCUSDT"] = data

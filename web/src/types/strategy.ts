@@ -130,6 +130,14 @@ export interface CoinSourceConfig {
   ai500_exclude_top_gainer?: boolean;  // P31: exclusion for the top_gainer tag; wins over the include screen when both are set
   ai500_tiered?: boolean;
   ai500_min_oi_value_usd?: number;  // P39: OI value floor in USDT; absent = default $5M, 0 = disabled
+  // AI500 funnel (Stage0 regime + Stage1 long/short pools + Stage2 gates).
+  // All optional; absent = legacy AI500 selection. Thresholds [UNVALIDATED].
+  // See web/src/lib/ai500Funnel.ts for defaults and write semantics.
+  selection_mode?: 'legacy' | 'funnel';  // absent = legacy
+  funnel_long_enabled?: boolean;   // absent = true
+  funnel_short_enabled?: boolean;  // absent = true; both true = mixed mode (merged by score)
+  funnel_regime_gate?: boolean;    // absent = true; false = regime recorded but does not close a side
+  funnel_pool_depth?: number;      // per-side Stage1 depth; absent/0 = auto by regime (trend 12, CHOP 6)
   use_oi_top: boolean;
   oi_top_limit?: number;
   use_oi_low: boolean;

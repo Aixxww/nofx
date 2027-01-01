@@ -830,7 +830,7 @@ func populateFunnelQuantData(ctx *Context, engine *StrategyEngine) {
 		return
 	}
 	cfg := engine.GetConfig()
-	if cfg == nil || !cfg.CoinSource.AI500FunnelEnabled || !cfg.Indicators.EnableQuantData {
+	if cfg == nil || (!cfg.CoinSource.AI500FunnelEnabled && !cfg.CoinSource.IsAI500FunnelMode()) || !cfg.Indicators.EnableQuantData {
 		return
 	}
 	var missing []string

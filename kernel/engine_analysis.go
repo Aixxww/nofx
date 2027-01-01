@@ -85,7 +85,11 @@ func (e *StrategyEngine) FinalizePreviewCandidates(ctx *Context) {
 		return
 	}
 	applyShadowSupplementDriftGate(ctx, e)
-	applyP46Stage2Funnel(ctx, e)
+	if e.config.CoinSource.IsAI500FunnelMode() {
+		applyAI500Stage2Funnel(ctx, e)
+	} else {
+		applyP46Stage2Funnel(ctx, e)
+	}
 	populateFunnelQuantData(ctx, e)
 }
 
@@ -199,8 +203,13 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 	} else {
 		// Scheme C*: decision-time freshness & R-drift gate on shadow supplement candidates.
 		applyShadowSupplementDriftGate(ctx, engine)
-		// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
-		applyP46Stage2Funnel(ctx, engine)
+		if engineConfig.CoinSource.IsAI500FunnelMode() {
+			// Revised AI500 Stage 2: 5 deterministic gates/side + soft bonuses + regime/mixed caps.
+			applyAI500Stage2Funnel(ctx, engine)
+		} else {
+			// P46-2: Stage 2 pre-LLM structural, RoomATR, and BTC regime funnel.
+			applyP46Stage2Funnel(ctx, engine)
+		}
 		populateFunnelQuantData(ctx, engine)
 	}
 
@@ -358,6 +367,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		p47H1Candidates:       p47Cands,
 		p47H1CandidateOf:      p47CandLookup,
 		symmetricShortGates:   riskConfig.SymmetricShortGates,
+		ai500FunnelV2:         engineConfig.CoinSource.IsAI500FunnelMode(),
 		routeMode:             engineConfig.CoinSource.MultiRouteEnabled,
 		routeCandidates:       routeCands,
 		routeCandidateOf:      routeCandLookup,
@@ -443,6 +453,21 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 			timeframes = append(append([]string(nil), timeframes...), "1h")
 		}
 	}
+	if config.CoinSource.IsAI500FunnelMode() {
+		timeframes = append([]string(nil), timeframes...)
+		for _, reqTF := range []string{"15m", "1h", "4h"} {
+			found := false
+			for _, tf := range timeframes {
+				if tf == reqTF {
+					found = true
+					break
+				}
+			}
+			if !found {
+				timeframes = append(timeframes, reqTF)
+			}
+		}
+	}
 	if klineCount <= 0 {
 		klineCount = 30
 	}
@@ -478,8 +503,10 @@ func fetchMarketDataWithStrategy(ctx *Context, engine *StrategyEngine) error {
 			jobs = append(jobs, fetchJob{symbol: coin.Symbol, isCandidate: true})
 		}
 	}
-	// P46-2: ensure BTCUSDT is fetched when the BTC regime gate is active.
-	if config.CoinSource.AI500FunnelEnabled && config.CoinSource.AI500FunnelBTCRegimeGate {
+	// P46-2 / AI500 Funnel V2: ensure BTCUSDT is fetched when the BTC regime or 15m flash valve is active.
+	needBTC := (config.CoinSource.AI500FunnelEnabled && config.CoinSource.AI500FunnelBTCRegimeGate) ||
+		(config.CoinSource.IsAI500FunnelMode() && config.CoinSource.FunnelStage2Gates.EffectiveBTCFlashValve())
+	if needBTC {
 		if _, exists := jobIdx["BTCUSDT"]; !exists {
 			jobIdx["BTCUSDT"] = len(jobs)
 			jobs = append(jobs, fetchJob{symbol: "BTCUSDT"})

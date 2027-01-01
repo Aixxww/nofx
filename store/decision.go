@@ -107,6 +107,14 @@ type CandidateMeta struct {
 	ShadowEvalHourUnix  int64   `json:"shadow_eval_hour_unix,omitempty"`
 	ShadowEntryRefPrice float64 `json:"shadow_entry_ref_price,omitempty"`
 	ShadowStopDistance  float64 `json:"shadow_stop_distance,omitempty"`
+	// Revised AI500 funnel (Stage 0+1+2) validation metadata, serialized into
+	// the existing decision_records.candidate_meta JSON TEXT column (no DDL).
+	FunnelRegime       string  `json:"funnel_regime,omitempty"`
+	FunnelRegimeDetail string  `json:"funnel_regime_detail,omitempty"`
+	FunnelArchetype    string  `json:"funnel_archetype,omitempty"`
+	FunnelStage1Score  float64 `json:"funnel_s1_score,omitempty"`
+	FunnelStage2Score  float64 `json:"funnel_s2_score,omitempty"`
+	FunnelGates        string  `json:"funnel_gates,omitempty"`
 }
 
 // AccountSnapshot account state snapshot

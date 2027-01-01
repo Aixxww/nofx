@@ -74,6 +74,9 @@ type CandidateCoin struct {
 	// ShadowOrigin (Scheme C*) carries internal supplement attribution and
 	// hourly reference geometry. Never serialized or rendered into prompts.
 	ShadowOrigin *ShadowSupplementOrigin `json:"-"`
+	// FunnelOrigin carries Stage 0/1/2 attribution for revised AI500 funnel
+	// candidates (selection_mode="funnel"). Never serialized into prompts.
+	FunnelOrigin *FunnelCandidateMeta `json:"-"`
 }
 
 // OITopData open interest growth top data (for AI decision reference)
@@ -126,6 +129,8 @@ type Context struct {
 	// recorded by the market-data fetch so the trader loop can persist
 	// it on the decision record next to the pre-filter candidate list.
 	CandidateDrops     map[string]string                  `json:"-"`
+	FunnelReport       *localdata.FunnelRoundReport       `json:"-"`
+	FunnelStage2Meta   map[string]FunnelCandidateMeta     `json:"-"`
 	MultiTFMarket      map[string]map[string]*market.Data `json:"-"`
 	OITopDataMap       map[string]*OITopData              `json:"-"`
 	QuantDataMap       map[string]*QuantData              `json:"-"`
@@ -297,6 +302,25 @@ type StrategyEngine struct {
 	// hourly P47-H1 / Multi-Route cadence gate suppressed selection
 	// (outside [HH:00, HH:window) or the hour was already evaluated).
 	cadenceSuppressed atomic.Bool
+	lastFunnelReport  atomic.Pointer[localdata.FunnelRoundReport]
+}
+
+// GetLastFunnelReport returns the latest Stage 0/1 funnel round report
+// recorded by getAI500Coins when selection_mode == "funnel" (nil in legacy mode).
+func (e *StrategyEngine) GetLastFunnelReport() *localdata.FunnelRoundReport {
+	if e == nil {
+		return nil
+	}
+	return e.lastFunnelReport.Load()
+}
+
+// RecordFunnelStopCooldown persists a 3h post-stop (symbol, side) freeze into
+// the Stage 1 funnel state when selection_mode == "funnel".
+func (e *StrategyEngine) RecordFunnelStopCooldown(symbol, side string, stoppedAt time.Time) {
+	if e == nil || e.board == nil || e.config == nil || !e.config.CoinSource.IsAI500FunnelMode() {
+		return
+	}
+	e.board.RecordFunnelStopCooldown(symbol, side, stoppedAt)
 }
 
 // CadenceSuppressedLastSelect reports whether the last GetCandidateCoins
@@ -564,10 +588,11 @@ func (e *StrategyEngine) GetCandidateCoins() ([]CandidateCoin, error) {
 			existing, ok := bySymbol[sym]
 			if !ok {
 				cp := CandidateCoin{
-					Symbol:      sym,
-					Sources:     []string{src},
-					PatternTags: append([]string(nil), coin.PatternTags...),
-					BoardSide:   coin.BoardSide,
+					Symbol:       sym,
+					Sources:      []string{src},
+					PatternTags:  append([]string(nil), coin.PatternTags...),
+					BoardSide:    coin.BoardSide,
+					FunnelOrigin: coin.FunnelOrigin,
 				}
 				bySymbol[sym] = &cp
 				symbolOrder = append(symbolOrder, sym)
@@ -691,12 +716,18 @@ func (e *StrategyEngine) filterExcludedCoins(candidates []CandidateCoin) []Candi
 // map to the zero SelectionParams, which is the global default behavior.
 func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 	params := localdata.SelectionParams{
-		Direction:         cs.AI500Direction,
-		IncludePatterns:   cs.AI500Patterns,
-		ExcludeOverheated: cs.AI500ExcludeOverheated,
-		ExcludeTopGainer:  cs.AI500ExcludeTopGainer,
-		Tiered:            cs.AI500Tiered,
-		FunnelMode:        cs.AI500FunnelEnabled,
+		Direction:          cs.AI500Direction,
+		IncludePatterns:    cs.AI500Patterns,
+		ExcludeOverheated:  cs.AI500ExcludeOverheated,
+		ExcludeTopGainer:   cs.AI500ExcludeTopGainer,
+		Tiered:             cs.AI500Tiered,
+		FunnelMode:         cs.AI500FunnelEnabled && !cs.IsAI500FunnelMode(),
+		FunnelV2Mode:       cs.IsAI500FunnelMode(),
+		FunnelLongEnabled:  cs.EffectiveFunnelLongEnabled(),
+		FunnelShortEnabled: cs.EffectiveFunnelShortEnabled(),
+		FunnelRegimeGate:   cs.EffectiveFunnelRegimeGate(),
+		FunnelPoolDepth:    cs.EffectiveFunnelPoolDepth(),
+		ExcludedSymbols:    append([]string(nil), cs.ExcludedCoins...),
 	}
 	// P39: nil config = leave the params zero value (selection resolves
 	// it to the $5M default); an explicit 0 in config means "disabled",
@@ -731,6 +762,31 @@ func ai500SelectionParams(cs store.CoinSourceConfig) localdata.SelectionParams {
 }
 
 func (e *StrategyEngine) getAI500Coins(limit int) ([]CandidateCoin, error) {
+	if e.config.CoinSource.IsAI500FunnelMode() {
+		params := ai500SelectionParams(e.config.CoinSource)
+		rep, err := e.board.SelectAI500Funnel(params)
+		if err != nil {
+			e.lastFunnelReport.Store(nil)
+			return nil, err
+		}
+		e.lastFunnelReport.Store(rep)
+		if rep == nil || len(rep.LiveCoins) == 0 {
+			return []CandidateCoin{}, nil
+		}
+		candidates := make([]CandidateCoin, 0, len(rep.LiveCoins))
+		for _, coin := range rep.LiveCoins {
+			candidates = append(candidates, CandidateCoin{
+				Symbol:       market.Normalize(coin.Symbol),
+				Sources:      []string{"ai500"},
+				PatternTags:  coin.Tags,
+				BoardSide:    coin.Side,
+				FunnelOrigin: funnelMetaFromSelectedCoin(coin),
+			})
+		}
+		return candidates, nil
+	}
+	e.lastFunnelReport.Store(nil)
+
 	if e.config.CoinSource.AI500FunnelEnabled {
 		stage1Limit, _, _ := resolveP46FunnelLimits(e.config.CoinSource)
 		limit = stage1Limit
