@@ -135,12 +135,19 @@ func TestStrategyAI500Funnel_UpdateRoundTripAndTestRunPreview(t *testing.T) {
 					"funnel_regime_gate":   false,
 					"funnel_pool_depth":    9,
 				},
+				"risk_control": map[string]any{
+					"min_code_confidence": 75,
+				},
 			},
 		},
 	}
-	uCode, _ := callP24bHandler(t, s.handleUpdateStrategy, updateBody, userCtx, gin.Params{{Key: "id", Value: stratID}})
+	uCode, uResp := callP24bHandler(t, s.handleUpdateStrategy, updateBody, userCtx, gin.Params{{Key: "id", Value: stratID}})
 	if uCode != http.StatusOK {
 		t.Fatalf("update strategy failed: status=%d", uCode)
+	}
+	warnBytes, _ := json.Marshal(uResp["warnings"])
+	if !strings.Contains(string(warnBytes), "min_code_confidence (75) is inactive in AI500 regime funnel mode") {
+		t.Fatalf("expected min_code_confidence inactive warning in funnel mode update response, got %s", string(warnBytes))
 	}
 
 	stored, err := s.store.Strategy().Get("u-funnel", stratID)

@@ -68,20 +68,32 @@ const (
 	funnelV2Amp24Min         = 5.0          // [UNVALIDATED] 24h range >= 5%
 	funnelV2Amp24Max         = 60.0         // [UNVALIDATED] 24h range <= 60%
 
-	// Stage 1 Long corridor thresholds [UNVALIDATED] (Opus §5.2).
-	funnelV2LongMom4hEnterMin  = 0.8    // [UNVALIDATED] +0.8%
+	// Stage 1 Long corridor thresholds [UNVALIDATED] (Opus §5.2 + FUNNEL-BACKTEST-0101 §7.3).
+	funnelV2LongMom4hEnterMin  = 0.8    // [UNVALIDATED] +0.8% (UP / DOWN)
 	funnelV2LongMom4hHoldMin   = 0.6    // [UNVALIDATED] +0.6% (25% hysteresis buffer)
-	funnelV2LongMom4hMax       = 18.0   // [UNVALIDATED] +18.0%
+	funnelV2LongMom4hMax       = 18.0   // [UNVALIDATED] +18.0% (UP / DOWN)
 	funnelV2LongRel4hEnterMin  = 1.0    // [UNVALIDATED] mom4h - M4 >= +1.0% in CHOP/DOWN
 	funnelV2LongRel4hHoldMin   = 0.75   // [UNVALIDATED] +0.75% maintenance
 	funnelV2LongMom1hMin       = -1.5   // [UNVALIDATED] -1.5%
 	funnelV2LongMom1hMax       = 5.0    // [UNVALIDATED] +5.0%
 	funnelV2LongMom24Min       = 0.0    // [UNVALIDATED] 0%
 	funnelV2LongMom24Max       = 35.0   // [UNVALIDATED] +35.0% (top-3 gainers excluded)
-	funnelV2LongCLVMin         = 0.55   // [UNVALIDATED] >= 0.55
+	funnelV2LongCLVMin         = 0.55   // [UNVALIDATED] >= 0.55 (UP / DOWN)
 	funnelV2LongCLVMaxNonUp    = 0.92   // [UNVALIDATED] <= 0.92 in CHOP/DOWN (unbounded in UP)
 	funnelV2LongFunding8hMax   = 0.0005 // [UNVALIDATED] < +0.05% / 8h
 	funnelV2LongFlowTrapTBRMax = 0.44   // [UNVALIDATED] veto when mom1h > 0 && TakerBuyShare_1h < 0.44
+
+	// CHOP Long tightening thresholds [UNVALIDATED] (FUNNEL-BACKTEST-0101 §5.2A & §7.3:
+	// Long x CHOP was 44.4% p_res; top 3 monotonic levers are CLV_24h >= 0.70,
+	// mom4h in [+2.0%, +8.0%], and TakerBuyShare_1h >= 0.50).
+	funnelV2ChopLongMom4hEnterMin = 2.0  // [UNVALIDATED] CHOP long mom4h floor +2.0% ([0.6,2.0)% had 20.0% S2 p_res)
+	funnelV2ChopLongMom4hHoldMin  = 1.5  // [UNVALIDATED] CHOP long mom4h maintenance +1.5% (25% hysteresis buffer)
+	funnelV2ChopLongMom4hEnterMax = 8.0  // [UNVALIDATED] CHOP long mom4h ceiling +8.0% (>=8.0% dropped to 35.3% in CHOP)
+	funnelV2ChopLongMom4hHoldMax  = 9.0  // [UNVALIDATED] CHOP long mom4h maintenance ceiling +9.0%
+	funnelV2ChopLongCLVEnterMin   = 0.70 // [UNVALIDATED] CHOP long CLV_24h floor >= 0.70 ([0.55,0.70) had -10.9pp lift)
+	funnelV2ChopLongCLVHoldMin    = 0.65 // [UNVALIDATED] CHOP long CLV_24h maintenance >= 0.65
+	funnelV2ChopLongTBREnterMin   = 0.50 // [UNVALIDATED] CHOP long TakerBuyShare_1h >= 0.50 (0.46-0.50 had 33.3% S2 p_res)
+	funnelV2ChopLongTBRHoldMin    = 0.48 // [UNVALIDATED] CHOP long TakerBuyShare_1h maintenance >= 0.48
 
 	// Stage 1 Short corridor thresholds [UNVALIDATED] (Opus §5.2).
 	funnelV2ShortMom4hMin         = -18.0   // [UNVALIDATED] -18.0%
@@ -100,7 +112,8 @@ const (
 	funnelV2ShortFunding8hMin     = -0.0005 // [UNVALIDATED] > -0.05% / 8h
 	funnelV2ShortBasisMin         = -0.0030 // [UNVALIDATED] (Mark - Last)/Mark > -30 bps
 	funnelV2ShortAbsorbTBRMin     = 0.56    // [UNVALIDATED] veto when mom1h < 0 && TakerBuyShare_1h > 0.56
-	funnelV2ShortDistMaxSlots     = 3       // [UNVALIDATED] <= 3 short_distribution slots per pool
+	funnelV2ShortDistMaxSlots     = 3       // [UNVALIDATED] <= 3 short_distribution slots per pool (DOWN / ungated / shadow)
+	funnelV2ChopShortDistMaxSlots = 0       // [UNVALIDATED] short_distribution live quota closed/shadow-only in CHOP (FUNNEL-BACKTEST-0101 §3.2 & §7.2: CHOP p_res 25.0% [1W/3L])
 
 	// ReachScore(amp24) trapezoid anchors [UNVALIDATED] (Opus §5.2).
 	funnelV2ReachMinAmp      = 5.0
@@ -108,9 +121,10 @@ const (
 	funnelV2ReachPlateauHigh = 25.0
 	funnelV2ReachMaxAmp      = 50.0
 
-	// Stage 1 pool depth & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2, Design §2.4).
-	funnelV2TrendAutoDepth     = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED]
-	funnelV2ChopAutoDepth      = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED]
+	// Stage 1 pool depth & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2 + FUNNEL-BACKTEST-0101 §0.2).
+	funnelV2TrendAutoDepth     = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED] UP trend side
+	funnelV2DownAutoDepth      = store.DefaultFunnelDownPoolDepth  // 6  [UNVALIDATED] per side in DOWN (1L/1S)
+	funnelV2ChopAutoDepth      = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED] per side in CHOP (1L/1S)
 	funnelV2ShadowEvalDepth    = 12                                // shadow always records top 12/side
 	funnelV2MinTenureCycles    = 3                                 // 15m [UNVALIDATED]
 	funnelV2ExitDebounceCycles = 2                                 // 10m [UNVALIDATED]
@@ -443,7 +457,12 @@ func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw 
 
 // ResolveFunnelStage1Quotas computes per-side live Stage 1 pool depths from
 // regime, funnel_long_enabled, funnel_short_enabled, funnel_regime_gate, and
-// funnel_pool_depth (Opus §2.3, §5.2).
+// funnel_pool_depth (Opus §2.3, §5.2 + FUNNEL-BACKTEST-0101 §0.2):
+//   - UP keeps short closed (12L / 0S auto; shadow shorts had p_res = 32.5%).
+//   - DOWN keeps BOTH sides open (6L / 6S auto -> 1L/1S Stage 2 quota; Stage 0
+//     4h DOWN persistence was 42.4% with longs outnumbering shorts in 55.6% of
+//     DOWN rounds and shadow DOWN longs achieving 47.4% / 53.8% recent-7d p_res).
+//   - CHOP keeps 6L / 6S auto (-> 1L/1S Stage 2 quota).
 func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeGate bool, customDepth int) (longDepth, shortDepth int) {
 	depthFor := func(auto int) int {
 		if customDepth > 0 {
@@ -463,9 +482,11 @@ func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeG
 			}
 			shortDepth = 0
 		case FunnelRegimeDOWN:
-			longDepth = 0
+			if longEnabled {
+				longDepth = depthFor(funnelV2DownAutoDepth)
+			}
 			if shortEnabled {
-				shortDepth = depthFor(funnelV2TrendAutoDepth)
+				shortDepth = depthFor(funnelV2DownAutoDepth)
 			}
 		default: // CHOP
 			if longEnabled {
@@ -564,11 +585,26 @@ func evalFunnelV2LongCorridor(
 ) (funnelV2CandidateRaw, bool) {
 	minQV := funnelV2EnterQuoteVol
 	mom4Min := funnelV2LongMom4hEnterMin
+	mom4Max := funnelV2LongMom4hMax
 	rel4Min := funnelV2LongRel4hEnterMin
+	clvMin := funnelV2LongCLVMin
+	chopTBRMin := funnelV2ChopLongTBREnterMin
+	isChop := !stage0.DegradedNo4hSnap && stage0.Regime == FunnelRegimeCHOP
+	if isChop {
+		mom4Min = funnelV2ChopLongMom4hEnterMin
+		mom4Max = funnelV2ChopLongMom4hEnterMax
+		clvMin = funnelV2ChopLongCLVEnterMin
+	}
 	if isHold {
 		minQV = funnelV2HoldQuoteVol
 		mom4Min = funnelV2LongMom4hHoldMin
 		rel4Min = funnelV2LongRel4hHoldMin
+		if isChop {
+			mom4Min = funnelV2ChopLongMom4hHoldMin
+			mom4Max = funnelV2ChopLongMom4hHoldMax
+			clvMin = funnelV2ChopLongCLVHoldMin
+			chopTBRMin = funnelV2ChopLongTBRHoldMin
+		}
 	}
 	amp24, clv, hasCLV, ok := passesFunnelV2CommonHygiene(s, oiFloor, minQV)
 	if !ok || isTopGainer {
@@ -578,7 +614,7 @@ func evalFunnelV2LongCorridor(
 		return funnelV2CandidateRaw{}, false
 	}
 	if !stage0.DegradedNo4hSnap {
-		if mom4h == nil || *mom4h < mom4Min || *mom4h > funnelV2LongMom4hMax {
+		if mom4h == nil || *mom4h < mom4Min || *mom4h > mom4Max {
 			return funnelV2CandidateRaw{}, false
 		}
 		if stage0.Regime != FunnelRegimeUP {
@@ -593,7 +629,7 @@ func evalFunnelV2LongCorridor(
 	if mom1h != nil && (*mom1h < funnelV2LongMom1hMin || *mom1h > funnelV2LongMom1hMax) {
 		return funnelV2CandidateRaw{}, false
 	}
-	if !hasCLV || clv < funnelV2LongCLVMin {
+	if !hasCLV || clv < clvMin {
 		return funnelV2CandidateRaw{}, false
 	}
 	if stage0.Regime != FunnelRegimeUP && clv > funnelV2LongCLVMaxNonUp {
@@ -601,6 +637,11 @@ func evalFunnelV2LongCorridor(
 	}
 	f8h := funding8hEquivalent(s.Symbol, s.FundingRate)
 	if f8h >= funnelV2LongFunding8hMax {
+		return funnelV2CandidateRaw{}, false
+	}
+	// CHOP Long active buyer floor [UNVALIDATED] (FUNNEL-BACKTEST-0101 §7.3):
+	// require TakerBuyShare_1h >= 0.50 (0.48 hold) when causal 1h flow is present.
+	if isChop && flow != nil && flow.TakerBuyShare1h != nil && *flow.TakerBuyShare1h < chopTBRMin {
 		return funnelV2CandidateRaw{}, false
 	}
 	// Order-flow trap veto: mom1h > 0 while 1h active taker buying is depleted (< 0.44).
@@ -859,7 +900,7 @@ func (c funnelV2CandidateRaw) toSelectedCoin(stage0 Stage0RegimeResult) Selected
 }
 
 // selectSideWithQuotaAndHysteresis picks up to depth coins from scored candidates,
-// enforcing the short_distribution <= 3 sub-quota, rank buffer, min-tenure (3 cycles),
+// enforcing the short_distribution sub-quota (distMaxSlots), rank buffer, min-tenure (3 cycles),
 // exit debounce (2 cycles), and post-stop / flip-side cooldowns.
 func selectSideWithQuotaAndHysteresis(
 	scored []funnelV2CandidateRaw,
@@ -869,6 +910,7 @@ func selectSideWithQuotaAndHysteresis(
 	oiFloor float64,
 	side string,
 	depth int,
+	distMaxSlots int,
 	stage0 Stage0RegimeResult,
 	roundAt time.Time,
 	state *FunnelV2State,
@@ -928,7 +970,7 @@ func selectSideWithQuotaAndHysteresis(
 			if !c.entryPass || isOnCooldown(c.symbol, c.archetype) {
 				continue
 			}
-			if side == "short" && c.archetype == PatternShortDistribution && distUsed >= funnelV2ShortDistMaxSlots {
+			if side == "short" && c.archetype == PatternShortDistribution && distUsed >= distMaxSlots {
 				continue
 			}
 			if side == "short" && c.archetype == PatternShortDistribution {
@@ -1050,7 +1092,7 @@ func selectSideWithQuotaAndHysteresis(
 		}
 		pm := prevMembers[sym]
 		if c, ok := candOf[sym]; ok && c.holdPass && rankOf[sym] <= holdRankCap && !isOnCooldown(sym, c.archetype) {
-			if side == "short" && c.archetype == PatternShortDistribution && distUsed >= funnelV2ShortDistMaxSlots {
+			if side == "short" && c.archetype == PatternShortDistribution && distUsed >= distMaxSlots {
 				continue
 			}
 			if side == "short" && c.archetype == PatternShortDistribution {
@@ -1077,7 +1119,7 @@ func selectSideWithQuotaAndHysteresis(
 		}
 		newFail := pm.FailStreak + 1
 		if pm.TenureCycles < funnelV2MinTenureCycles || newFail < funnelV2ExitDebounceCycles {
-			if side == "short" && pm.Archetype == PatternShortDistribution && distUsed >= funnelV2ShortDistMaxSlots {
+			if side == "short" && pm.Archetype == PatternShortDistribution && distUsed >= distMaxSlots {
 				continue
 			}
 			if side == "short" && pm.Archetype == PatternShortDistribution {
@@ -1318,30 +1360,34 @@ func SelectFunnelFromSnapshots(
 	shadowDepth := max(funnelV2ShadowEvalDepth, params.FunnelPoolDepth)
 	rep.ShadowLongPool = selectSideWithQuotaAndHysteresis(
 		longCands, bySymbolSnap, priceDelta1hPct, flowFacts, oiFloor,
-		"long", shadowDepth, stage0, roundAt, nil, false,
+		"long", shadowDepth, funnelV2ShortDistMaxSlots, stage0, roundAt, nil, false,
 	)
 	rep.ShadowShortPool = selectSideWithQuotaAndHysteresis(
 		shortCands, bySymbolSnap, priceDelta1hPct, flowFacts, oiFloor,
-		"short", shadowDepth, stage0, roundAt, nil, false,
+		"short", shadowDepth, funnelV2ShortDistMaxSlots, stage0, roundAt, nil, false,
 	)
 
-	// Live pools respect quotas, hysteresis, and cooldown state.
+	// Live pools respect quotas, hysteresis, cooldown state, and CHOP short_distribution demotion (§7.2).
+	liveShortDistCap := funnelV2ShortDistMaxSlots
+	if params.FunnelRegimeGate && !stage0.DegradedNo4hSnap && stage0.Regime == FunnelRegimeCHOP {
+		liveShortDistCap = funnelV2ChopShortDistMaxSlots
+	}
 	mutate := state != nil && !sameRoundRepeat
 	liveLong := selectSideWithQuotaAndHysteresis(
 		longCands, bySymbolSnap, priceDelta1hPct, flowFacts, oiFloor,
-		"long", longDepth, stage0, roundAt, state, mutate,
+		"long", longDepth, funnelV2ShortDistMaxSlots, stage0, roundAt, state, mutate,
 	)
 	liveShort := selectSideWithQuotaAndHysteresis(
 		shortCands, bySymbolSnap, priceDelta1hPct, flowFacts, oiFloor,
-		"short", shortDepth, stage0, roundAt, state, mutate,
+		"short", shortDepth, liveShortDistCap, stage0, roundAt, state, mutate,
 	)
 
 	if mutate && !roundAt.IsZero() {
 		state.LastRoundAt = roundAt
 	}
 
-	// Record shadow-only picks from closed arms so decision_records.candidate_meta
-	// and validation logs capture counter-regime / disabled-side picks.
+	// Record shadow-only picks from closed arms (and shadow-demoted CHOP short_distribution picks)
+	// so decision_records.candidate_meta and validation logs capture counter-regime / demoted picks.
 	if longDepth == 0 && len(rep.ShadowLongPool) > 0 {
 		reason := "funnel_long_disabled"
 		if params.FunnelLongEnabled && params.FunnelRegimeGate {
@@ -1358,6 +1404,15 @@ func SelectFunnelFromSnapshots(
 		}
 		for _, sc := range rep.ShadowShortPool {
 			rep.ShadowClosedCoins = append(rep.ShadowClosedCoins, FunnelShadowClosedCoin{Coin: sc, Reason: reason})
+		}
+	} else if shortDepth > 0 && liveShortDistCap == 0 && len(rep.ShadowShortPool) > 0 {
+		for _, sc := range rep.ShadowShortPool {
+			if sc.Archetype == PatternShortDistribution {
+				rep.ShadowClosedCoins = append(rep.ShadowClosedCoins, FunnelShadowClosedCoin{
+					Coin:   sc,
+					Reason: "funnel_chop_short_distribution_shadow",
+				})
+			}
 		}
 	}
 

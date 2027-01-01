@@ -90,6 +90,24 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 	if !merged.CoinSource.FunnelStage2Gates.EffectiveL1Structure() {
 		t.Fatalf("expected untouched stage-2 gate L1 to stay true")
 	}
+	if !merged.CoinSource.FunnelStage2Gates.EffectiveS1StructureTrigger() {
+		t.Fatalf("expected untouched short gate S1 to stay true")
+	}
+	if merged.CoinSource.FunnelStage2Gates.EffectiveS2Extension() ||
+		merged.CoinSource.FunnelStage2Gates.EffectiveS3OI() ||
+		merged.CoinSource.FunnelStage2Gates.EffectiveS5Room() {
+		t.Fatalf("expected S2/S3/S5 demoted to record-only (false) by default")
+	}
+	if merged.CoinSource.FunnelStage2Gates.EffectiveS4Climax() {
+		t.Fatalf("expected S4 climax veto permanently false")
+	}
+	explicitS4 := &FunnelStage2GateConfig{S4Climax: boolPtrTest(true), S3OI: boolPtrTest(true)}
+	if explicitS4.EffectiveS4Climax() {
+		t.Fatalf("expected EffectiveS4Climax() to remain false even if legacy config set s4_climax=true")
+	}
+	if !explicitS4.EffectiveS3OI() {
+		t.Fatalf("expected explicit s3_oi=true opt-in to enable S3")
+	}
 
 	// Verify JSON round-trip preserves explicit false booleans.
 	blob, err := json.Marshal(merged)

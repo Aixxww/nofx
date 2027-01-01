@@ -28,6 +28,14 @@ func validateStrategyConfig(config *store.StrategyConfig) []string {
 	// (P6) and need no API key; the old NofxOS-key warning was removed in
 	// P24a together with the dead key field.
 
+	if config.CoinSource.IsAI500FunnelMode() && config.RiskControl.MinCodeConfidence > 0 {
+		if config.Language == "zh" {
+			warnings = append(warnings, fmt.Sprintf("min_code_confidence (%d) 在 AI500 Regime 漏斗模式下不生效：漏斗分型（funnel_long / short_downtrend / short_distribution）按设计保持未评分（scored=false），豁免旧版 P45 公式", config.RiskControl.MinCodeConfidence))
+		} else {
+			warnings = append(warnings, fmt.Sprintf("min_code_confidence (%d) is inactive in AI500 regime funnel mode: funnel archetypes (funnel_long / short_downtrend / short_distribution) stay unscored (scored=false) and are exempt from the legacy P45 rubric", config.RiskControl.MinCodeConfidence))
+		}
+	}
+
 	return warnings
 }
 

@@ -2358,8 +2358,8 @@ export function StrategyStudioPage() {
                             value: 'funnel',
                             zh: 'Regime 漏斗（Stage 0/1/2）',
                             en: 'Regime funnel (Stage 0/1/2)',
-                            zhDesc: 'Stage 0 按市场宽度判定 UP / DOWN / CHOP；Stage 1 多空走廊分池；Stage 2 每侧 5 道硬门；存活者按分数送入 LLM。',
-                            enDesc: 'Stage 0 classifies the regime (UP / DOWN / CHOP) from market breadth; Stage 1 builds long/short corridor pools; Stage 2 applies 5 hard gates per side; survivors go to the LLM by score.',
+                            zhDesc: 'Stage 0 按市场宽度判定 UP / DOWN / CHOP；Stage 1 多空走廊分池；Stage 2 确定性结构与量能门控；存活者按分数送入 LLM。',
+                            enDesc: 'Stage 0 classifies the regime (UP / DOWN / CHOP) from market breadth; Stage 1 builds long/short corridor pools; Stage 2 applies deterministic structure & participation gates; survivors go to the LLM by score.',
                           },
                         ] as const
                       ).map((option) => {
@@ -2435,14 +2435,14 @@ export function StrategyStudioPage() {
                                 value: 'long_only',
                                 zh: '仅多头',
                                 en: 'Long only',
-                                zhDesc: '只运行多头走廊与多头硬门，空头侧不送审。',
+                                zhDesc: '只运行多头走廊与多头门控，空头侧不送审。',
                                 enDesc: 'Only the long corridor and long gates run; the short side is never sent to the LLM.',
                               },
                               {
                                 value: 'short_only',
                                 zh: '仅空头',
                                 en: 'Short only',
-                                zhDesc: '只运行空头走廊与空头硬门，多头侧不送审。',
+                                zhDesc: '只运行空头走廊与空头门控，多头侧不送审。',
                                 enDesc: 'Only the short corridor and short gates run; the long side is never sent to the LLM.',
                               },
                             ] as const
@@ -2501,8 +2501,8 @@ export function StrategyStudioPage() {
                             <span className="mt-0.5 block text-xs text-nofx-text-muted">
                               {text(
                                 language,
-                                '开启（默认）：UP 只送审多头、DOWN 只送审空头、CHOP 两侧须有相对强弱且额度减半；逆势侧只做影子记账。关闭：regime 仍计算并写入日志，但不再关闭任何一侧。',
-                                'On (default): UP sends only longs, DOWN only shorts, CHOP requires relative strength on both sides with half quotas; the counter-trend side is shadow-logged only. Off: the regime is still computed and logged but never closes a side.'
+                                '开启（默认）：UP 只送审多头（2L/0S，空头仅影子记账）；DOWN（1L/1S，允许抗跌多头）与 CHOP（1L/1S，两侧需相对强弱）双向保留。关闭：regime 仍计算并写入日志，但不再关闭任何一侧。',
+                                'On (default): UP sends only longs (2L/0S, shorts shadow-logged only); DOWN (1L/1S, relative-strength longs allowed) and CHOP (1L/1S, relative strength on both sides) keep both sides open. Off: the regime is still computed and logged but never closes a side.'
                               )}
                             </span>
                           </span>
@@ -2525,8 +2525,8 @@ export function StrategyStudioPage() {
                             <span className="mt-0.5 block text-xs text-nofx-text-muted">
                               {text(
                                 language,
-                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：趋势侧 12、逆势侧 0（仅影子）、CHOP 每侧 6。',
-                                'Stage 1 pool cap per side. Auto = regime quota: trend side 12, counter-trend side 0 (shadow only), CHOP 6 per side.'
+                                'Stage 1 每侧入池上限。自动 = 按 regime 额度：UP 多 12 / 空 0（仅影子），DOWN 与 CHOP 每侧 6。',
+                                'Stage 1 pool cap per side. Auto = regime quota: UP 12L / 0S (shorts shadow only), DOWN and CHOP 6 per side.'
                               )}
                             </span>
                           </span>

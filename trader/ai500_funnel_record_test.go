@@ -81,15 +81,17 @@ func TestFunnelDecisionRecordLogging_MetaAndShadowClosedArms(t *testing.T) {
 				},
 			},
 		},
+		FunnelExemptMinCodeConf: 75,
 		FunnelStage2Meta: map[string]kernel.FunnelCandidateMeta{
 			"SUIUSDT": {
-				Regime:       "UP",
-				RegimeDetail: "UP(raw=UP,B4=0.72,B1=0.60,M4=+1.80%,M1=+0.45%,N=150)",
-				Archetype:    localdata.PatternFunnelLong,
-				Stage1Score:  0.76,
-				Stage2Score:  0.86,
-				GateSummary:  "BTC:pass,L1:pass,L2:pass,L3:pass,L4:pass,L5:pass",
-				Stage2Pass:   true,
+				Regime:        "UP",
+				RegimeDetail:  "UP(raw=UP,B4=0.72,B1=0.60,M4=+1.80%,M1=+0.45%,N=150)",
+				Archetype:     localdata.PatternFunnelLong,
+				Stage1Score:   0.76,
+				Stage2Score:   0.86,
+				GateSummary:   "BTC:pass,L1:pass,L2:pass,L3:pass,L4:pass,L5:pass",
+				Stage2Pass:    true,
+				SellingClimax: true,
 			},
 			"APTUSDT": {
 				Regime:       "UP",
@@ -118,9 +120,9 @@ func TestFunnelDecisionRecordLogging_MetaAndShadowClosedArms(t *testing.T) {
 	if len(record.CandidateCoins) != 1 || record.CandidateCoins[0] != "SUIUSDT" {
 		t.Fatalf("record.CandidateCoins = %v, want [SUIUSDT]", record.CandidateCoins)
 	}
-	// 2. SUIUSDT has Prompt=true and Stage 2 score/gates.
+	// 2. SUIUSDT has Prompt=true and Stage 2 score/gates/climax flag.
 	suiMeta := record.CandidateMeta["SUIUSDT"]
-	if !suiMeta.Prompt || suiMeta.FunnelStage2Score != 0.86 || !strings.Contains(suiMeta.FunnelGates, "L5:pass") {
+	if !suiMeta.Prompt || suiMeta.FunnelStage2Score != 0.86 || !strings.Contains(suiMeta.FunnelGates, "L5:pass") || !suiMeta.FunnelShortClimax {
 		t.Fatalf("unexpected SUIUSDT meta: %+v", suiMeta)
 	}
 	// 3. APTUSDT has Prompt=false, DropReason=funnel_s2_l2_volume, and full gate mask.
@@ -133,8 +135,9 @@ func TestFunnelDecisionRecordLogging_MetaAndShadowClosedArms(t *testing.T) {
 	if !ok || arbMeta.Prompt || arbMeta.DropReason != "funnel_regime_closed_UP" || arbMeta.FunnelArchetype != localdata.PatternShortDowntrend {
 		t.Fatalf("expected counter-regime shadow coin ARBUSDT in CandidateMeta, got ok=%v meta=%+v", ok, arbMeta)
 	}
-	// 5. ExecutionLog records the [AI500-Funnel] cycle summary.
-	if len(record.ExecutionLog) != 1 || !strings.Contains(record.ExecutionLog[0], "[AI500-Funnel]") {
-		t.Fatalf("expected [AI500-Funnel] execution log line, got %v", record.ExecutionLog)
+	// 5. ExecutionLog records the [AI500-Funnel] cycle summary + inactive min_code_confidence telemetry.
+	if len(record.ExecutionLog) != 1 || !strings.Contains(record.ExecutionLog[0], "[AI500-Funnel]") ||
+		!strings.Contains(record.ExecutionLog[0], "code_conf=unscored(min_code_confidence=75_inactive)") {
+		t.Fatalf("expected [AI500-Funnel] execution log line with p45 telemetry, got %v", record.ExecutionLog)
 	}
 }

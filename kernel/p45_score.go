@@ -28,7 +28,18 @@ import (
 // extended to oversold_bounce board shorts on 2026-12-31 after 3
 // live shorts (POWER -2.47, FF -7.50, FIGHT +8.50). Unscored opens
 // (non-playbook patterns, supplement/manual symbols without playbook
-// metadata) pass; the score still sizes nothing.
+// metadata, and revised AI500 funnel archetypes funnel_long /
+// short_downtrend / short_distribution) pass; the score still sizes nothing.
+//
+// IMPORTANT (FUNNEL-BACKTEST-0101 §4 & §7.1): DO NOT map revised AI500 funnel
+// archetypes (funnel_long, short_downtrend, short_distribution) into the legacy
+// P45 rubrics below or gate them with min_code_confidence. On the 328-round
+// funnel survivor sample, legacy P45 scores exhibit a severe U-shaped inversion
+// (<70 bucket p_res = 60.6% [+10.1pp lift] vs 70-79 bucket p_res = 28.6%-35.0%
+// [-15.2pp lift]) because legacy P45 rewards dual-positive OI and 1.0-1.5x
+// volume while penalizing DistATR > 1.2 and missing 4h alignment. Funnel
+// archetypes therefore intentionally return scored=false and emit explicit
+// telemetry/log notes whenever min_code_confidence > 0 is configured.
 //
 // Rubric mapping (prompt text → code), with the interpretation
 // choices made explicit:
@@ -293,10 +304,35 @@ func scoreShortVolumeBand(vol, distATR float64) (pts int, softFail bool) {
 	}
 }
 
+// funnelV2UnscoredArchetype reports whether meta carries a revised AI500 funnel
+// archetype tag (funnel_long, short_downtrend, short_distribution) without any
+// legacy P45 playbook tag (trend_continuation, strong_breakout, oversold_bounce).
+func funnelV2UnscoredArchetype(meta *candidateMeta) (string, bool) {
+	if meta == nil {
+		return "", false
+	}
+	var funnelTag string
+	for _, tag := range meta.PatternTags {
+		switch tag {
+		case "trend_continuation", "strong_breakout", localdata.PatternOversoldBounce:
+			return "", false
+		case localdata.PatternFunnelLong, localdata.PatternShortDowntrend, localdata.PatternShortDistribution:
+			if funnelTag == "" {
+				funnelTag = tag
+			}
+		}
+	}
+	return funnelTag, funnelTag != ""
+}
+
 // scoreDecisionConfidence computes and records the P1-1 code score
 // on a long or short open. Called from validation after hard gates.
 // When min_code_confidence is configured, a scored open below the
-// threshold is rejected; unscored opens pass. Never resizes.
+// threshold is rejected; unscored opens pass. For revised AI500 funnel
+// candidates (scored=false by design; FUNNEL-BACKTEST-0101 §4/§7.1),
+// an explicit telemetry note and log line are emitted whenever
+// min_code_confidence > 0 so the configured threshold never silently
+// appears active. Never resizes.
 func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 	if d == nil || (d.Action != "open_long" && d.Action != "open_short") {
 		return nil
@@ -331,6 +367,18 @@ func scoreDecisionConfidence(d *Decision, gates decisionGateParams) error {
 		return nil
 	}
 	if !scored {
+		if gates.minCodeConfidence > 0 {
+			funnelArch, isFunnelArch := funnelV2UnscoredArchetype(meta)
+			if isFunnelArch || gates.ai500FunnelV2 {
+				if funnelArch == "" {
+					funnelArch = "ai500_funnel"
+				}
+				note := fmt.Sprintf("[P45] %s (%s) funnel archetype %q unscored (scored=false): min_code_confidence=%d inactive (legacy P45 rubric exempted)",
+					d.Symbol, d.Action, funnelArch, gates.minCodeConfidence)
+				d.PricingNotes = append(d.PricingNotes, note)
+				logger.Infof("ℹ️  %s", note)
+			}
+		}
 		return nil
 	}
 	d.CodeConfidence = &score

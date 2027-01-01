@@ -115,6 +115,7 @@ type CandidateMeta struct {
 	FunnelStage1Score  float64 `json:"funnel_s1_score,omitempty"`
 	FunnelStage2Score  float64 `json:"funnel_s2_score,omitempty"`
 	FunnelGates        string  `json:"funnel_gates,omitempty"`
+	FunnelShortClimax  bool    `json:"funnel_s4_climax,omitempty"`
 }
 
 // AccountSnapshot account state snapshot

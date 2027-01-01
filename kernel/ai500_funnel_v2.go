@@ -25,28 +25,32 @@ import (
 // ============================================================================
 
 const (
-	// Long Stage 2 gate thresholds [UNVALIDATED] (Opus §5.3).
-	funnelS2LongDist1hPullbackMin = -0.35   // [UNVALIDATED] L1: EMA20_1h > EMA50_1h && Dist1hATR >= -0.35
-	funnelS2LongVol15mMin         = 0.60    // [UNVALIDATED] L2: VolRatio15m >= 0.6
-	funnelS2LongVol1hAggMin       = 0.80    // [UNVALIDATED] L2: VolRatio1h_agg >= 0.8
-	funnelS2LongDistMin           = 0.20    // [UNVALIDATED] L3: primary strike zone [+0.2, +2.5] ATR
-	funnelS2LongDistPullbackMin   = -0.40   // [UNVALIDATED] L3: pullback reclaim zone [-0.4, +0.2) ATR
-	funnelS2LongDistMax           = 2.50    // [UNVALIDATED] L3: DistATR15m <= +2.5
-	funnelS2LongRSI1hMax          = 80.0    // [UNVALIDATED] L3: RSI1h <= 80
-	funnelS2LongOI1hMinPct        = -1.0    // [UNVALIDATED] L4: OI1h >= -1.0%
-	funnelS2LongCrowdedFund8hMin  = 0.0002  // [UNVALIDATED] L4: +0.02% / 8h crowding condition
-	funnelS2LongCrowdedMom24Min   = 15.0    // [UNVALIDATED] L4: mom24 >= +15% crowding condition
-	funnelS2LongCrowdedCLVMin     = 0.95    // [UNVALIDATED] L4: CLV >= 0.95 crowding condition
-	funnelS2LongBonusVolMin       = 1.50    // [UNVALIDATED] +0.10 bonus when VolRatio15m >= 1.5
-	funnelS2LongBonusTBRMin       = 0.52    // [UNVALIDATED] +0.05 bonus when TakerBuyShare_1h >= 0.52
+	// Long Stage 2 gate thresholds [UNVALIDATED] (Opus §5.3 + FUNNEL-BACKTEST-0101 §7.3).
+	funnelS2LongDist1hPullbackMin        = -0.35  // [UNVALIDATED] L1: EMA20_1h > EMA50_1h && Dist1hATR >= -0.35
+	funnelS2LongVol15mMin                = 0.60   // [UNVALIDATED] L2: VolRatio15m >= 0.6
+	funnelS2LongVol1hAggMin              = 0.80   // [UNVALIDATED] L2: VolRatio1h_agg >= 0.8
+	funnelS2ChopLongTBRMin               = 0.50   // [UNVALIDATED] L2 (CHOP): TakerBuyShare_1h >= 0.50 (FUNNEL-BACKTEST-0101 §7.3)
+	funnelS2ChopLongVol1hAggFallbackMin  = 1.10   // [UNVALIDATED] L2 (CHOP): fallback VolRatio1h_agg >= 1.10 when TakerBuyShare_1h is nil (FUNNEL-BACKTEST-0101 §7.3)
+	funnelS2LongDistMin                  = 0.20   // [UNVALIDATED] L3: primary strike zone [+0.2, +2.5] ATR
+	funnelS2LongDistPullbackMin          = -0.40  // [UNVALIDATED] L3: pullback reclaim zone [-0.4, +0.2) ATR
+	funnelS2LongDistMax                  = 2.50   // [UNVALIDATED] L3: DistATR15m <= +2.5
+	funnelS2LongRSI1hMax                 = 80.0   // [UNVALIDATED] L3: RSI1h <= 80
+	funnelS2LongOI1hMinPct               = -1.0   // [UNVALIDATED] L4: OI1h >= -1.0%
+	funnelS2LongCrowdedFund8hMin         = 0.0002 // [UNVALIDATED] L4: +0.02% / 8h crowding condition
+	funnelS2LongCrowdedMom24Min          = 15.0   // [UNVALIDATED] L4: mom24 >= +15% crowding condition
+	funnelS2LongCrowdedCLVMin            = 0.95   // [UNVALIDATED] L4: CLV >= 0.95 crowding condition
+	funnelS2LongBonusVolMin              = 1.50   // [UNVALIDATED] +0.10 bonus when VolRatio15m >= 1.5
+	funnelS2LongBonusTBRMin              = 0.52   // [UNVALIDATED] +0.05 bonus when TakerBuyShare_1h >= 0.52
 
-	// Short Stage 2 gate thresholds [UNVALIDATED] (Opus §5.3).
-	funnelS2ShortDistMin        = -1.20  // [UNVALIDATED] S2: DistATR15m >= -1.2
-	funnelS2ShortDistMax        = 0.80   // [UNVALIDATED] S2: DistATR15m <= +0.8
-	funnelS2ShortRSI1hMin       = 30.0   // [UNVALIDATED] S2: RSI1h >= 30
-	funnelS2ShortClimaxDistMax  = -0.80  // [UNVALIDATED] S4: DistATR15m < -0.8 && VolRatio15m >= 2.0 -> veto
-	funnelS2ShortClimaxVolMin   = 2.00   // [UNVALIDATED] S4: selling climax volume threshold
-	funnelS2ShortTriggerHalfBar = 0.50   // [UNVALIDATED] S1: bearish 15m close or lower 50% of range
+	// Short Stage 2 thresholds [UNVALIDATED] (Opus §5.3 + FUNNEL-BACKTEST-0101 §5.1/§7.2:
+	// S1 remains the sole active short hard gate by default; S2/S3/S5 are demoted to
+	// record-only by default; S4 climax veto is removed and recorded as a feature only).
+	funnelS2ShortDistMin        = -1.20 // [UNVALIDATED] S2 (record-only by default): DistATR15m >= -1.2
+	funnelS2ShortDistMax        = 0.80  // [UNVALIDATED] S2 (record-only by default): DistATR15m <= +0.8
+	funnelS2ShortRSI1hMin       = 30.0  // [UNVALIDATED] S2 (record-only by default): RSI1h >= 30
+	funnelS2ShortClimaxDistMax  = -0.80 // [UNVALIDATED] S4 feature (no veto): DistATR15m < -0.8 && VolRatio15m >= 2.0
+	funnelS2ShortClimaxVolMin   = 2.00  // [UNVALIDATED] S4 feature (no veto): selling climax volume threshold
+	funnelS2ShortTriggerHalfBar = 0.50  // [UNVALIDATED] S1: bearish 15m close or lower 50% of range
 
 	// Shared Stage 2 geometry & safety thresholds [UNVALIDATED] (Opus §5.3).
 	funnelS2StopPctMin       = 1.50 // [UNVALIDATED] L5/S5: structural stop >= 1.5%
@@ -102,6 +106,7 @@ type FunnelCandidateMeta struct {
 	Room4hPct       float64
 	Room4hUnbounded bool
 	StopPct         float64
+	SellingClimax   bool // S4 observational feature (DistATR15m < -0.80 && VolRatio15m >= 2.00); never vetoes
 }
 
 func funnelMetaFromSelectedCoin(coin localdata.SelectedCoin) *FunnelCandidateMeta {
@@ -330,7 +335,11 @@ func parseContextRecentStopCooldown(ctx *Context, symbol, side string) (bool, ti
 
 // ResolveFunnelStage2PromptCaps resolves per-side and total prompt candidate
 // caps according to regime, funnel_long_enabled, funnel_short_enabled, and
-// funnel_regime_gate (Opus §2.3, §5.3).
+// funnel_regime_gate (Opus §2.3, §5.3 + FUNNEL-BACKTEST-0101 §0.2):
+//   - UP (regime_gate=true): 2L / 0S (shorts closed; shadow shorts had 32.5% p_res).
+//   - DOWN (regime_gate=true): 1L / 1S (longs NOT closed; Stage 0 DOWN 4h persistence
+//     was 42.4% with longs outperforming in 55.6% of rounds).
+//   - CHOP (regime_gate=true): 1L / 1S.
 // When mergeByScoreOnly is true (mixed mode with regime_gate=false), survivors
 // from both sides compete in a single score-sorted pool up to totalCap.
 func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (longCap, shortCap, totalCap int, mergeByScoreOnly bool) {
@@ -352,9 +361,11 @@ func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (lo
 			}
 			shortCap = 0
 		case localdata.FunnelRegimeDOWN:
-			longCap = 0
+			if longOn {
+				longCap = store.DefaultFunnelDownPromptCap
+			}
 			if shortOn {
-				shortCap = store.DefaultFunnelTrendPromptCap
+				shortCap = store.DefaultFunnelDownPromptCap
 			}
 		default: // CHOP
 			if longOn {
@@ -412,6 +423,9 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 	}
 	if ctx.FunnelStage2Meta == nil {
 		ctx.FunnelStage2Meta = make(map[string]FunnelCandidateMeta, len(ctx.CandidateCoins))
+	}
+	if cfg.RiskControl.MinCodeConfidence > 0 {
+		ctx.FunnelExemptMinCodeConf = cfg.RiskControl.MinCodeConfidence
 	}
 
 	regime := localdata.FunnelRegimeCHOP
@@ -656,7 +670,16 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			recordGate("L1", passL1, gatesCfg.EffectiveL1Structure(), FunnelDropL1Structure)
 
 			// L2 Participation: VolRatio15m >= 0.6 && VolRatio1h_agg >= 0.8.
+			// In CHOP, apply FUNNEL-BACKTEST-0101 §7.3 tightening [UNVALIDATED]:
+			// require TakerBuyShare_1h >= 0.50 (or VolRatio1h_agg >= 1.10 when TBR is nil).
 			passL2 := okVol15 && vol15 >= funnelS2LongVol15mMin && okVolAgg && vol1hAgg >= funnelS2LongVol1hAggMin
+			if passL2 && strings.EqualFold(meta.Regime, localdata.FunnelRegimeCHOP) {
+				if tbr1h != nil {
+					passL2 = *tbr1h >= funnelS2ChopLongTBRMin
+				} else {
+					passL2 = vol1hAgg >= funnelS2ChopLongVol1hAggFallbackMin
+				}
+			}
 			recordGate("L2", passL2, gatesCfg.EffectiveL2Volume(), FunnelDropL2Volume)
 
 			// L3 Extension: DistATR15m in [+0.2, +2.5] (or [-0.4, +0.2) with 15m reclaim) && RSI1h <= 80.
@@ -705,22 +728,30 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			passS1 := structOK && trigOK
 			recordGate("S1", passS1, gatesCfg.EffectiveS1StructureTrigger(), FunnelDropS1StructureTrigger)
 
-			// S2 Extension: DistATR15m in [-1.2, +0.8] && RSI1h >= 30.
+			// S2 Extension (record-only by default; FUNNEL-BACKTEST-0101 §5.1 Δp_res = -6.5pp):
+			// DistATR15m in [-1.2, +0.8] && RSI1h >= 30.
 			passS2 := okRSI1h && rsi1h >= funnelS2ShortRSI1hMin &&
 				checks15.DistATR >= funnelS2ShortDistMin && checks15.DistATR <= funnelS2ShortDistMax
 			recordGate("S2", passS2, gatesCfg.EffectiveS2Extension(), FunnelDropS2Extension)
 
-			// S3 OI: veto OI1h < 0 && OI4h < 0.
+			// S3 OI (record-only by default; FUNNEL-BACKTEST-0101 §5.1 Δp_res = -1.6pp):
+			// diagnostic check on OI1h < 0 && OI4h < 0 (dual-positive OI still receives +0.10 bonus below).
 			dualNegOI := oi1h != nil && oi4h != nil && *oi1h < 0 && *oi4h < 0
 			passS3 := !dualNegOI
 			recordGate("S3", passS3, gatesCfg.EffectiveS3OI(), FunnelDropS3OI)
 
-			// S4 Selling Climax: veto DistATR15m < -0.8 && VolRatio15m >= 2.0.
+			// S4 Selling Climax observational feature (veto REMOVED per FUNNEL-BACKTEST-0101 §0.4/§5.1/§7.2:
+			// rejected episodes had p_res = 63.9%, Δp_res = -19.4pp; kept strictly as a recorded feature).
 			climax := okVol15 && checks15.DistATR < funnelS2ShortClimaxDistMax && vol15 >= funnelS2ShortClimaxVolMin
-			passS4 := !climax
-			recordGate("S4", passS4, gatesCfg.EffectiveS4Climax(), FunnelDropS4Climax)
+			meta.SellingClimax = climax
+			if climax {
+				gateTokens = append(gateTokens, "S4:climax")
+			} else {
+				gateTokens = append(gateTokens, "S4:none")
+			}
 
-			// S5 Room / Geometry: structural stop in [1.5%, 5.0%] AND nearest 4h support >= 2.5% (or unbounded).
+			// S5 Room / Geometry (record-only by default; FUNNEL-BACKTEST-0101 §5.1 Δp_res = +0.2pp):
+			// diagnostic check on structural stop in [1.5%, 5.0%] AND nearest 4h support >= 2.5% (or unbounded).
 			stopValid := stopOK && stopPct >= funnelS2StopPctMin && stopPct <= funnelS2StopPctMax
 			roomValid := roomOK && (roomUnbounded || room4hPct >= funnelS2MinRoom4hPct)
 			passS5 := stopValid && roomValid
@@ -812,8 +843,12 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 		}
 	}
 	sort.Strings(rejectLabels)
-	logger.Infof("🎯 [AI500-Funnel S2] regime=%s s1=%d -> s2_pass=%d -> prompt=%d %v rejects=%v",
-		regimeDetail, initialCount, len(survivors), len(kept), keptLabels, rejectLabels)
+	p45Note := ""
+	if ctx.FunnelExemptMinCodeConf > 0 {
+		p45Note = fmt.Sprintf(" code_conf=unscored(min_code_confidence=%d_inactive)", ctx.FunnelExemptMinCodeConf)
+	}
+	logger.Infof("🎯 [AI500-Funnel S2] regime=%s s1=%d -> s2_pass=%d -> prompt=%d %v rejects=%v%s",
+		regimeDetail, initialCount, len(survivors), len(kept), keptLabels, rejectLabels, p45Note)
 
 	for _, extra := range passthroughNonAI500 {
 		if len(kept) >= store.MaxCandidateCoins {
@@ -859,8 +894,12 @@ func FormatFunnelCycleLogLine(ctx *Context) string {
 			promptList = append(promptList, fmt.Sprintf("%s:%s", c.Symbol, c.BoardSide))
 		}
 	}
-	return fmt.Sprintf("[AI500-Funnel] regime=%s s1_live=%d shadow=(L:%d,S:%d) prompt=%d %v",
-		regimeSummary, s1Live, s1ShadowL, s1ShadowS, len(promptList), promptList)
+	p45Note := ""
+	if ctx.FunnelExemptMinCodeConf > 0 {
+		p45Note = fmt.Sprintf(" code_conf=unscored(min_code_confidence=%d_inactive)", ctx.FunnelExemptMinCodeConf)
+	}
+	return fmt.Sprintf("[AI500-Funnel] regime=%s s1_live=%d shadow=(L:%d,S:%d) prompt=%d %v%s",
+		regimeSummary, s1Live, s1ShadowL, s1ShadowS, len(promptList), promptList, p45Note)
 }
 
 // validateFunnelV2PostLLMGates enforces post-LLM board-side consistency and

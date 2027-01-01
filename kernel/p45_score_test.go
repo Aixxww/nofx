@@ -494,3 +494,55 @@ func TestShortCodeConfidenceGateAndDecisionJSON(t *testing.T) {
 		t.Fatalf("gate-off decision_json %s missing code_confidence:73", string(offJSON))
 	}
 }
+
+func TestFunnelArchetypes_RemainUnscoredWithExplicitTelemetry(t *testing.T) {
+	// Funnel archetypes (funnel_long, short_downtrend, short_distribution) must NOT
+	// bind the inverted legacy P45 rubric (scored=false, CodeConfidence=nil), and
+	// must emit an explicit PricingNotes telemetry note whenever min_code_confidence > 0.
+	cases := []struct {
+		action string
+		side   string
+		tag    string
+		checks *primaryChecks
+	}{
+		{action: "open_long", side: "long", tag: "funnel_long", checks: p45Checks()},
+		{action: "open_short", side: "short", tag: "short_downtrend", checks: p45ShortChecks()},
+		{action: "open_short", side: "short", tag: "short_distribution", checks: p45ShortChecks()},
+	}
+	for _, tc := range cases {
+		// Force checks that would score < 75 under legacy P45 (e.g. misaligned 4h) to prove no legacy gate fires!
+		chk := *tc.checks
+		chk.Aligned4h = false
+		chk.ShortAligned4h = false
+
+		d := &Decision{Symbol: "SUIUSDT", Action: tc.action, Confidence: 82}
+		g := decisionGateParams{
+			minCodeConfidence: 75,
+			ai500FunnelV2:     true,
+			checksOf:          func(string) *primaryChecks { return &chk },
+			priceOf:           func(string) (float64, bool) { return 100, true },
+			candidateMetaOf: func(string) (candidateMeta, bool) {
+				return candidateMeta{BoardSide: tc.side, PatternTags: []string{tc.tag}}, true
+			},
+		}
+		if err := scoreDecisionConfidence(d, g); err != nil {
+			t.Fatalf("%s (%s) unexpectedly rejected by legacy P45 gate: %v", tc.tag, tc.action, err)
+		}
+		if d.CodeConfidence != nil {
+			t.Fatalf("%s expected CodeConfidence=nil (scored=false), got %d", tc.tag, *d.CodeConfidence)
+		}
+		if len(d.PricingNotes) != 1 || !strings.Contains(d.PricingNotes[0], "min_code_confidence=75 inactive") || !strings.Contains(d.PricingNotes[0], tc.tag) {
+			t.Fatalf("%s expected explicit inactive min_code_confidence telemetry note, got %v", tc.tag, d.PricingNotes)
+		}
+
+		// When min_code_confidence == 0, no note is needed.
+		dOff := &Decision{Symbol: "SUIUSDT", Action: tc.action, Confidence: 82}
+		g.minCodeConfidence = 0
+		if err := scoreDecisionConfidence(dOff, g); err != nil {
+			t.Fatalf("%s (gate off) unexpected err: %v", tc.tag, err)
+		}
+		if dOff.CodeConfidence != nil || len(dOff.PricingNotes) != 0 {
+			t.Fatalf("%s (gate off) expected nil CodeConfidence & empty PricingNotes, got %v / %v", tc.tag, dOff.CodeConfidence, dOff.PricingNotes)
+		}
+	}
+}

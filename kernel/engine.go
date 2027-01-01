@@ -128,9 +128,10 @@ type Context struct {
 	// (oi_below_threshold | market_data_fetch_failed | no_market_data),
 	// recorded by the market-data fetch so the trader loop can persist
 	// it on the decision record next to the pre-filter candidate list.
-	CandidateDrops     map[string]string                  `json:"-"`
-	FunnelReport       *localdata.FunnelRoundReport       `json:"-"`
-	FunnelStage2Meta   map[string]FunnelCandidateMeta     `json:"-"`
+	CandidateDrops          map[string]string                  `json:"-"`
+	FunnelReport            *localdata.FunnelRoundReport       `json:"-"`
+	FunnelStage2Meta        map[string]FunnelCandidateMeta     `json:"-"`
+	FunnelExemptMinCodeConf int                                `json:"-"`
 	MultiTFMarket      map[string]map[string]*market.Data `json:"-"`
 	OITopDataMap       map[string]*OITopData              `json:"-"`
 	QuantDataMap       map[string]*QuantData              `json:"-"`

@@ -274,13 +274,19 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 	m1 := map[string]float64{}
 	m4 := map[string]float64{}
 
-	// 8 bearish breadth coins -> DOWN regime (B4 <= 0.35, B1 <= 0.50, M4 <= -0.8).
+	// 8 bearish breadth coins + 1 relative-strength long -> DOWN regime (B4 = 1/11 <= 0.35, B1 <= 0.50, M4 <= -0.8).
 	// Include:
 	// - NEWLOWUSDT: CLV = 0.01 (making fresh 24h lows — allowed in DOWN because 0.10 CLV floor was deleted!)
 	// - 4 distribution shorts (mom24 >= +8%, mom4h <= -1.5%, CLV <= 0.75) -> capped at <= 3 slots!
+	// - DOWNRELSTRENGTHUSDT: counter-trend long survivor (mom24=+6%, mom4h=+1.5%, rel4h>=+1.0%, CLV=0.62)
+	//   admitted in DOWN because DOWN no longer closes the long side (6L/6S Stage 1 -> 1L/1S Stage 2)!
 	snaps = append(snaps, makeFunnelSnap("NEWLOWUSDT", 10, -8.0, 20_000_000, 12_000_000, 14.0, 0.01, 0.0000))
 	m4["NEWLOWUSDT"] = -5.0
 	m1["NEWLOWUSDT"] = -1.2
+
+	snaps = append(snaps, makeFunnelSnap("DOWNRELSTRENGTHUSDT", 10, 6.0, 20_000_000, 12_000_000, 14.0, 0.62, 0.0001))
+	m4["DOWNRELSTRENGTHUSDT"] = 1.5
+	m1["DOWNRELSTRENGTHUSDT"] = 0.6
 
 	for i := 1; i <= 4; i++ {
 		sym := fmt.Sprintf("DIST%dUSDT", i)
@@ -305,24 +311,131 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 	if rep.Stage0.Regime != FunnelRegimeDOWN {
 		t.Fatalf("expected DOWN regime, got %+v", rep.Stage0)
 	}
+	if rep.LongDepth != 6 || rep.ShortDepth != 6 {
+		t.Fatalf("expected DOWN quotas (6, 6) keeping long side open, got (%d, %d)", rep.LongDepth, rep.ShortDepth)
+	}
+	if len(rep.ShadowClosedCoins) != 0 {
+		t.Fatalf("expected no regime-closed sides in DOWN when both sides enabled, got %+v", rep.ShadowClosedCoins)
+	}
 	distCount := 0
 	foundNewLow := false
+	foundDownLong := false
 	for _, c := range rep.LiveCoins {
-		if c.Side != "short" {
-			t.Fatalf("expected only shorts in DOWN regime with regime_gate=true, got %+v", c)
+		if c.Symbol == "DOWNRELSTRENGTHUSDT" && c.Side == "long" {
+			foundDownLong = true
 		}
-		if c.Symbol == "NEWLOWUSDT" {
+		if c.Symbol == "NEWLOWUSDT" && c.Side == "short" {
 			foundNewLow = true
 		}
 		if c.Archetype == PatternShortDistribution {
 			distCount++
 		}
 	}
+	if !foundDownLong {
+		t.Fatalf("expected relative-strength long DOWNRELSTRENGTHUSDT admitted in DOWN regime, got %+v", rep.LiveCoins)
+	}
 	if !foundNewLow {
 		t.Fatalf("expected fresh-low coin NEWLOWUSDT (CLV=0.01) admitted in DOWN regime")
 	}
 	if distCount != funnelV2ShortDistMaxSlots {
 		t.Fatalf("expected short_distribution capped at %d, got %d", funnelV2ShortDistMaxSlots, distCount)
+	}
+}
+
+func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
+	t0 := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
+	// Build a balanced CHOP universe (B4 ~ 0.50, M4 ~ 0.0) with 3 >35% top gainers so test candidates are not top-3 excluded.
+	snaps := []SymbolSnapshot{
+		makeFunnelSnap("PUMP1USDT", 10, 41.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP2USDT", 10, 42.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP3USDT", 10, 43.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		// 1. CHOPLOWCLVUSDT: CLV = 0.62 (< 0.70 CHOP floor) -> rejected!
+		makeFunnelSnap("CHOPLOWCLVUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.62, 0.0001),
+		// 2. CHOPWEAKMOMUSDT: mom4h = +1.4% (< +2.0% CHOP floor) -> rejected!
+		makeFunnelSnap("CHOPWEAKMOMUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
+		// 3. CHOPHOTMOMUSDT: mom4h = +9.2% (> +8.0% CHOP ceiling) -> rejected!
+		makeFunnelSnap("CHOPHOTMOMUSDT", 10, 14.0, 18_000_000, 11_000_000, 18.0, 0.80, 0.0001),
+		// 4. CHOPLOWTBRUSDT: CLV = 0.78, mom4h = +3.5%, but TBR_1h = 0.47 (< 0.50 CHOP floor) -> rejected!
+		makeFunnelSnap("CHOPLOWTBRUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
+		// 5. CHOPPASSUSDT: CLV = 0.78 in [0.70, 0.92], mom4h = +3.5% in [2.0%, 8.0%], TBR_1h = 0.53 >= 0.50 -> PASSES!
+		makeFunnelSnap("CHOPPASSUSDT", 10, 8.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
+	}
+	m1 := map[string]float64{
+		"PUMP1USDT": 2.0, "PUMP2USDT": 2.0, "PUMP3USDT": 2.0,
+		"CHOPLOWCLVUSDT": 0.8, "CHOPWEAKMOMUSDT": 0.6, "CHOPHOTMOMUSDT": 1.8,
+		"CHOPLOWTBRUSDT": 0.8, "CHOPPASSUSDT": 1.0,
+	}
+	m4 := map[string]float64{
+		"PUMP1USDT": 10.0, "PUMP2USDT": 10.0, "PUMP3USDT": 10.0,
+		"CHOPLOWCLVUSDT": 3.5, "CHOPWEAKMOMUSDT": 1.4, "CHOPHOTMOMUSDT": 9.2,
+		"CHOPLOWTBRUSDT": 3.5, "CHOPPASSUSDT": 3.5,
+	}
+	// Add 8 mildly negative breadth coins so 8/16 positive -> B4 = 0.50 -> CHOP.
+	for i := 1; i <= 8; i++ {
+		sym := fmt.Sprintf("CHOPNEG%dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, -0.4, 12_000_000, 9_000_000, 10.0, 0.45, 0.0))
+		m4[sym] = -0.5
+		m1[sym] = -0.2
+	}
+	flow := map[string]*FunnelV2FlowFacts{
+		"CHOPLOWCLVUSDT":  {TakerBuyShare1h: f64p(0.55)},
+		"CHOPWEAKMOMUSDT": {TakerBuyShare1h: f64p(0.55)},
+		"CHOPHOTMOMUSDT":  {TakerBuyShare1h: f64p(0.55)},
+		"CHOPLOWTBRUSDT":  {TakerBuyShare1h: f64p(0.47)},
+		"CHOPPASSUSDT":    {TakerBuyShare1h: f64p(0.53)},
+	}
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: false,
+		FunnelRegimeGate:   true,
+	}
+	rep := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, params, nil)
+	if rep.Stage0.Regime != FunnelRegimeCHOP {
+		t.Fatalf("expected CHOP regime, got %+v", rep.Stage0)
+	}
+	if len(rep.LiveCoins) != 1 || rep.LiveCoins[0].Symbol != "CHOPPASSUSDT" {
+		t.Fatalf("expected ONLY CHOPPASSUSDT to pass tightened CHOP long corridor, got %+v", rep.LiveCoins)
+	}
+
+	// Also verify FUNNEL-BACKTEST-0101 §7.2 in CHOP with both sides enabled and regime_gate=true:
+	// CHOP keeps 6L/6S side quotas, admits short_downtrend into LiveCoins, and demotes
+	// short_distribution in CHOP to shadow-only (ShadowShortPool + ShadowClosedCoins).
+	snaps = append(snaps,
+		makeFunnelSnap("CHOPDOWNSHORTUSDT", 10, -6.0, 18_000_000, 11_000_000, 14.0, 0.20, 0.0001),
+		makeFunnelSnap("CHOPDISTSHORTUSDT", 10, 14.0, 18_000_000, 11_000_000, 16.0, 0.55, 0.0001),
+	)
+	m4["CHOPDOWNSHORTUSDT"] = -3.5
+	m1["CHOPDOWNSHORTUSDT"] = -1.0
+	m4["CHOPDISTSHORTUSDT"] = -3.8
+	m1["CHOPDISTSHORTUSDT"] = -1.2
+	// Add 2 mildly positive breadth coins to keep B4 = 10/20 = 0.50 -> CHOP.
+	for i := 1; i <= 2; i++ {
+		sym := fmt.Sprintf("CHOPPOS%dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 1.0, 6_000_000, 5_000_000, 8.0, 0.55, 0.0))
+		m4[sym] = 0.4
+		m1[sym] = 0.1
+	}
+	params.FunnelShortEnabled = true
+	repBoth := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, params, nil)
+	if repBoth.Stage0.Regime != FunnelRegimeCHOP || repBoth.LongDepth != 6 || repBoth.ShortDepth != 6 {
+		t.Fatalf("expected CHOP (6, 6), got regime=%s (%d, %d)", repBoth.Stage0.Regime, repBoth.LongDepth, repBoth.ShortDepth)
+	}
+	liveSyms := map[string]string{}
+	for _, c := range repBoth.LiveCoins {
+		liveSyms[c.Symbol] = c.Archetype
+	}
+	if liveSyms["CHOPPASSUSDT"] != PatternFunnelLong || liveSyms["CHOPDOWNSHORTUSDT"] != PatternShortDowntrend || len(repBoth.LiveCoins) != 2 {
+		t.Fatalf("expected CHOP live [CHOPPASSUSDT, CHOPDOWNSHORTUSDT] (short_distribution excluded from CHOP live), got %+v", repBoth.LiveCoins)
+	}
+	foundShadowDist := false
+	for _, sc := range repBoth.ShadowClosedCoins {
+		if sc.Coin.Symbol == "CHOPDISTSHORTUSDT" && sc.Reason == "funnel_chop_short_distribution_shadow" {
+			foundShadowDist = true
+		}
+	}
+	if !foundShadowDist {
+		t.Fatalf("expected CHOPDISTSHORTUSDT recorded in ShadowClosedCoins as funnel_chop_short_distribution_shadow, got %+v", repBoth.ShadowClosedCoins)
 	}
 }
 

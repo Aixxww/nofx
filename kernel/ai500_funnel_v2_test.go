@@ -286,16 +286,21 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 		f64PtrK(1.5), f64PtrK(3.0), 0.0001,
 	)
 
-	// 2. CLIMAXSHORTUSDT: DistATR15m = (100 - 102.0)/2 = -1.00 < -0.80 AND VolRatio15m = 2.40 >= 2.0 -> fails S4!
+	// 2. CLIMAXSHORTUSDT: DistATR15m = (100 - 103.0)/2 = -1.50 (< -1.20 S2 and < -0.80 S4) AND VolRatio15m = 2.40 >= 2.0,
+	//    with 4h support barrier at 99.0 (1.0% < 2.5% S5):
+	//    - S4 climax veto is REMOVED (SellingClimax=true & S4:climax recorded, NEVER drops!)
+	//    - S2 & S5 are demoted to record-only by default (S2:bypass, S5:bypass)
+	//    - Stage1Score = 0.85 + 0.10 (dual-pos OI) + 0.05 (funding>=0) = 1.00!
 	climaxShort := buildFunnelV2MarketData(
 		"CLIMAXSHORTUSDT", 100.0,
-		102.0, 2.0, 240, 100, 100, false, 95.0, 102.5,
-		102.0, 104.0, 1.5, 38.0, 100.0,
-		103.0, 105.0, 0,
+		103.0, 2.0, 240, 100, 100, false, 95.0, 102.5,
+		102.0, 104.0, 1.5, 26.0, 100.0,
+		103.0, 105.0, 99.0,
 		f64PtrK(1.0), f64PtrK(1.0), 0.0001,
 	)
 
-	// 3. DUALNEGOISHORTUSDT: OI1h = -0.5% < 0 && OI4h = -1.2% < 0 -> fails S3!
+	// 3. DUALNEGOISHORTUSDT: OI1h = -0.5% < 0 && OI4h = -1.2% < 0 -> S3 is demoted to record-only (S3:bypass),
+	//    Stage1Score = 0.80 + 0.05 (funding>=0) = 0.85 -> SURVIVES!
 	dualNegShort := buildFunnelV2MarketData(
 		"DUALNEGOISHORTUSDT", 100.0,
 		101.0, 2.0, 100, 100, 100, false, 95.0, 102.5,
@@ -304,7 +309,16 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 		f64PtrK(-0.5), f64PtrK(-1.2), 0.0001,
 	)
 
-	// 4. GOODLONGUSDT: Stage1Score = 0.72, VolRatio15m = 1.10 (no vol bonus), TBR=0.54 (+0.05) -> Stage2Score = 0.77.
+	// 4. FAILS1SHORTUSDT: 15m candle is green closing in upper range (fails S1 right-side trigger) -> DROPPED by S1!
+	failS1Short := buildFunnelV2MarketData(
+		"FAILS1SHORTUSDT", 100.0,
+		101.0, 2.0, 100, 100, 100, true /*green upper close*/, 95.0, 102.5,
+		102.0, 104.0, 1.5, 42.0, 100.0,
+		103.0, 105.0, 0,
+		f64PtrK(0.5), f64PtrK(0.5), 0.0001,
+	)
+
+	// 5. GOODLONGUSDT: Stage1Score = 0.72, VolRatio15m = 1.10 (no vol bonus), TBR=0.54 (>=0.50 CHOP L2 & >=0.52 +0.05) -> Stage2Score = 0.77.
 	goodLong := buildFunnelV2MarketData(
 		"GOODLONGUSDT", 100.0,
 		98.5, 2.0, 110, 100, 100, true, 97.5, 105.0,
@@ -313,6 +327,18 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
 	)
 
+	// 6. CHOPLOWTBRLONGUSDT: CHOP long with 15m TakerBuyShare = 0.47 (< 0.50 CHOP L2 floor) -> DROPPED by L2!
+	chopLowTBRLong := buildFunnelV2MarketData(
+		"CHOPLOWTBRLONGUSDT", 100.0,
+		98.5, 2.0, 120, 110, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 62.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+	for i := range chopLowTBRLong.TimeframeData["15m"].FullKlines {
+		chopLowTBRLong.TimeframeData["15m"].FullKlines[i].TakerBuyQuoteVolume = 470_000 // 0.47 < 0.50
+	}
+
 	ctx := &Context{
 		Account: AccountInfo{TotalEquity: 1000, AvailableBalance: 1000},
 		CandidateCoins: []CandidateCoin{
@@ -320,6 +346,11 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 				Symbol: "GOODLONGUSDT", Sources: []string{"ai500"}, BoardSide: "long",
 				PatternTags:  []string{localdata.PatternFunnelLong},
 				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.72},
+			},
+			{
+				Symbol: "CHOPLOWTBRLONGUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				PatternTags:  []string{localdata.PatternFunnelLong},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.90},
 			},
 			{
 				Symbol: "DISTSHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short",
@@ -336,30 +367,55 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 				PatternTags:  []string{localdata.PatternShortDowntrend},
 				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.80},
 			},
+			{
+				Symbol: "FAILS1SHORTUSDT", Sources: []string{"ai500"}, BoardSide: "short",
+				PatternTags:  []string{localdata.PatternShortDowntrend},
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.95},
+			},
 		},
 		MarketDataMap: map[string]*market.Data{
 			"BTCUSDT":            calmBTCData(),
 			"GOODLONGUSDT":       goodLong,
+			"CHOPLOWTBRLONGUSDT": chopLowTBRLong,
 			"DISTSHORTUSDT":      distShort,
 			"CLIMAXSHORTUSDT":    climaxShort,
 			"DUALNEGOISHORTUSDT": dualNegShort,
+			"FAILS1SHORTUSDT":    failS1Short,
 		},
 	}
 
 	applyAI500Stage2Funnel(ctx, engine)
 
-	// Mixed mode merges by Stage2Score descending: DISTSHORTUSDT (0.93) ranks #1, GOODLONGUSDT (0.77) ranks #2!
-	if len(ctx.CandidateCoins) != 2 ||
-		ctx.CandidateCoins[0].Symbol != "DISTSHORTUSDT" || ctx.CandidateCoins[0].BoardSide != "short" ||
-		ctx.CandidateCoins[1].Symbol != "GOODLONGUSDT" || ctx.CandidateCoins[1].BoardSide != "long" {
-		t.Fatalf("expected mixed-mode score merge [DISTSHORTUSDT(short), GOODLONGUSDT(long)], got %+v (drops=%+v)",
+	// Ungated mixed mode (totalCap=4) merges all 4 survivors by Stage2Score descending:
+	// CLIMAXSHORTUSDT (1.00), DISTSHORTUSDT (0.93), DUALNEGOISHORTUSDT (0.85), GOODLONGUSDT (0.77)!
+	if len(ctx.CandidateCoins) != 4 ||
+		ctx.CandidateCoins[0].Symbol != "CLIMAXSHORTUSDT" ||
+		ctx.CandidateCoins[1].Symbol != "DISTSHORTUSDT" ||
+		ctx.CandidateCoins[2].Symbol != "DUALNEGOISHORTUSDT" ||
+		ctx.CandidateCoins[3].Symbol != "GOODLONGUSDT" {
+		t.Fatalf("expected mixed-mode score merge [CLIMAXSHORTUSDT, DISTSHORTUSDT, DUALNEGOISHORTUSDT, GOODLONGUSDT], got %+v (drops=%+v)",
 			ctx.CandidateCoins, ctx.CandidateDrops)
 	}
-	if ctx.CandidateDrops["CLIMAXSHORTUSDT"] != FunnelDropS4Climax {
-		t.Fatalf("CLIMAXSHORTUSDT drop = %q, want %q", ctx.CandidateDrops["CLIMAXSHORTUSDT"], FunnelDropS4Climax)
+	if ctx.CandidateDrops["FAILS1SHORTUSDT"] != FunnelDropS1StructureTrigger {
+		t.Fatalf("FAILS1SHORTUSDT drop = %q, want %q", ctx.CandidateDrops["FAILS1SHORTUSDT"], FunnelDropS1StructureTrigger)
 	}
-	if ctx.CandidateDrops["DUALNEGOISHORTUSDT"] != FunnelDropS3OI {
-		t.Fatalf("DUALNEGOISHORTUSDT drop = %q, want %q", ctx.CandidateDrops["DUALNEGOISHORTUSDT"], FunnelDropS3OI)
+	if ctx.CandidateDrops["CHOPLOWTBRLONGUSDT"] != FunnelDropL2Volume {
+		t.Fatalf("CHOPLOWTBRLONGUSDT drop = %q, want %q", ctx.CandidateDrops["CHOPLOWTBRLONGUSDT"], FunnelDropL2Volume)
+	}
+	// Verify S4 climax feature is recorded (SellingClimax=true, S4:climax) while S2 & S5 logged bypass!
+	climaxMeta := ctx.FunnelStage2Meta["CLIMAXSHORTUSDT"]
+	if !climaxMeta.SellingClimax || !strings.Contains(climaxMeta.GateSummary, "S4:climax") ||
+		!strings.Contains(climaxMeta.GateSummary, "S2:bypass") || !strings.Contains(climaxMeta.GateSummary, "S5:bypass") {
+		t.Fatalf("expected SellingClimax=true with S4:climax,S2:bypass,S5:bypass, got %+v", climaxMeta)
+	}
+	dualNegMeta := ctx.FunnelStage2Meta["DUALNEGOISHORTUSDT"]
+	if !strings.Contains(dualNegMeta.GateSummary, "S3:bypass") || !strings.Contains(dualNegMeta.GateSummary, "S4:none") {
+		t.Fatalf("expected S3:bypass & S4:none on DUALNEGOISHORTUSDT, got %+v", dualNegMeta)
+	}
+	// Verify cycle telemetry explicitly flags min_code_confidence=75 as inactive/unscored!
+	cycleLine := FormatFunnelCycleLogLine(ctx)
+	if !strings.Contains(cycleLine, "code_conf=unscored(min_code_confidence=75_inactive)") {
+		t.Fatalf("expected FormatFunnelCycleLogLine to expose inactive min_code_confidence=75, got %q", cycleLine)
 	}
 
 	// Verify post-LLM validation with WIN's p43_hard_gates=true & min_code_confidence=75:
@@ -404,6 +460,12 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 	}
 	if err := validateDecision(&validShort, 1000, 20, 20, 5, 3, gates); err != nil {
 		t.Fatalf("expected valid funnel short_distribution open admitted post-LLM, got err: %v", err)
+	}
+	if validShort.CodeConfidence != nil {
+		t.Fatalf("expected funnel archetype to remain unscored (CodeConfidence=nil), got %v", *validShort.CodeConfidence)
+	}
+	if !strings.Contains(strings.Join(validShort.PricingNotes, " | "), "min_code_confidence=75 inactive") {
+		t.Fatalf("expected explicit PricingNotes telemetry when min_code_confidence=75 is inactive on funnel open, got %v", validShort.PricingNotes)
 	}
 
 	crossSideLong := Decision{
@@ -471,11 +533,47 @@ func TestAI500FunnelV2_OIBackstopPromptAlignmentAndRegimeQuotas(t *testing.T) {
 	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 || merge {
 		t.Fatalf("UP gated caps = (%d,%d,%d,%v), want (2,0,2,false)", l, s, tot, merge)
 	}
-	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 0 || s != 2 || tot != 2 || merge {
-		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (0,2,2,false)", l, s, tot, merge)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
 	}
 	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 || merge {
 		t.Fatalf("CHOP gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
+	}
+
+	// Verify DOWN regime end-to-end admits 1 long survivor + 1 short survivor when FunnelRegimeGate=true.
+	cfgDown := store.GetDefaultStrategyConfig("en")
+	cfgDown.CoinSource = csGated
+	engineDown := NewStrategyEngine(&cfgDown)
+	downLong1 := buildFunnelV2MarketData("DOWNLONG1USDT", 100.0, 98.5, 2.0, 140, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+	downLong2 := buildFunnelV2MarketData("DOWNLONG2USDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+	downShort1 := buildFunnelV2MarketData("DOWNSHORT1USDT", 100.0, 101.5, 2.0, 150, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.5), f64PtrK(0.5), 0.0001)
+	downShort2 := buildFunnelV2MarketData("DOWNSHORT2USDT", 100.0, 101.5, 2.0, 110, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.2), f64PtrK(-0.2), 0.0001)
+	ctxDown := &Context{
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeDOWN, RawRegime: localdata.FunnelRegimeDOWN, B4: 0.25, B1: 0.35, M4: -1.8, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "DOWNLONG1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.80}},
+			{Symbol: "DOWNLONG2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.70}},
+			{Symbol: "DOWNSHORT1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.82}},
+			{Symbol: "DOWNSHORT2USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.75}},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":        calmBTCData(),
+			"DOWNLONG1USDT":  downLong1,
+			"DOWNLONG2USDT":  downLong2,
+			"DOWNSHORT1USDT": downShort1,
+			"DOWNSHORT2USDT": downShort2,
+		},
+	}
+	applyAI500Stage2Funnel(ctxDown, engineDown)
+	if len(ctxDown.CandidateCoins) != 2 ||
+		ctxDown.CandidateCoins[0].Symbol != "DOWNSHORT1USDT" ||
+		ctxDown.CandidateCoins[1].Symbol != "DOWNLONG1USDT" {
+		t.Fatalf("expected DOWN 1L/1S survivors [DOWNSHORT1USDT, DOWNLONG1USDT], got %+v (drops=%+v)", ctxDown.CandidateCoins, ctxDown.CandidateDrops)
+	}
+	if ctxDown.CandidateDrops["DOWNLONG2USDT"] != FunnelDropRankCutoff || ctxDown.CandidateDrops["DOWNSHORT2USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected 2nd DOWN long and 2nd DOWN short dropped by rank cutoff, got %+v", ctxDown.CandidateDrops)
 	}
 	csUngatedMixed := csGated
 	csUngatedMixed.FunnelRegimeGate = boolPtrK(false)

@@ -547,6 +547,9 @@ func applyFunnelOriginToCandidateMeta(meta *store.CandidateMeta, fm *kernel.Funn
 	if fm.GateSummary != "" {
 		meta.FunnelGates = fm.GateSummary
 	}
+	if fm.SellingClimax {
+		meta.FunnelShortClimax = true
+	}
 }
 
 func annotateFunnelShadowOnRecord(record *store.DecisionRecord, ctx *kernel.Context) {

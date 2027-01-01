@@ -58,10 +58,12 @@ const (
 	AI500SelectionModeFunnel = "funnel"
 
 	MaxFunnelPoolDepth            = 30
-	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED]
-	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED]
-	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED]
-	DefaultFunnelChopPromptCap    = 1  // [UNVALIDATED] per side
+	DefaultFunnelTrendPoolDepth   = 12 // [UNVALIDATED] UP trend side Stage 1 pool depth
+	DefaultFunnelDownPoolDepth    = 6  // [UNVALIDATED] per side in DOWN when regime gate is on (1L/1S; FUNNEL-BACKTEST-0101 §0.2)
+	DefaultFunnelChopPoolDepth    = 6  // [UNVALIDATED] per side in CHOP
+	DefaultFunnelTrendPromptCap   = 2  // [UNVALIDATED] UP trend side Stage 2 prompt cap (2L/0S)
+	DefaultFunnelDownPromptCap    = 1  // [UNVALIDATED] per side in DOWN when regime gate is on (1L/1S; FUNNEL-BACKTEST-0101 §0.2)
+	DefaultFunnelChopPromptCap    = 1  // [UNVALIDATED] per side in CHOP (1L/1S)
 	DefaultFunnelUngatedPromptCap = 4  // [UNVALIDATED] total across enabled sides when regime gate is off
 )
 
@@ -1586,10 +1588,17 @@ type AI500ScoreWeights struct {
 }
 
 // FunnelStage2GateConfig holds optional toggles for the revised AI500 Stage 2
-// deterministic gates (Opus Review §5.3, all thresholds [UNVALIDATED]).
-// A nil struct or nil pointer field resolves to true (gate enabled). When a
-// gate is toggled false, Stage 2 still evaluates and logs its pass/fail status
-// in funnel telemetry without dropping the candidate on that gate.
+// deterministic gates (Opus Review §5.3 + FUNNEL-BACKTEST-0101 §5.1/§7, all
+// thresholds [UNVALIDATED]).
+//   - Long gates L1..L5, short gate S1, and BTCFlashValve default to true (enforced).
+//   - Short gates S2, S3, S5 default to false (demoted to record-only after
+//     FUNNEL-BACKTEST-0101 §5.1 showed Δp_res < +2.5pp [Opus H6] and 91.8%
+//     short empty-round starvation); setting their pointer explicitly to true
+//     re-enables hard filtering for experiments.
+//   - Short S4 selling-climax veto is permanently removed (EffectiveS4Climax
+//     always returns false after FUNNEL-BACKTEST-0101 §0.4/§5.1/§7.2 showed
+//     rejected episodes had p_res = 63.9%, Δp_res = -19.4pp); S4 remains a
+//     recorded feature in candidate telemetry.
 type FunnelStage2GateConfig struct {
 	Enabled            *bool `json:"enabled,omitempty"`
 	L1Structure        *bool `json:"l1_structure,omitempty"`
@@ -1607,6 +1616,10 @@ type FunnelStage2GateConfig struct {
 
 func boolPtrDefaultTrue(p *bool) bool {
 	return p == nil || *p
+}
+
+func boolPtrDefaultFalse(p *bool) bool {
+	return p != nil && *p
 }
 
 func (g *FunnelStage2GateConfig) EffectiveEnabled() bool {
@@ -1631,16 +1644,21 @@ func (g *FunnelStage2GateConfig) EffectiveS1StructureTrigger() bool {
 	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S1StructureTrigger))
 }
 func (g *FunnelStage2GateConfig) EffectiveS2Extension() bool {
-	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S2Extension))
+	// Demoted to record-only by default (FUNNEL-BACKTEST-0101 §5.1: Δp_res = -6.5pp, CHOP +0.5pp).
+	return g != nil && g.EffectiveEnabled() && boolPtrDefaultFalse(g.S2Extension)
 }
 func (g *FunnelStage2GateConfig) EffectiveS3OI() bool {
-	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S3OI))
+	// Demoted to record-only by default (FUNNEL-BACKTEST-0101 §5.1: Δp_res = -1.6pp, CHOP +1.2pp).
+	return g != nil && g.EffectiveEnabled() && boolPtrDefaultFalse(g.S3OI)
 }
 func (g *FunnelStage2GateConfig) EffectiveS4Climax() bool {
-	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S4Climax))
+	// Selling climax veto removed (FUNNEL-BACKTEST-0101 §0.4/§5.1/§7.2: rejected p_res = 63.9%, Δp_res = -19.4pp).
+	// Kept strictly as a recorded feature on FunnelCandidateMeta / CandidateMeta.
+	return false
 }
 func (g *FunnelStage2GateConfig) EffectiveS5Room() bool {
-	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.S5Room))
+	// Demoted to record-only by default (FUNNEL-BACKTEST-0101 §5.1: Δp_res = +0.2pp, CHOP -3.5pp).
+	return g != nil && g.EffectiveEnabled() && boolPtrDefaultFalse(g.S5Room)
 }
 func (g *FunnelStage2GateConfig) EffectiveBTCFlashValve() bool {
 	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.BTCFlashValve))
@@ -1984,9 +2002,14 @@ type RiskControlConfig struct {
 	MinConfidence int `json:"min_confidence"`
 	// MinCodeConfidence (2026-12-31, user decision after WIN loss
 	// review): kernel gate on the deterministic P45 code confidence
-	// for scored long and short opens. 0 = off. Unscored opens
-	// (non-playbook patterns, supplement/manual symbols without
-	// playbook metadata) are not gated by it.
+	// for scored legacy playbook opens (trend_continuation,
+	// strong_breakout, oversold_bounce). 0 = off. Unscored opens —
+	// explicitly including revised AI500 funnel archetypes
+	// (funnel_long, short_downtrend, short_distribution), where the
+	// legacy P45 rubric is inverted on funnel survivors
+	// (FUNNEL-BACKTEST-0101 §4/§7.1: <70 bucket p_res 60.6% vs 70-79
+	// 28.6%-35.0%) — stay scored=false (exempt) and emit explicit
+	// cycle/decision telemetry when MinCodeConfidence > 0.
 	MinCodeConfidence int `json:"min_code_confidence,omitempty"`
 	// RelaxAlignment1hOnly (2026-12-31 user decision): P43 H2 requires
 	// only 1h alignment; 4h misalignment lowers code-confidence base.
