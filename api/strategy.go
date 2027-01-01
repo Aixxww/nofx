@@ -648,6 +648,11 @@ func (s *Server) handleStrategyTestRun(c *gin.Context) {
 	engine.ConfigureMultiRouteRuntime(testRunNowFunc, false, nil, "")
 	if testRunBoardProvider != nil {
 		engine.SetBoardProvider(testRunBoardProvider)
+	} else if s.store != nil {
+		// Production: wire the same local snapshot provider live traders
+		// use, so test-run prompts carry microstructure (tbr1h/clv24h)
+		// and quant data identical to live cycles.
+		engine.SetBoardProvider(localdata.NewProvider(s.store.MarketData()))
 	}
 
 	// Get candidate coins
