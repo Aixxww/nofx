@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Bot,
   Check,
+  Copy,
   Download,
   LayoutGrid,
   Loader2,
@@ -59,6 +60,7 @@ import {
   selectionModePatch,
   sideModePatch,
 } from '../lib/ai500Funnel'
+import { buildCopyStrategyPayload } from '../lib/copyStrategy'
 import type { MarketSymbol } from '../lib/api/data'
 import { buildDashboardPath, ROUTES } from '../router/paths'
 
@@ -702,6 +704,9 @@ export function StrategyStudioPage() {
   const [showImport, setShowImport] = useState(false)
   const [importText, setImportText] = useState('')
   const [importing, setImporting] = useState(false)
+  const [copyingStrategyId, setCopyingStrategyId] = useState<string | null>(
+    null
+  )
 
   const editingType = strategyTypeOf(editingConfig)
   const isGrid = editingType === 'grid_trading'
@@ -1290,6 +1295,39 @@ export function StrategyStudioPage() {
     }
   }
 
+  // Copy creates a new inactive, non-default, private strategy from the
+  // SAVED source strategy (fresh owner GET preserves backend-only fields
+  // and credentials verbatim) and selects it for immediate editing.
+  const copyStrategy = async (source: Strategy) => {
+    if (!token || copyingStrategyId) return
+    setCopyingStrategyId(source.id)
+    try {
+      const fresh = await api.getStrategy(source.id)
+      const payload = buildCopyStrategyPayload(
+        fresh,
+        strategies.map((s) => s.name),
+        language
+      )
+      const created = await api.createStrategy(payload)
+      await loadStrategies(created.id, { silent: true })
+      notify.success(
+        text(
+          language,
+          `已复制为「${payload.name}」，可直接编辑`,
+          `Copied as "${payload.name}" — ready to edit`
+        )
+      )
+    } catch (err) {
+      notify.error(
+        err instanceof Error
+          ? err.message
+          : text(language, '复制策略失败', 'Failed to copy strategy')
+      )
+    } finally {
+      setCopyingStrategyId(null)
+    }
+  }
+
   // Export downloads the SAVED strategy (fresh owner GET) as a JSON
   // file. The payload intentionally includes credentials-bearing
   // fields (external data-source headers): it is the owner's own data
@@ -1688,6 +1726,22 @@ export function StrategyStudioPage() {
           </button>
           <button
             type="button"
+            onClick={() =>
+              selectedStrategy && void copyStrategy(selectedStrategy)
+            }
+            disabled={!selectedStrategy || copyingStrategyId !== null}
+            aria-label={text(language, '复制当前策略', 'Copy current strategy')}
+            title={text(language, '复制当前策略', 'Copy current strategy')}
+            className="shrink-0 rounded-lg border border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter p-2.5 text-nofx-text-muted hover:text-nofx-text disabled:opacity-50"
+          >
+            {selectedStrategy && copyingStrategyId === selectedStrategy.id ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowImport(true)}
             aria-label={text(language, '导入策略', 'Import strategy')}
             title={text(language, '导入策略', 'Import strategy')}
@@ -1743,27 +1797,31 @@ export function StrategyStudioPage() {
           </div>
           <div className="space-y-2">
             {strategies.map((strategy) => (
-              <button
+              <div
                 key={strategy.id}
-                type="button"
-                onClick={() => handleSelectStrategy(strategy)}
-                className={`w-full rounded-lg border px-3 py-3 text-left transition ${
+                className={`relative rounded-lg border px-3 py-3 transition ${
                   selectedStrategy?.id === strategy.id
                     ? 'border-nofx-gold bg-nofx-gold/10'
                     : 'border-[rgba(25,36,52,0.14)] bg-nofx-bg-lighter hover:border-[rgba(25,36,52,0.24)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="line-clamp-2 text-sm font-medium text-nofx-text">
-                    {strategy.name}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectStrategy(strategy)}
+                    className="min-w-0 flex-1 text-left after:absolute after:inset-0 after:rounded-lg after:content-['']"
+                  >
+                    <span className="line-clamp-2 text-sm font-medium text-nofx-text">
+                      {strategy.name}
+                    </span>
+                  </button>
                   {strategy.is_active ? (
-                    <span className="rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-xs text-nofx-success">
+                    <span className="shrink-0 rounded-sm bg-nofx-success/15 px-1.5 py-0.5 text-xs text-nofx-success">
                       {text(language, '启用中', 'Active')}
                     </span>
                   ) : null}
                 </div>
-                <div className="mt-1.5">
+                <div className="mt-1.5 flex items-center justify-between gap-2">
                   {strategyTypeOf(strategy.config) === 'grid_trading' ? (
                     <span className="inline-flex items-center gap-1 rounded-sm bg-nofx-gold/15 px-1.5 py-0.5 text-xs text-nofx-gold">
                       <LayoutGrid className="h-3 w-3" />
@@ -1775,13 +1833,36 @@ export function StrategyStudioPage() {
                       {text(language, 'AI 交易', 'AI Trading')}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void copyStrategy(strategy)}
+                    disabled={copyingStrategyId !== null}
+                    aria-label={text(
+                      language,
+                      `复制策略 ${strategy.name}`,
+                      `Copy strategy ${strategy.name}`
+                    )}
+                    title={text(
+                      language,
+                      '复制为新策略并编辑',
+                      'Copy as a new strategy to edit'
+                    )}
+                    className="relative z-10 inline-flex items-center gap-1 rounded-md border border-[rgba(25,36,52,0.14)] bg-nofx-bg px-2 py-0.5 text-xs text-nofx-text-muted transition hover:border-nofx-gold/50 hover:text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {copyingStrategyId === strategy.id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{text(language, '复制', 'Copy')}</span>
+                  </button>
                 </div>
                 {strategy.description ? (
                   <div className="mt-1 line-clamp-2 text-xs text-nofx-text-muted">
                     {strategy.description}
                   </div>
                 ) : null}
-              </button>
+              </div>
             ))}
           </div>
         </aside>
@@ -1901,6 +1982,24 @@ export function StrategyStudioPage() {
                         {text(language, '删除', 'Delete')}
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      onClick={() => void copyStrategy(selectedStrategy)}
+                      disabled={copyingStrategyId !== null}
+                      title={text(
+                        language,
+                        '复制当前已保存的策略为新策略并编辑',
+                        'Copy the saved strategy as a new strategy to edit'
+                      )}
+                      className="inline-flex items-center gap-2 rounded-lg border border-[rgba(25,36,52,0.14)] px-3 py-2 text-sm text-nofx-text-muted hover:text-nofx-text disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {copyingStrategyId === selectedStrategy.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      {text(language, '复制', 'Copy')}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void exportStrategy()}
