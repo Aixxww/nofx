@@ -100,7 +100,7 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 		altcoinPosValueRatio = 1.0
 	}
 
-	writeHardConstraints(&sb, riskControl, btcEthPosValueRatio, altcoinPosValueRatio, singleSymbol, primarySymbol, zh)
+	writeHardConstraints(&sb, riskControl, btcEthPosValueRatio, altcoinPosValueRatio, singleSymbol, primarySymbol, zh, e.config != nil && e.config.CoinSource.IsAI500FunnelMode())
 
 	// 4. Trading frequency (editable)
 	tradingFrequency := englishOnlyPromptSection(promptSections.TradingFrequency, "trading_frequency")
@@ -441,7 +441,7 @@ func writeModeVariant(sb *strings.Builder, variant string, zh bool) {
 	}
 }
 
-func writeHardConstraints(sb *strings.Builder, riskControl store.RiskControlConfig, btcEthPosValueRatio, altcoinPosValueRatio float64, singleSymbol bool, primarySymbol string, zh bool) {
+func writeHardConstraints(sb *strings.Builder, riskControl store.RiskControlConfig, btcEthPosValueRatio, altcoinPosValueRatio float64, singleSymbol bool, primarySymbol string, zh bool, isFunnelV2 bool) {
 	sb.WriteString("# Hard Constraints (Risk Control)\n\n")
 	sb.WriteString("## CODE ENFORCED (backend validation, cannot be bypassed):\n")
 	sb.WriteString(fmt.Sprintf("- Max Positions: %d instruments simultaneously\n", riskControl.MaxPositions))
@@ -498,10 +498,10 @@ func writeHardConstraints(sb *strings.Builder, riskControl store.RiskControlConf
 			sb.WriteString(fmt.Sprintf("- Risk-Reward Ratio: ≥1:%.1f (take_profit / stop_loss)\n", riskControl.MinRiskRewardRatio))
 		}
 	}
-	if riskControl.P43HardGates {
+	if !isFunnelV2 && riskControl.P43HardGates {
 		sb.WriteString("- P43 Entry Gates (long opens, kernel-validated against the printed Computed checks): board/pattern hygiene (H1), 4h+1h EMA alignment (H2), primary-timeframe extension bounds (H3), 1h extension/RSI ceilings (H4), OI participation (H5), volume-chasing block (H6), extreme-funding cap (H8). H7 (structural stop / R:R) is NOT kernel-gated — it is priced under PRICING MODE above.\n")
 	}
-	if riskControl.SymmetricShortGates {
+	if !isFunnelV2 && riskControl.SymmetricShortGates {
 		if riskControl.P43HardGates {
 			sb.WriteString("- Symmetric Funding & Short Entry Gates (G-S2 / G-S3, kernel-validated against Computed checks): fail-closed funding gate (G-S2: funding must be known; open_long rejected at >= +0.05%, open_short rejected at <= -0.05%) and symmetric short hard gates (G-S3: board hygiene H1-S, 4h_short_aligned + 1h_short_aligned price < EMA20 < EMA50 H2-S, primary dist_to_ema20 [-1.8, +0.8] ATR H3-S, 1h dist_to_ema20 >= -2.5 ATR & 1h RSI14 >= 22 H4-S, OI participation H5-S, short volume-chasing block H6-S, extreme negative funding H8-S).\n")
 		} else {
