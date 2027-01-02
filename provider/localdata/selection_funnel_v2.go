@@ -47,11 +47,17 @@ const (
 	funnelV2UpB4Exit           = 0.60        // [UNVALIDATED] hysteresis exit threshold
 	funnelV2UpB1Min            = 0.50        // [UNVALIDATED] B1 >= 0.50
 	funnelV2UpM4Min            = 0.80        // [UNVALIDATED] M4 >= +0.8%
+	funnelV2UpM1Min            = 0.0         // [UNVALIDATED] raw UP requires M1 > 0%
+	funnelV2UpB1Exit           = 0.50        // [UNVALIDATED] confirmed UP exits toward CHOP when B1 < 0.50 && M1 < 0%
+	funnelV2UpM1Exit           = 0.0         // [UNVALIDATED] confirmed UP exits toward CHOP when B1 < 0.50 && M1 < 0%
 	funnelV2DownB4Entry        = 0.35        // [UNVALIDATED] B4 <= 0.35
 	funnelV2DownB4Exit         = 0.40        // [UNVALIDATED] hysteresis exit threshold
 	funnelV2DownB1Max          = 0.50        // [UNVALIDATED] B1 <= 0.50
 	funnelV2DownM4Max          = -0.80       // [UNVALIDATED] M4 <= -0.8%
-	funnelV2RegimeSwitchCycles = 2           // [UNVALIDATED] 2 consecutive 5m cycles to switch
+	funnelV2DownM1Max          = 0.0         // [UNVALIDATED] raw DOWN requires M1 < 0%
+	funnelV2DownB1Exit         = 0.50        // [UNVALIDATED] confirmed DOWN exits toward CHOP when B1 > 0.50 && M1 > 0%
+	funnelV2DownM1Exit         = 0.0         // [UNVALIDATED] confirmed DOWN exits toward CHOP when B1 > 0.50 && M1 > 0%
+	funnelV2RegimeSwitchCycles = 2           // [UNVALIDATED] 2 consecutive cycles to switch
 
 	// Causal historical snapshot windows [UNVALIDATED].
 	funnelV2Snap1hMinAge = 30 * time.Minute
@@ -367,10 +373,17 @@ func ComputeStage0Regime(current []SymbolSnapshot, priceDelta1hPct, priceDelta4h
 	res.B4 = float64(pos4h) / float64(len(vals4h))
 	res.M4 = medianFloat64(vals4h)
 
+	// Design choice for M1 in raw classification [UNVALIDATED]:
+	// Require conjunctive signed 1h median confirmation (M1 > 0 for raw UP,
+	// M1 < 0 for raw DOWN) directly in stateless raw evaluation. This keeps
+	// ComputeStage0Regime pure and symmetric while ensuring an M1 sign flip
+	// against the 4h trend (including on the even-N B1 == 0.50 tie boundary or
+	// flat M1 == 0 median) immediately breaks raw trend into CHOP without adding
+	// extra magnitude parameters.
 	switch {
-	case res.B4 >= funnelV2UpB4Entry && res.B1 >= funnelV2UpB1Min && res.M4 >= funnelV2UpM4Min:
+	case res.B4 >= funnelV2UpB4Entry && res.B1 >= funnelV2UpB1Min && res.M4 >= funnelV2UpM4Min && res.M1 > funnelV2UpM1Min:
 		res.RawRegime = FunnelRegimeUP
-	case res.B4 <= funnelV2DownB4Entry && res.B1 <= funnelV2DownB1Max && res.M4 <= funnelV2DownM4Max:
+	case res.B4 <= funnelV2DownB4Entry && res.B1 <= funnelV2DownB1Max && res.M4 <= funnelV2DownM4Max && res.M1 < funnelV2DownM1Max:
 		res.RawRegime = FunnelRegimeDOWN
 	default:
 		res.RawRegime = FunnelRegimeCHOP
@@ -379,8 +392,11 @@ func ComputeStage0Regime(current []SymbolSnapshot, priceDelta1hPct, priceDelta4h
 	return res
 }
 
-// advanceStage0RegimeHysteresis applies the 2-cycle regime switch debounce and
-// widened 0.60 / 0.40 exit thresholds (Opus §2.3, §5.1).
+// advanceStage0RegimeHysteresis applies the 2-cycle regime switch debounce,
+// widened 0.60 / 0.40 4h exit bands (Opus §2.3, §5.1), and 1h breadth+momentum
+// reversal exit conditions [UNVALIDATED] so confirmed trend exits to CHOP within
+// 2 cycles when 1h flips against the confirmed trend (DOWN exits on B1 > 0.50 &&
+// M1 > 0; UP exits on B1 < 0.50 && M1 < 0) even while 4h B4/M4 lag behind.
 func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw Stage0RegimeResult) Stage0RegimeResult {
 	if state == nil {
 		return raw
@@ -409,17 +425,19 @@ func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw 
 	desired := raw.RawRegime
 	switch state.ConfirmedRegime {
 	case FunnelRegimeUP:
+		upExit1h := raw.B1 < funnelV2UpB1Exit && raw.M1 < funnelV2UpM1Exit
 		if raw.RawRegime == FunnelRegimeDOWN {
 			desired = FunnelRegimeDOWN
-		} else if raw.B4 >= funnelV2UpB4Exit && raw.M4 > 0 {
+		} else if !upExit1h && raw.B4 >= funnelV2UpB4Exit && raw.M4 > 0 {
 			desired = FunnelRegimeUP
 		} else {
 			desired = FunnelRegimeCHOP
 		}
 	case FunnelRegimeDOWN:
+		downExit1h := raw.B1 > funnelV2DownB1Exit && raw.M1 > funnelV2DownM1Exit
 		if raw.RawRegime == FunnelRegimeUP {
 			desired = FunnelRegimeUP
-		} else if raw.B4 <= funnelV2DownB4Exit && raw.M4 < 0 {
+		} else if !downExit1h && raw.B4 <= funnelV2DownB4Exit && raw.M4 < 0 {
 			desired = FunnelRegimeDOWN
 		} else {
 			desired = FunnelRegimeCHOP
@@ -431,13 +449,35 @@ func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw 
 	if desired == state.ConfirmedRegime {
 		state.PendingRegime = ""
 		state.PendingStreak = 0
-	} else {
-		if state.PendingRegime == desired {
-			state.PendingStreak++
-		} else {
-			state.PendingRegime = desired
-			state.PendingStreak = 1
+	} else if state.PendingRegime == desired {
+		state.PendingStreak++
+		if state.PendingStreak >= funnelV2RegimeSwitchCycles {
+			state.ConfirmedRegime = desired
+			state.PendingRegime = ""
+			state.PendingStreak = 0
 		}
+	} else if state.ConfirmedRegime != FunnelRegimeCHOP && state.PendingRegime != "" {
+		// Both the prior pending regime and current desired regime exit the
+		// confirmed trend (one is CHOP, the other is the opposite trend).
+		// Count consecutive non-trend cycles toward exiting to CHOP so an
+		// accelerating reversal (e.g. CHOP -> UP while confirmed DOWN) still
+		// exits the stale trend within 2 cycles instead of resetting the streak.
+		state.PendingStreak++
+		if state.PendingStreak >= funnelV2RegimeSwitchCycles {
+			state.ConfirmedRegime = FunnelRegimeCHOP
+			if desired != FunnelRegimeCHOP {
+				state.PendingRegime = desired
+				state.PendingStreak = 1
+			} else {
+				state.PendingRegime = ""
+				state.PendingStreak = 0
+			}
+		} else {
+			state.PendingRegime = FunnelRegimeCHOP
+		}
+	} else {
+		state.PendingRegime = desired
+		state.PendingStreak = 1
 		if state.PendingStreak >= funnelV2RegimeSwitchCycles {
 			state.ConfirmedRegime = desired
 			state.PendingRegime = ""

@@ -1,6 +1,7 @@
 package localdata
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -177,6 +178,296 @@ func TestStage0Regime_BreadthAndHysteresis(t *testing.T) {
 	rCold := ComputeStage0Regime(snaps, m1, nil, true)
 	if rCold.Regime != FunnelRegimeCHOP || !rCold.DegradedNo4hSnap {
 		t.Fatalf("expected cold-start CHOP + DegradedNo4hSnap, got %+v", rCold)
+	}
+}
+
+func makeStage0BreadthUniverse(n int) []SymbolSnapshot {
+	snaps := make([]SymbolSnapshot, 0, n)
+	for i := 0; i < n; i++ {
+		sym := fmt.Sprintf("S0COIN%02dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 0, 8_000_000, 10_000_000, 12, 0.50, 0.0))
+	}
+	return snaps
+}
+
+func setBreadthDeltas(snaps []SymbolSnapshot, pos4h int, posVal4h, negVal4h float64, pos1h int, posVal1h, negVal1h float64) (m1, m4 map[string]float64) {
+	m1 = make(map[string]float64, len(snaps))
+	m4 = make(map[string]float64, len(snaps))
+	for i, s := range snaps {
+		if i < pos4h {
+			m4[s.Symbol] = posVal4h
+		} else {
+			m4[s.Symbol] = negVal4h
+		}
+		if i < pos1h {
+			m1[s.Symbol] = posVal1h
+		} else {
+			m1[s.Symbol] = negVal1h
+		}
+	}
+	return m1, m4
+}
+
+func TestStage0Regime_M1ClassificationSignGate(t *testing.T) {
+	snaps := makeStage0BreadthUniverse(10)
+
+	// 1. Deep 4h DOWN (B4=0.20 <= 0.35, M4=-2.0% <= -0.80%) at B1=0.50 boundary (5 up, 5 down):
+	//    - M1 > 0 (+0.8% vs -0.2% -> M1=+0.30%) breaks raw DOWN -> CHOP.
+	//    - M1 == 0 (+0.5% vs -0.5% -> M1=0.00%) fails M1 < 0 -> CHOP.
+	//    - M1 < 0 (+0.2% vs -0.8% -> M1=-0.30%) confirms raw DOWN -> DOWN.
+	m1FlipPos, m4Down := setBreadthDeltas(snaps, 2, 1.0, -2.0, 5, 0.8, -0.2)
+	if r := ComputeStage0Regime(snaps, m1FlipPos, m4Down, true); r.RawRegime != FunnelRegimeCHOP {
+		t.Fatalf("expected M1=+0.30%% > 0 at B1=0.50 to break raw DOWN into CHOP, got %+v", r)
+	}
+	m1Flat, _ := setBreadthDeltas(snaps, 2, 1.0, -2.0, 5, 0.5, -0.5)
+	if r := ComputeStage0Regime(snaps, m1Flat, m4Down, true); r.RawRegime != FunnelRegimeCHOP {
+		t.Fatalf("expected flat M1=0.00%% at B1=0.50 to reject raw DOWN into CHOP, got %+v", r)
+	}
+	m1Bear, _ := setBreadthDeltas(snaps, 2, 1.0, -2.0, 5, 0.2, -0.8)
+	if r := ComputeStage0Regime(snaps, m1Bear, m4Down, true); r.RawRegime != FunnelRegimeDOWN {
+		t.Fatalf("expected M1=-0.30%% < 0 at B1=0.50 to confirm raw DOWN, got %+v", r)
+	}
+
+	// 2. Mirror deep 4h UP (B4=0.80 >= 0.65, M4=+2.0% >= +0.80%) at B1=0.50 boundary:
+	//    - M1 < 0 (+0.2% vs -0.8% -> M1=-0.30%) breaks raw UP -> CHOP.
+	//    - M1 == 0 (+0.5% vs -0.5% -> M1=0.00%) fails M1 > 0 -> CHOP.
+	//    - M1 > 0 (+0.8% vs -0.2% -> M1=+0.30%) confirms raw UP -> UP.
+	m1FlipNeg, m4Up := setBreadthDeltas(snaps, 8, 2.0, -1.0, 5, 0.2, -0.8)
+	if r := ComputeStage0Regime(snaps, m1FlipNeg, m4Up, true); r.RawRegime != FunnelRegimeCHOP {
+		t.Fatalf("expected M1=-0.30%% < 0 at B1=0.50 to break raw UP into CHOP, got %+v", r)
+	}
+	if r := ComputeStage0Regime(snaps, m1Flat, m4Up, true); r.RawRegime != FunnelRegimeCHOP {
+		t.Fatalf("expected flat M1=0.00%% at B1=0.50 to reject raw UP into CHOP, got %+v", r)
+	}
+	m1Bull, _ := setBreadthDeltas(snaps, 8, 2.0, -1.0, 5, 0.8, -0.2)
+	if r := ComputeStage0Regime(snaps, m1Bull, m4Up, true); r.RawRegime != FunnelRegimeUP {
+		t.Fatalf("expected M1=+0.30%% > 0 at B1=0.50 to confirm raw UP, got %+v", r)
+	}
+}
+
+func TestStage0Regime_Incident20270102_FastExitOn1hFlip(t *testing.T) {
+	// Reproduce 2027-01-02 16:44..17:04 CST (08:44..09:04 UTC) 10-minute cycles:
+	// Confirmed DOWN, then B1/M1 flip positive at 16:54 CST while B4/M4 remain deep
+	// in 4h DOWN (B4 <= 0.35, M4 <= -0.80%). Confirmed must exit DOWN within <=2 cycles.
+	t0 := time.Date(2027, 1, 2, 8, 44, 0, 0, time.UTC)
+	snaps := makeStage0BreadthUniverse(10)
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+	}
+	st := newFunnelV2State()
+
+	// 16:44 CST: deep DOWN (B4=0.20, M4=-2.2%, B1=0.20, M1=-0.8%) -> confirmed DOWN (0L/12S).
+	m1R0, m4R0 := setBreadthDeltas(snaps, 2, 0.6, -2.2, 2, 0.3, -0.8)
+	rep0 := SelectFunnelFromSnapshots(snaps, t0, m1R0, m4R0, nil, params, st)
+	if rep0.Stage0.Regime != FunnelRegimeDOWN || rep0.LongDepth != 0 || rep0.ShortDepth != 12 {
+		t.Fatalf("16:44 expected confirmed DOWN (0L/12S), got stage0=%+v quotas=(%d,%d)", rep0.Stage0, rep0.LongDepth, rep0.ShortDepth)
+	}
+
+	// 16:54 CST (cycle 1 after B1/M1 flip): B1=0.60 > 0.50, M1=+0.60% > 0, while 4h still trends DOWN (B4=0.20, M4=-1.9%).
+	m1R1, m4R1 := setBreadthDeltas(snaps, 2, 0.8, -1.9, 6, 0.6, -0.2)
+	rep1 := SelectFunnelFromSnapshots(snaps, t0.Add(10*time.Minute), m1R1, m4R1, nil, params, st)
+	if rep1.Stage0.RawRegime != FunnelRegimeCHOP {
+		t.Fatalf("16:54 expected raw CHOP on B1/M1 flip, got %+v", rep1.Stage0)
+	}
+	if rep1.Stage0.Regime != FunnelRegimeDOWN {
+		t.Fatalf("16:54 (cycle 1 of exit signal) expected 2-cycle debounce to hold DOWN once, got %+v", rep1.Stage0)
+	}
+
+	// 17:04 CST (cycle 2 after B1/M1 flip): B1=0.70 > 0.50, M1=+0.70% > 0, while 4h STILL trends DOWN (B4=0.30 <= 0.35, M4=-1.5% <= -0.80%).
+	m1R2, m4R2 := setBreadthDeltas(snaps, 3, 0.9, -1.5, 7, 0.7, -0.2)
+	rep2 := SelectFunnelFromSnapshots(snaps, t0.Add(20*time.Minute), m1R2, m4R2, nil, params, st)
+	if rep2.Stage0.Regime != FunnelRegimeCHOP || rep2.LongDepth != 6 || rep2.ShortDepth != 6 {
+		t.Fatalf("17:04 (cycle 2 of B1>0.50 && M1>0) must exit DOWN to CHOP (6L/6S), got stage0=%+v quotas=(%d,%d)",
+			rep2.Stage0, rep2.LongDepth, rep2.ShortDepth)
+	}
+
+	// Mirror UP -> CHOP fast exit: confirmed UP exits within 2 cycles when B1 < 0.50 && M1 < 0,
+	// even while 4h B4 >= 0.65 and M4 >= +0.80% still trend UP.
+	stUp := newFunnelV2State()
+	m1Up0, m4Up0 := setBreadthDeltas(snaps, 8, 2.2, -0.6, 8, 0.8, -0.2)
+	rUp0 := SelectFunnelFromSnapshots(snaps, t0, m1Up0, m4Up0, nil, params, stUp)
+	if rUp0.Stage0.Regime != FunnelRegimeUP {
+		t.Fatalf("expected initial confirmed UP, got %+v", rUp0.Stage0)
+	}
+	m1UpExit, m4UpStill := setBreadthDeltas(snaps, 7, 1.5, -0.8, 3, 0.2, -0.6) // B4=0.70, M4=+1.5%, B1=0.30 < 0.50, M1=-0.60% < 0
+	rUp1 := SelectFunnelFromSnapshots(snaps, t0.Add(10*time.Minute), m1UpExit, m4UpStill, nil, params, stUp)
+	if rUp1.Stage0.Regime != FunnelRegimeUP {
+		t.Fatalf("cycle 1 of UP 1h exit signal must debounce, got %+v", rUp1.Stage0)
+	}
+	rUp2 := SelectFunnelFromSnapshots(snaps, t0.Add(20*time.Minute), m1UpExit, m4UpStill, nil, params, stUp)
+	if rUp2.Stage0.Regime != FunnelRegimeCHOP {
+		t.Fatalf("cycle 2 of B1<0.50 && M1<0 must exit UP to CHOP, got %+v", rUp2.Stage0)
+	}
+
+	// Verify exit-to-CHOP works directly from the B1/M1 exit signal even if a caller
+	// supplies a synthetic Stage0RegimeResult without RawRegime==CHOP, and also when
+	// an exit cycle (CHOP) accelerates into raw UP on cycle 2.
+	stSynth := &FunnelV2State{Version: 1, LastRoundAt: t0, ConfirmedRegime: FunnelRegimeDOWN}
+	s1 := advanceStage0RegimeHysteresis(stSynth, t0.Add(5*time.Minute), Stage0RegimeResult{
+		RawRegime: FunnelRegimeDOWN, B4: 0.25, M4: -1.6, B1: 0.58, M1: 0.35, Valid4hCount: 10,
+	})
+	stSynth.LastRoundAt = t0.Add(5 * time.Minute)
+	s2 := advanceStage0RegimeHysteresis(stSynth, t0.Add(10*time.Minute), Stage0RegimeResult{
+		RawRegime: FunnelRegimeDOWN, B4: 0.28, M4: -1.4, B1: 0.62, M1: 0.45, Valid4hCount: 10,
+	})
+	if s1.Regime != FunnelRegimeDOWN || s2.Regime != FunnelRegimeCHOP {
+		t.Fatalf("expected 2-cycle exit to CHOP without requiring RawRegime==CHOP, got s1=%s s2=%s", s1.Regime, s2.Regime)
+	}
+
+	stAccel := &FunnelV2State{Version: 1, LastRoundAt: t0, ConfirmedRegime: FunnelRegimeDOWN}
+	a1 := advanceStage0RegimeHysteresis(stAccel, t0.Add(5*time.Minute), Stage0RegimeResult{
+		RawRegime: FunnelRegimeCHOP, B4: 0.32, M4: -1.1, B1: 0.60, M1: 0.40, Valid4hCount: 10,
+	})
+	stAccel.LastRoundAt = t0.Add(5 * time.Minute)
+	a2 := advanceStage0RegimeHysteresis(stAccel, t0.Add(10*time.Minute), Stage0RegimeResult{
+		RawRegime: FunnelRegimeUP, B4: 0.68, M4: 1.0, B1: 0.75, M1: 0.90, Valid4hCount: 10,
+	})
+	if a1.Regime != FunnelRegimeDOWN || a2.Regime != FunnelRegimeCHOP {
+		t.Fatalf("expected accelerating bounce (CHOP -> raw UP) to exit DOWN to CHOP by cycle 2, got a1=%s a2=%s", a1.Regime, a2.Regime)
+	}
+}
+
+func TestStage0Regime_AntiFlapAlternatingExitAndHold(t *testing.T) {
+	t0 := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	snaps := makeStage0BreadthUniverse(10)
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+	}
+
+	// 1. Confirmed DOWN: alternate 1h exit signal (B1=0.60, M1=+0.50%) with 4h hysteresis-band
+	//    hold signal (B4=0.40 <= 0.40, M4=-0.40% < 0, B1=0.40 <= 0.50, M1=-0.30% < 0).
+	//    Must NEVER oscillate out of DOWN.
+	stDown := newFunnelV2State()
+	m1InitDown, m4InitDown := setBreadthDeltas(snaps, 2, 0.5, -2.0, 2, 0.3, -0.8)
+	if rep := SelectFunnelFromSnapshots(snaps, t0, m1InitDown, m4InitDown, nil, params, stDown); rep.Stage0.Regime != FunnelRegimeDOWN {
+		t.Fatalf("expected initial DOWN, got %+v", rep.Stage0)
+	}
+	m1DownExit, m4DownDeep := setBreadthDeltas(snaps, 2, 0.5, -1.8, 6, 0.5, -0.2) // B1=0.60, M1=+0.50 -> exit signal
+	m1DownHold, m4DownBand := setBreadthDeltas(snaps, 4, 0.3, -0.4, 4, 0.2, -0.3) // B4=0.40, M4=-0.40, B1=0.40, M1=-0.30 -> hold
+	for cycle := 1; cycle <= 8; cycle++ {
+		ts := t0.Add(time.Duration(cycle) * 10 * time.Minute)
+		var rep *FunnelRoundReport
+		if cycle%2 == 1 {
+			rep = SelectFunnelFromSnapshots(snaps, ts, m1DownExit, m4DownDeep, nil, params, stDown)
+		} else {
+			rep = SelectFunnelFromSnapshots(snaps, ts, m1DownHold, m4DownBand, nil, params, stDown)
+		}
+		if rep.Stage0.Regime != FunnelRegimeDOWN {
+			t.Fatalf("DOWN flap test cycle %d oscillated to %s (stage0=%+v, pending=%s/%d)",
+				cycle, rep.Stage0.Regime, rep.Stage0, stDown.PendingRegime, stDown.PendingStreak)
+		}
+	}
+
+	// 2. Mirror confirmed UP: alternate 1h bearish exit signal (B1=0.30, M1=-0.50%) with
+	//    4h hysteresis-band hold signal (B4=0.60 >= 0.60, M4=+0.40% > 0, B1=0.60 >= 0.50, M1=+0.30% > 0).
+	stUp := newFunnelV2State()
+	m1InitUp, m4InitUp := setBreadthDeltas(snaps, 8, 2.0, -0.5, 8, 0.8, -0.3)
+	if rep := SelectFunnelFromSnapshots(snaps, t0, m1InitUp, m4InitUp, nil, params, stUp); rep.Stage0.Regime != FunnelRegimeUP {
+		t.Fatalf("expected initial UP, got %+v", rep.Stage0)
+	}
+	m1UpExit, m4UpDeep := setBreadthDeltas(snaps, 8, 1.8, -0.5, 3, 0.2, -0.5) // B1=0.30, M1=-0.50 -> exit signal
+	m1UpHold, m4UpBand := setBreadthDeltas(snaps, 6, 0.4, -0.3, 6, 0.3, -0.2) // B4=0.60, M4=+0.40, B1=0.60, M1=+0.30 -> hold
+	for cycle := 1; cycle <= 8; cycle++ {
+		ts := t0.Add(time.Duration(cycle) * 10 * time.Minute)
+		var rep *FunnelRoundReport
+		if cycle%2 == 1 {
+			rep = SelectFunnelFromSnapshots(snaps, ts, m1UpExit, m4UpDeep, nil, params, stUp)
+		} else {
+			rep = SelectFunnelFromSnapshots(snaps, ts, m1UpHold, m4UpBand, nil, params, stUp)
+		}
+		if rep.Stage0.Regime != FunnelRegimeUP {
+			t.Fatalf("UP flap test cycle %d oscillated to %s (stage0=%+v, pending=%s/%d)",
+				cycle, rep.Stage0.Regime, rep.Stage0, stUp.PendingRegime, stUp.PendingStreak)
+		}
+	}
+}
+
+func TestStage0Regime_DirectReversalColdStartDegradedAndStateCompat(t *testing.T) {
+	t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	snaps := makeStage0BreadthUniverse(10)
+	m1Down, m4Down := setBreadthDeltas(snaps, 2, 0.5, -2.0, 2, 0.2, -0.8)
+	m1Up, m4Up := setBreadthDeltas(snaps, 8, 2.0, -0.5, 8, 0.8, -0.2)
+
+	// 1. Cold start initializes directly to raw DOWN without 2-cycle delay.
+	st := newFunnelV2State()
+	r0 := advanceStage0RegimeHysteresis(st, t0, ComputeStage0Regime(snaps, m1Down, m4Down, true))
+	st.LastRoundAt = t0
+	if r0.Regime != FunnelRegimeDOWN || st.PendingStreak != 0 {
+		t.Fatalf("expected cold-start immediate DOWN, got %+v (state=%+v)", r0, st)
+	}
+
+	// 2. Direct reversal DOWN -> UP in 2 consecutive raw UP cycles (skipping confirmed CHOP).
+	r1 := advanceStage0RegimeHysteresis(st, t0.Add(5*time.Minute), ComputeStage0Regime(snaps, m1Up, m4Up, true))
+	st.LastRoundAt = t0.Add(5 * time.Minute)
+	if r1.Regime != FunnelRegimeDOWN || st.PendingRegime != FunnelRegimeUP || st.PendingStreak != 1 {
+		t.Fatalf("direct reversal cycle 1 expected DOWN with pending UP/1, got %+v (state=%+v)", r1, st)
+	}
+	r2 := advanceStage0RegimeHysteresis(st, t0.Add(10*time.Minute), ComputeStage0Regime(snaps, m1Up, m4Up, true))
+	st.LastRoundAt = t0.Add(10 * time.Minute)
+	if r2.Regime != FunnelRegimeUP || st.PendingRegime != "" || st.PendingStreak != 0 {
+		t.Fatalf("direct reversal cycle 2 expected immediate UP, got %+v (state=%+v)", r2, st)
+	}
+
+	// 3. Mirror direct reversal UP -> DOWN in 2 consecutive raw DOWN cycles.
+	r3 := advanceStage0RegimeHysteresis(st, t0.Add(15*time.Minute), ComputeStage0Regime(snaps, m1Down, m4Down, true))
+	st.LastRoundAt = t0.Add(15 * time.Minute)
+	if r3.Regime != FunnelRegimeUP || st.PendingRegime != FunnelRegimeDOWN || st.PendingStreak != 1 {
+		t.Fatalf("UP->DOWN cycle 1 expected UP with pending DOWN/1, got %+v (state=%+v)", r3, st)
+	}
+	r4 := advanceStage0RegimeHysteresis(st, t0.Add(20*time.Minute), ComputeStage0Regime(snaps, m1Down, m4Down, true))
+	st.LastRoundAt = t0.Add(20 * time.Minute)
+	if r4.Regime != FunnelRegimeDOWN || st.PendingRegime != "" || st.PendingStreak != 0 {
+		t.Fatalf("UP->DOWN cycle 2 expected immediate DOWN, got %+v (state=%+v)", r4, st)
+	}
+
+	// 4. Stale >30m outage gap jumps directly to raw UP on 1 cycle; degraded missing-4h
+	//    snapshot immediately resets confirmed regime to CHOP and clears pending state.
+	rGap := advanceStage0RegimeHysteresis(st, t0.Add(55*time.Minute), ComputeStage0Regime(snaps, m1Up, m4Up, true))
+	st.LastRoundAt = t0.Add(55 * time.Minute)
+	if rGap.Regime != FunnelRegimeUP {
+		t.Fatalf("expected >30m outage gap to re-initialize directly to UP, got %+v", rGap)
+	}
+	// Seed a pending streak, then hit degraded no-4h-snapshot.
+	_ = advanceStage0RegimeHysteresis(st, t0.Add(60*time.Minute), ComputeStage0Regime(snaps, m1Down, m4Down, true))
+	st.LastRoundAt = t0.Add(60 * time.Minute)
+	rDeg := advanceStage0RegimeHysteresis(st, t0.Add(65*time.Minute), ComputeStage0Regime(snaps, m1Up, nil, true))
+	if !rDeg.DegradedNo4hSnap || rDeg.Regime != FunnelRegimeCHOP || st.ConfirmedRegime != FunnelRegimeCHOP || st.PendingRegime != "" || st.PendingStreak != 0 {
+		t.Fatalf("expected degraded no-4h-snap to force CHOP and clear pending state, got r=%+v state=%+v", rDeg, st)
+	}
+
+	// 5. Existing persisted FunnelV2State JSON backward compatibility.
+	const legacyJSON = `{"version":1,"last_round_at":"2027-01-02T08:54:00Z","confirmed_regime":"DOWN","pending_regime":"CHOP","pending_streak":1}`
+	var loaded FunnelV2State
+	if err := json.Unmarshal([]byte(legacyJSON), &loaded); err != nil {
+		t.Fatalf("failed to unmarshal legacy FunnelV2State JSON: %v", err)
+	}
+	loaded.ensureMaps()
+	m1Bounce, m4StillDown := setBreadthDeltas(snaps, 3, 0.7, -1.5, 7, 0.6, -0.2)
+	rCompat := advanceStage0RegimeHysteresis(&loaded, time.Date(2027, 1, 2, 9, 4, 0, 0, time.UTC), ComputeStage0Regime(snaps, m1Bounce, m4StillDown, true))
+	if rCompat.Regime != FunnelRegimeCHOP || loaded.ConfirmedRegime != FunnelRegimeCHOP || loaded.PendingStreak != 0 {
+		t.Fatalf("expected legacy persisted pending CHOP state to confirm CHOP on next bounce cycle, got r=%+v state=%+v", rCompat, loaded)
+	}
+	encoded, err := json.Marshal(&loaded)
+	if err != nil {
+		t.Fatalf("failed to marshal FunnelV2State: %v", err)
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(encoded, &rawMap); err != nil {
+		t.Fatalf("failed to decode marshaled FunnelV2State map: %v", err)
+	}
+	for k := range rawMap {
+		switch k {
+		case "version", "last_round_at", "confirmed_regime", "pending_regime", "pending_streak",
+			"long_members", "short_members", "exit_at", "stop_cooldown_until":
+		default:
+			t.Fatalf("unexpected new persisted JSON field %q in FunnelV2State: %s", k, string(encoded))
+		}
 	}
 }
 
