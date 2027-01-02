@@ -890,9 +890,133 @@ func FormatFunnelCycleLogLine(ctx *Context) string {
 		regimeSummary, s1Live, s1ShadowL, s1ShadowS, len(promptList), promptList, p45Note)
 }
 
-// validateFunnelV2PostLLMGates enforces post-LLM board-side consistency and
-// Opus §5.2 funding safety when selection_mode == "funnel", replacing legacy
-// P43 4h-alignment / 1.8-ATR ceilings that conflict with Opus §5.3 L1/L3/S1.
+const (
+	funnelPostLLMG4MinRR = 1.20
+
+	FunnelTimingClear = "CLEAR"
+	FunnelTimingWaitA = "WAIT_A"
+	FunnelTimingWaitB = "WAIT_B"
+)
+
+// evaluateFunnelEntryTiming computes the deterministic Entry Timing status
+// (CLEAR | WAIT_A | WAIT_B) strictly from completed bars (excluding the final
+// still-forming * bar on both 15m and 5m series) per new-entry-standards.txt:
+//   - WAIT_A: last completed 15m bar closed beyond the active G3 swing point
+//     (below swing_low for longs; above swing_high for shorts).
+//   - WAIT_B: last two completed 5m bars both closed against the trade AND the
+//     latest completed 5m bar made a new low (long) or new high (short) versus
+//     the completed 5m bar before it.
+func evaluateFunnelEntryTiming(data *market.Data, checks *primaryChecks, side string) (status string, detail string) {
+	if data == nil {
+		return FunnelTimingClear, ""
+	}
+	isShort := strings.EqualFold(strings.TrimSpace(side), "short")
+
+	// (a) Completed 15m close beyond active swing point (forming * bar excluded).
+	s15 := data.TimeframeData["15m"]
+	if s15 == nil && checks != nil && checks.Timeframe != "" {
+		s15 = data.TimeframeData[checks.Timeframe]
+	}
+	if completed15 := completedBarsForChecks(s15); len(completed15) >= 2 {
+		n := len(completed15)
+		last15 := completed15[n-1]
+		prior15 := completed15[:n-1]
+		priorClose := prior15[len(prior15)-1].Close
+		if !isShort {
+			refPrice := priorClose
+			if last15.Open > refPrice {
+				refPrice = last15.Open
+			}
+			var swingLo float64
+			if len(prior15) >= 5 {
+				if lo, ok := unbreachedSwingLow(prior15, refPrice); ok {
+					swingLo = lo
+				} else {
+					start := 0
+					if len(prior15) > 12 {
+						start = len(prior15) - 12
+					}
+					for _, b := range prior15[start:] {
+						if b.Low > 0 && (swingLo == 0 || b.Low < swingLo) {
+							swingLo = b.Low
+						}
+					}
+				}
+			} else {
+				for _, b := range prior15 {
+					if b.Low > 0 && (swingLo == 0 || b.Low < swingLo) {
+						swingLo = b.Low
+					}
+				}
+			}
+			if swingLo > 0 && last15.Close < swingLo {
+				return FunnelTimingWaitA, fmt.Sprintf("last completed 15m close %s < swing_low %s",
+					formatCompactPrice(last15.Close), formatCompactPrice(swingLo))
+			}
+		} else {
+			refPrice := priorClose
+			if last15.Open > 0 && (refPrice <= 0 || last15.Open < refPrice) {
+				refPrice = last15.Open
+			}
+			var swingHi float64
+			if len(prior15) >= 5 {
+				if hi, ok := unbreachedSwingHigh(prior15, refPrice); ok {
+					swingHi = hi
+				} else {
+					start := 0
+					if len(prior15) > 12 {
+						start = len(prior15) - 12
+					}
+					for _, b := range prior15[start:] {
+						if b.High > swingHi {
+							swingHi = b.High
+						}
+					}
+				}
+			} else {
+				for _, b := range prior15 {
+					if b.High > swingHi {
+						swingHi = b.High
+					}
+				}
+			}
+			if swingHi > 0 && last15.Close > swingHi {
+				return FunnelTimingWaitA, fmt.Sprintf("last completed 15m close %s > swing_high %s",
+					formatCompactPrice(last15.Close), formatCompactPrice(swingHi))
+			}
+		}
+	}
+
+	// (b) Last two completed 5m bars consecutive adverse + new extreme (forming * bar excluded).
+	if s5, has5 := data.TimeframeData["5m"]; has5 && s5 != nil {
+		if completed5 := completedBarsForChecks(s5); len(completed5) >= 2 {
+			prev5 := completed5[len(completed5)-2]
+			last5 := completed5[len(completed5)-1]
+			if !isShort {
+				if prev5.Close < prev5.Open && last5.Close < last5.Open && last5.Low < prev5.Low {
+					return FunnelTimingWaitB, fmt.Sprintf("last 2 completed 5m bars closed down (%s->%s, %s->%s) with new low %s < %s",
+						formatCompactPrice(prev5.Open), formatCompactPrice(prev5.Close),
+						formatCompactPrice(last5.Open), formatCompactPrice(last5.Close),
+						formatCompactPrice(last5.Low), formatCompactPrice(prev5.Low))
+				}
+			} else {
+				if prev5.Close > prev5.Open && last5.Close > last5.Open && last5.High > prev5.High {
+					return FunnelTimingWaitB, fmt.Sprintf("last 2 completed 5m bars closed up (%s->%s, %s->%s) with new high %s > %s",
+						formatCompactPrice(prev5.Open), formatCompactPrice(prev5.Close),
+						formatCompactPrice(last5.Open), formatCompactPrice(last5.Close),
+						formatCompactPrice(last5.High), formatCompactPrice(prev5.High))
+				}
+			}
+		}
+	}
+
+	return FunnelTimingClear, ""
+}
+
+// validateFunnelV2PostLLMGates enforces post-LLM board-side consistency,
+// Opus §5.2 funding safety, real 4h structural barrier G4 R:R >= 1.20 (using
+// the LLM-submitted StopLoss so inflated TakeProfit cannot bypass G4), and
+// completed-bar Entry Timing (a) and (b) when selection_mode == "funnel".
 func validateFunnelV2PostLLMGates(d *Decision, gates decisionGateParams) error {
 	if d == nil || (d.Action != "open_long" && d.Action != "open_short") {
 		return nil
@@ -912,5 +1036,93 @@ func validateFunnelV2PostLLMGates(d *Decision, gates decisionGateParams) error {
 			return err
 		}
 	}
+
+	var data *market.Data
+	if gates.marketDataOf != nil {
+		data = gates.marketDataOf(d.Symbol)
+	}
+	entryPrice := 0.0
+	if data != nil && data.CurrentPrice > 0 {
+		entryPrice = data.CurrentPrice
+	} else if gates.priceOf != nil {
+		if p, ok := gates.priceOf(d.Symbol); ok && p > 0 {
+			entryPrice = p
+		}
+	}
+	if data == nil || entryPrice <= 0 {
+		return fmt.Errorf("cannot verify AI500 funnel post-LLM gates for %s: market data unavailable, rejecting %s (fail-closed)", d.Symbol, d.Action)
+	}
+
+	side := "long"
+	var actualStopDist float64
+	if d.Action == "open_short" {
+		side = "short"
+		actualStopDist = d.StopLoss - entryPrice
+	} else {
+		actualStopDist = entryPrice - d.StopLoss
+	}
+	if actualStopDist <= 0 || math.IsNaN(actualStopDist) || math.IsInf(actualStopDist, 0) {
+		return fmt.Errorf("for %s on %s, stop loss %.4f is not on the protective side of current price %.4f, rejecting open (AI500 funnel G4 gate)",
+			d.Action, d.Symbol, d.StopLoss, entryPrice)
+	}
+
+	// G4 hard check: real 4h opposing barrier distance / submitted stop distance >= 1.20 (unbounded passes).
+	room4hPct, roomUnbounded, roomOK := compute4hBarrierRoomPct(data, side)
+	if !roomOK {
+		return fmt.Errorf("cannot verify AI500 funnel G4 4h barrier room for %s: 4h series unavailable or < %d completed bars, rejecting %s (fail-closed)",
+			d.Symbol, p46RoomLookback4hBars, d.Action)
+	}
+	if !roomUnbounded {
+		barrierDist := (room4hPct / 100.0) * data.CurrentPrice
+		realRR := barrierDist / actualStopDist
+		if realRR+1e-9 < funnelPostLLMG4MinRR {
+			return fmt.Errorf("%s real 4h structural R:R %.2f (4h barrier dist %.4f [%.2f%%] / submitted stop dist %.4f [%.2f%%]) < %.2f minimum, rejecting %s despite submitted take_profit %.4f (AI500 funnel G4 gate)",
+				d.Symbol, realRR, barrierDist, room4hPct, actualStopDist, (actualStopDist/entryPrice)*100.0, funnelPostLLMG4MinRR, d.Action, d.TakeProfit)
+		}
+	}
+
+	// G3 / Entry Timing (a) & (b) hard checks on completed bars.
+	var checks *primaryChecks
+	if gates.checksOf != nil {
+		checks = gates.checksOf(d.Symbol)
+	}
+	if checks == nil {
+		checks = computePrimaryChecks(data, "15m")
+	}
+	if checks != nil && checks.OK {
+		if d.Action == "open_long" && checks.SwingLow <= 0 {
+			return fmt.Errorf("%s has no valid un-breached %s swing_low in last 12 completed bars (swing_low=invalid), rejecting open_long (AI500 funnel G3 gate)",
+				d.Symbol, checks.Timeframe)
+		}
+		if d.Action == "open_short" && checks.SwingHigh <= 0 {
+			return fmt.Errorf("%s has no valid un-breached %s swing_high in last 12 completed bars (swing_high=invalid), rejecting open_short (AI500 funnel G3 gate)",
+				d.Symbol, checks.Timeframe)
+		}
+		// Also reject if last completed 15m bar closed beyond the active G3 swing point.
+		if s15 := data.TimeframeData["15m"]; s15 != nil {
+			if c15 := completedBarsForChecks(s15); len(c15) > 0 {
+				lastClose15 := c15[len(c15)-1].Close
+				if d.Action == "open_long" && checks.SwingLow > 0 && lastClose15 < checks.SwingLow {
+					return fmt.Errorf("%s violates Entry Timing (a) (last completed 15m close %s < G3 swing_low %s), wait one cycle — rejecting open_long (AI500 funnel timing gate)",
+						d.Symbol, formatCompactPrice(lastClose15), formatCompactPrice(checks.SwingLow))
+				}
+				if d.Action == "open_short" && checks.SwingHigh > 0 && lastClose15 > checks.SwingHigh {
+					return fmt.Errorf("%s violates Entry Timing (a) (last completed 15m close %s > G3 swing_high %s), wait one cycle — rejecting open_short (AI500 funnel timing gate)",
+						d.Symbol, formatCompactPrice(lastClose15), formatCompactPrice(checks.SwingHigh))
+				}
+			}
+		}
+	}
+
+	timingStatus, timingDetail := evaluateFunnelEntryTiming(data, checks, side)
+	switch timingStatus {
+	case FunnelTimingWaitA:
+		return fmt.Errorf("%s violates Entry Timing (a) (%s), wait one cycle — rejecting %s (AI500 funnel timing gate)",
+			d.Symbol, timingDetail, d.Action)
+	case FunnelTimingWaitB:
+		return fmt.Errorf("%s violates Entry Timing (b) (%s), wait one cycle — rejecting %s (AI500 funnel timing gate)",
+			d.Symbol, timingDetail, d.Action)
+	}
+
 	return nil
 }

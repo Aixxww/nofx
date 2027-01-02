@@ -26,6 +26,10 @@ type CoinMicrostructure struct {
 	TakerBuyRatio1h *float64 // trailing 1h bucket_taker_buy_quote / bucket_quote_volume
 	NetFlow1hUSD    *float64 // trailing 1h net_flow_quote sum
 	NetFlow4hUSD    *float64 // trailing 4h net_flow_quote sum
+	CLV24h          *float64 // 24h range location (Last - Low) / (High - Low) in [0, 1]
+	Mom24hPct       *float64 // 24h price change percentage (already x100, e.g. 5.0 = +5.0%)
+	High24h         *float64 // 24h high price from snapshot
+	Low24h          *float64 // 24h low price from snapshot
 }
 
 // NewProviderWithClock constructs a standalone Provider with an injected clock
@@ -82,6 +86,26 @@ func (p *Provider) GetMicrostructureBatch(symbols []string) map[string]CoinMicro
 			if snap.QuoteVolume > 0 && !math.IsNaN(snap.QuoteVolume) && !math.IsInf(snap.QuoteVolume, 0) {
 				qv := snap.QuoteVolume
 				item.QuoteVolume24h = &qv
+			}
+			if snap.LastPrice > 0 && !math.IsNaN(snap.PriceChangePct) && !math.IsInf(snap.PriceChangePct, 0) {
+				mom := snap.PriceChangePct
+				item.Mom24hPct = &mom
+			}
+			if snap.HighPrice > 0 && snap.LowPrice > 0 && snap.HighPrice > snap.LowPrice &&
+				!math.IsNaN(snap.HighPrice) && !math.IsInf(snap.HighPrice, 0) &&
+				!math.IsNaN(snap.LowPrice) && !math.IsInf(snap.LowPrice, 0) {
+				hi := snap.HighPrice
+				lo := snap.LowPrice
+				item.High24h = &hi
+				item.Low24h = &lo
+				if clv, okCLV := snapshotCLV(SymbolSnapshot{
+					LastPrice: snap.LastPrice,
+					HighPrice: snap.HighPrice,
+					LowPrice:  snap.LowPrice,
+				}); okCLV && !math.IsNaN(clv) && !math.IsInf(clv, 0) {
+					c := clv
+					item.CLV24h = &c
+				}
 			}
 			if snap.OpenInterestVal != nil && *snap.OpenInterestVal > 0 && !math.IsNaN(*snap.OpenInterestVal) && !math.IsInf(*snap.OpenInterestVal, 0) {
 				oiv := *snap.OpenInterestVal

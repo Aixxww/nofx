@@ -85,7 +85,14 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 		return &primaryChecks{Timeframe: timeframe}
 	}
 	series, ok := data.TimeframeData[timeframe]
-	if !ok || series == nil || len(series.Klines) < 6 || series.ATR14 <= 0 {
+	if !ok || series == nil || series.ATR14 <= 0 {
+		return &primaryChecks{Timeframe: timeframe}
+	}
+	klines := series.Klines
+	if len(klines) < 6 && len(series.FullKlines) >= 6 {
+		klines = series.FullKlines
+	}
+	if len(klines) < 6 {
 		return &primaryChecks{Timeframe: timeframe}
 	}
 	ema20 := 0.0
@@ -95,22 +102,30 @@ func computePrimaryChecks(data *market.Data, timeframe string) *primaryChecks {
 	if ema20 <= 0 || data.CurrentPrice <= 0 {
 		return &primaryChecks{Timeframe: timeframe}
 	}
-	completed := series.Klines[:len(series.Klines)-1]
+	completed := klines[:len(klines)-1]
 	if len(completed) < 5 {
 		return &primaryChecks{Timeframe: timeframe}
 	}
 	volRatio, volBars := volumeRatio(completed)
+	rawLo := recentPivotLow(completed)
+	rawHi := recentPivotHigh(completed)
+	swingBars := completedBarsForChecks(series)
+	if len(swingBars) < 5 {
+		swingBars = completed
+	}
+	swingLo, _ := unbreachedSwingLow(swingBars, data.CurrentPrice)
+	swingHi, _ := unbreachedSwingHigh(swingBars, data.CurrentPrice)
 	c := &primaryChecks{
 		Timeframe: timeframe,
 		ATR14:     series.ATR14,
 		EMA20:     ema20,
 		DistATR:   (data.CurrentPrice - ema20) / series.ATR14,
-		SwingLow:  recentPivotLow(completed),
-		SwingHigh: recentPivotHigh(completed),
+		SwingLow:  swingLo,
+		SwingHigh: swingHi,
 		VolRatio:  volRatio,
 		VolBars:   volBars,
 	}
-	c.OK = c.SwingLow > 0 && c.SwingHigh > 0
+	c.OK = rawLo > 0 && rawHi > 0
 
 	// P43 higher-timeframe block. Independent of the primary series:
 	// a missing/short 4h or 1h series leaves HTFOK=false rather than
@@ -199,6 +214,71 @@ func tfShortAlignment(price float64, s *market.TimeframeSeriesData) (aligned boo
 	return price < e20 && e20 < e50, true
 }
 
+// unbreachedSwingLow finds the most recent un-breached 5-bar fractal pivot low
+// strictly below refPrice across completed bars, falling back to the lowest
+// positive low of the last 12 completed bars when strictly below refPrice
+// (aligned with computeStructuralStopATR in p46_funnel.go). Returns (0, false)
+// when refPrice has breached all opposing structure in the 12-bar window.
+func unbreachedSwingLow(completed []market.KlineBar, refPrice float64) (float64, bool) {
+	if len(completed) < 5 || refPrice <= 0 {
+		return 0, false
+	}
+	for i := len(completed) - 3; i >= 2; i-- {
+		lo := completed[i].Low
+		if lo > 0 && lo < refPrice &&
+			lo < completed[i-1].Low && lo < completed[i-2].Low &&
+			lo <= completed[i+1].Low && lo <= completed[i+2].Low {
+			return lo, true
+		}
+	}
+	start := 0
+	if len(completed) > 12 {
+		start = len(completed) - 12
+	}
+	minLo := 0.0
+	for _, b := range completed[start:] {
+		if b.Low > 0 && (minLo == 0 || b.Low < minLo) {
+			minLo = b.Low
+		}
+	}
+	if minLo > 0 && minLo < refPrice {
+		return minLo, true
+	}
+	return 0, false
+}
+
+// unbreachedSwingHigh mirrors unbreachedSwingLow for shorts, finding the most
+// recent un-breached 5-bar fractal pivot high strictly above refPrice across
+// completed bars, falling back to the highest high of the last 12 completed
+// bars when strictly above refPrice. Returns (0, false) when none exists.
+func unbreachedSwingHigh(completed []market.KlineBar, refPrice float64) (float64, bool) {
+	if len(completed) < 5 || refPrice <= 0 {
+		return 0, false
+	}
+	for i := len(completed) - 3; i >= 2; i-- {
+		hi := completed[i].High
+		if hi > refPrice &&
+			hi > completed[i-1].High && hi > completed[i-2].High &&
+			hi >= completed[i+1].High && hi >= completed[i+2].High {
+			return hi, true
+		}
+	}
+	start := 0
+	if len(completed) > 12 {
+		start = len(completed) - 12
+	}
+	maxHi := 0.0
+	for _, b := range completed[start:] {
+		if b.High > maxHi {
+			maxHi = b.High
+		}
+	}
+	if maxHi > refPrice {
+		return maxHi, true
+	}
+	return 0, false
+}
+
 // recentPivotLow returns the most recent pivot low (a bar whose low
 // is strictly below the two bars before it and no higher than the
 // two bars after it). Falls back to the lowest low of the last 12
@@ -281,9 +361,17 @@ func formatComputedChecks(c *primaryChecks, symmetricShortGates ...bool) string 
 	if c == nil || !c.OK {
 		return ""
 	}
+	swingLowStr := "invalid"
+	if c.SwingLow > 0 {
+		swingLowStr = formatCompactPrice(c.SwingLow)
+	}
+	swingHighStr := "invalid"
+	if c.SwingHigh > 0 {
+		swingHighStr = formatCompactPrice(c.SwingHigh)
+	}
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Computed checks (%s, code-calculated — cite these, do not recompute): dist_to_ema20 = %+.2f ATR | swing_low = %s | swing_high = %s | last_completed_bar volume ratio = %.2f (vs %d-bar mean) | atr14 = %s",
-		c.Timeframe, c.DistATR, formatCompactPrice(c.SwingLow), formatCompactPrice(c.SwingHigh), c.VolRatio, c.VolBars, formatCompactPrice(c.ATR14)))
+		c.Timeframe, c.DistATR, swingLowStr, swingHighStr, c.VolRatio, c.VolBars, formatCompactPrice(c.ATR14)))
 	if c.HTFOK {
 		yn := func(b bool) string {
 			if b {

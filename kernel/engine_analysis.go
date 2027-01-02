@@ -290,6 +290,17 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		}
 		return nil
 	}
+	marketDataOf := func(symbol string) *market.Data {
+		if data, ok := ctx.MarketDataMap[symbol]; ok && data != nil {
+			return data
+		}
+		if normalized := market.Normalize(symbol); normalized != symbol {
+			if data, ok := ctx.MarketDataMap[normalized]; ok && data != nil {
+				return data
+			}
+		}
+		return nil
+	}
 	// P43: screener metadata (board side, pattern tags) for the H1
 	// gate, from the same candidate list the prompt rendered.
 	candidateMetaOf := func(symbol string) (candidateMeta, bool) {
@@ -360,6 +371,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 		requireStructuralStop: riskConfig.RequireStructuralStop,
 		guardPricingMode:      riskConfig.GuardPricingMode,
 		checksOf:              checksOf,
+		marketDataOf:          marketDataOf,
 		p43HardGates:          riskConfig.P43HardGates,
 		candidateMetaOf:       candidateMetaOf,
 		p47H1Mode:             engineConfig.CoinSource.P47H1Enabled && !engineConfig.CoinSource.MultiRouteEnabled,
@@ -999,6 +1011,12 @@ func buildDeterministicNoVetoDecision(ctx *Context, engine *StrategyEngine, rout
 		}
 		return nil
 	}
+	marketDataOf := func(symbol string) *market.Data {
+		if data, ok := ctx.MarketDataMap[market.Normalize(symbol)]; ok && data != nil {
+			return data
+		}
+		return nil
+	}
 	gates := decisionGateParams{
 		minRiskRewardRatio:    rc.MinRiskRewardRatio,
 		minPositionSize:       rc.MinPositionSize,
@@ -1011,6 +1029,7 @@ func buildDeterministicNoVetoDecision(ctx *Context, engine *StrategyEngine, rout
 		requireStructuralStop: rc.RequireStructuralStop,
 		guardPricingMode:      rc.GuardPricingMode,
 		checksOf:              checksOf,
+		marketDataOf:          marketDataOf,
 		p43HardGates:          rc.P43HardGates,
 		symmetricShortGates:   rc.SymmetricShortGates,
 		routeMode:             true,
