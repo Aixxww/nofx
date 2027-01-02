@@ -935,6 +935,9 @@ func TestRegimeProbeQuotas_Stage1CounterDepthAndSendSplits(t *testing.T) {
 	}
 	if len(repDown4.ShadowClosedCoins) != 0 {
 		t.Fatalf("expected 0 ShadowClosedCoins when DOWN probe slot is active, got %+v", repDown4.ShadowClosedCoins)
+	}
+}
+
 func TestStage1ChopLongCorridor_BoundariesHysteresisAndMom24Floor(t *testing.T) {
 	oiFloor := 8_000_000.0
 	baseSnap := func() SymbolSnapshot {

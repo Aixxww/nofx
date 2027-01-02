@@ -1272,6 +1272,9 @@ func TestAI500FunnelV2_RegimeProbeQuotaSplitsStage2AndPostLLM(t *testing.T) {
 	applyAI500Stage2Funnel(ctxUngated, engineUngated)
 	if gotL, gotS := countSides(ctxUngated.CandidateCoins); gotL != 4 || gotS != 0 || len(ctxUngated.CandidateCoins) != 4 {
 		t.Fatalf("Ungated quota=4 expected top-4 by score (4L+0S), got %dL+%dS (%+v)", gotL, gotS, ctxUngated.CandidateCoins)
+	}
+}
+
 func TestAI500FunnelV2_Stage2ChopLongL2RelaxedToBaseGates(t *testing.T) {
 	cfg := store.GetDefaultStrategyConfig("en")
 	cfg.CoinSource.SourceType = "ai500"
