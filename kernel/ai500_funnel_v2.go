@@ -25,22 +25,20 @@ import (
 // ============================================================================
 
 const (
-	// Long Stage 2 gate thresholds [UNVALIDATED] (Opus §5.3 + FUNNEL-BACKTEST-0101 §7.3).
-	funnelS2LongDist1hPullbackMin        = -0.35  // [UNVALIDATED] L1: EMA20_1h > EMA50_1h && Dist1hATR >= -0.35
-	funnelS2LongVol15mMin                = 0.60   // [UNVALIDATED] L2: VolRatio15m >= 0.6
-	funnelS2LongVol1hAggMin              = 0.80   // [UNVALIDATED] L2: VolRatio1h_agg >= 0.8
-	funnelS2ChopLongTBRMin               = 0.50   // [UNVALIDATED] L2 (CHOP): TakerBuyShare_1h >= 0.50 (FUNNEL-BACKTEST-0101 §7.3)
-	funnelS2ChopLongVol1hAggFallbackMin  = 1.10   // [UNVALIDATED] L2 (CHOP): fallback VolRatio1h_agg >= 1.10 when TakerBuyShare_1h is nil (FUNNEL-BACKTEST-0101 §7.3)
-	funnelS2LongDistMin                  = 0.20   // [UNVALIDATED] L3: primary strike zone [+0.2, +2.5] ATR
-	funnelS2LongDistPullbackMin          = -0.40  // [UNVALIDATED] L3: pullback reclaim zone [-0.4, +0.2) ATR
-	funnelS2LongDistMax                  = 2.50   // [UNVALIDATED] L3: DistATR15m <= +2.5
-	funnelS2LongRSI1hMax                 = 80.0   // [UNVALIDATED] L3: RSI1h <= 80
-	funnelS2LongOI1hMinPct               = -1.0   // [UNVALIDATED] L4: OI1h >= -1.0%
-	funnelS2LongCrowdedFund8hMin         = 0.0002 // [UNVALIDATED] L4: +0.02% / 8h crowding condition
-	funnelS2LongCrowdedMom24Min          = 15.0   // [UNVALIDATED] L4: mom24 >= +15% crowding condition
-	funnelS2LongCrowdedCLVMin            = 0.95   // [UNVALIDATED] L4: CLV >= 0.95 crowding condition
-	funnelS2LongBonusVolMin              = 1.50   // [UNVALIDATED] +0.10 bonus when VolRatio15m >= 1.5
-	funnelS2LongBonusTBRMin              = 0.52   // [UNVALIDATED] +0.05 bonus when TakerBuyShare_1h >= 0.52
+	// Long Stage 2 gate thresholds [UNVALIDATED] (Opus §5.3).
+	funnelS2LongDist1hPullbackMin = -0.35  // [UNVALIDATED] L1: EMA20_1h > EMA50_1h && Dist1hATR >= -0.35
+	funnelS2LongVol15mMin         = 0.60   // [UNVALIDATED] L2: VolRatio15m >= 0.6
+	funnelS2LongVol1hAggMin       = 0.80   // [UNVALIDATED] L2: VolRatio1h_agg >= 0.8
+	funnelS2LongDistMin           = 0.20   // [UNVALIDATED] L3: primary strike zone [+0.2, +2.5] ATR
+	funnelS2LongDistPullbackMin   = -0.40  // [UNVALIDATED] L3: pullback reclaim zone [-0.4, +0.2) ATR
+	funnelS2LongDistMax           = 2.50   // [UNVALIDATED] L3: DistATR15m <= +2.5
+	funnelS2LongRSI1hMax          = 80.0   // [UNVALIDATED] L3: RSI1h <= 80
+	funnelS2LongOI1hMinPct        = -1.0   // [UNVALIDATED] L4: OI1h >= -1.0%
+	funnelS2LongCrowdedFund8hMin  = 0.0002 // [UNVALIDATED] L4: +0.02% / 8h crowding condition
+	funnelS2LongCrowdedMom24Min   = 15.0   // [UNVALIDATED] L4: mom24 >= +15% crowding condition
+	funnelS2LongCrowdedCLVMin     = 0.95   // [UNVALIDATED] L4: CLV >= 0.95 crowding condition
+	funnelS2LongBonusVolMin       = 1.50   // [UNVALIDATED] +0.10 bonus when VolRatio15m >= 1.5
+	funnelS2LongBonusTBRMin       = 0.52   // [UNVALIDATED] +0.05 bonus when TakerBuyShare_1h >= 0.52
 
 	// Short Stage 2 thresholds [UNVALIDATED] (Opus §5.3 + FUNNEL-BACKTEST-0101 §5.1/§7.2:
 	// S1 remains the sole active short hard gate by default; S2/S3/S5 are demoted to
@@ -141,8 +139,8 @@ func funnelMetaFromSelectedCoin(coin localdata.SelectedCoin) *FunnelCandidateMet
 }
 
 type btcFlashValveResult struct {
-	Known     bool
-	AllowLong bool
+	Known      bool
+	AllowLong  bool
 	AllowShort bool
 }
 
@@ -660,16 +658,7 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 			recordGate("L1", passL1, gatesCfg.EffectiveL1Structure(), FunnelDropL1Structure)
 
 			// L2 Participation: VolRatio15m >= 0.6 && VolRatio1h_agg >= 0.8.
-			// In CHOP, apply FUNNEL-BACKTEST-0101 §7.3 tightening [UNVALIDATED]:
-			// require TakerBuyShare_1h >= 0.50 (or VolRatio1h_agg >= 1.10 when TBR is nil).
 			passL2 := okVol15 && vol15 >= funnelS2LongVol15mMin && okVolAgg && vol1hAgg >= funnelS2LongVol1hAggMin
-			if passL2 && strings.EqualFold(meta.Regime, localdata.FunnelRegimeCHOP) {
-				if tbr1h != nil {
-					passL2 = *tbr1h >= funnelS2ChopLongTBRMin
-				} else {
-					passL2 = vol1hAgg >= funnelS2ChopLongVol1hAggFallbackMin
-				}
-			}
 			recordGate("L2", passL2, gatesCfg.EffectiveL2Volume(), FunnelDropL2Volume)
 
 			// L3 Extension: DistATR15m in [+0.2, +2.5] (or [-0.4, +0.2) with 15m reclaim) && RSI1h <= 80.
