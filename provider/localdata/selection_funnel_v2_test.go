@@ -210,8 +210,9 @@ func TestStage1Corridors_LongShortArchetypesAndShadowQuotas(t *testing.T) {
 		m1[sym] = 1.2
 	}
 
-	// Counter-trend short in UP regime (must be closed from LiveCoins when regime_gate=true,
-	// YET recorded in ShadowShortPool and ShadowClosedCoins per Opus §2.3 D7!).
+	// Counter-trend short in UP regime: Stage 1 keeps a 6-slot probe pool (12L / 6S)
+	// when send quota >= 2 (including auto=0 -> 1L+1S), while quota=1 closes the
+	// counter-trend live pool and records it in ShadowClosedCoins per Opus §2.3 D7.
 	// Note mom24 = +2.0% (> 0, turning down early: mom4h = -3.5%, rel4h << -1.0, CLV = 0.25):
 	// verifies deletion of the old negative-mom24 requirement!
 	snaps = append(snaps, makeFunnelSnap("EARLYTURNSHORTUSDT", 10, 2.0, 16_000_000, 10_000_000, 12.0, 0.25, 0.0001))
@@ -232,18 +233,18 @@ func TestStage1Corridors_LongShortArchetypesAndShadowQuotas(t *testing.T) {
 	if rep.Stage0.Regime != FunnelRegimeUP {
 		t.Fatalf("expected UP regime, got %+v", rep.Stage0)
 	}
-	if rep.LongDepth != 12 || rep.ShortDepth != 0 {
-		t.Fatalf("expected UP quotas (12, 0), got (%d, %d)", rep.LongDepth, rep.ShortDepth)
+	if rep.LongDepth != 12 || rep.ShortDepth != 6 {
+		t.Fatalf("expected UP Stage 1 quotas (12, 6), got (%d, %d)", rep.LongDepth, rep.ShortDepth)
 	}
 
 	gotLive := map[string]string{}
 	for _, c := range rep.LiveCoins {
 		gotLive[c.Symbol] = c.Side
 	}
-	if gotLive["BREAKHIGHUSDT"] != "long" || gotLive["HEALTHYLONGUSDT"] != "long" || len(rep.LiveCoins) != 2 {
-		t.Fatalf("expected exactly BREAKHIGHUSDT & HEALTHYLONGUSDT live longs, got %+v", rep.LiveCoins)
+	if gotLive["BREAKHIGHUSDT"] != "long" || gotLive["HEALTHYLONGUSDT"] != "long" || gotLive["EARLYTURNSHORTUSDT"] != "short" || len(rep.LiveCoins) != 3 {
+		t.Fatalf("expected BREAKHIGHUSDT & HEALTHYLONGUSDT live longs plus EARLYTURNSHORTUSDT probe short, got %+v", rep.LiveCoins)
 	}
-	for _, bad := range []string{"PUMP1USDT", "CROWDEDFUNDUSDT", "ZOMBIEOIUSDT", "FLOWTRAPUSDT", "EARLYTURNSHORTUSDT"} {
+	for _, bad := range []string{"PUMP1USDT", "CROWDEDFUNDUSDT", "ZOMBIEOIUSDT", "FLOWTRAPUSDT"} {
 		if _, ok := gotLive[bad]; ok {
 			t.Fatalf("expected %s excluded from live pool in UP regime", bad)
 		}
@@ -251,8 +252,20 @@ func TestStage1Corridors_LongShortArchetypesAndShadowQuotas(t *testing.T) {
 	if len(rep.ShadowShortPool) != 1 || rep.ShadowShortPool[0].Symbol != "EARLYTURNSHORTUSDT" || rep.ShadowShortPool[0].Archetype != PatternShortDowntrend {
 		t.Fatalf("expected EARLYTURNSHORTUSDT recorded in ShadowShortPool as short_downtrend, got %+v", rep.ShadowShortPool)
 	}
-	if len(rep.ShadowClosedCoins) != 1 || rep.ShadowClosedCoins[0].Reason != "funnel_regime_closed_UP" {
-		t.Fatalf("expected ShadowClosedCoins reason funnel_regime_closed_UP, got %+v", rep.ShadowClosedCoins)
+	if len(rep.ShadowClosedCoins) != 0 {
+		t.Fatalf("expected empty ShadowClosedCoins when counter-trend probe arm is open, got %+v", rep.ShadowClosedCoins)
+	}
+
+	// With FunnelSendQuota=1 (trend-only, no probe), counter-trend short arm is closed and recorded in ShadowClosedCoins.
+	paramsQ1 := params
+	paramsQ1.FunnelSendQuota = 1
+	repQ1 := SelectFunnelFromSnapshots(snaps, t0, m1, m4, flow, paramsQ1, nil)
+	if repQ1.LongDepth != 12 || repQ1.ShortDepth != 0 || len(repQ1.LiveCoins) != 2 {
+		t.Fatalf("expected UP quota=1 to close live shorts (12,0) with 2 live longs, got (%d,%d) live=%+v",
+			repQ1.LongDepth, repQ1.ShortDepth, repQ1.LiveCoins)
+	}
+	if len(repQ1.ShadowClosedCoins) != 1 || repQ1.ShadowClosedCoins[0].Reason != "funnel_regime_closed_UP" {
+		t.Fatalf("expected quota=1 ShadowClosedCoins reason funnel_regime_closed_UP, got %+v", repQ1.ShadowClosedCoins)
 	}
 
 	// Turn regime_gate OFF: mixed mode merges live longs and live shorts by score!
@@ -311,20 +324,25 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 	if rep.Stage0.Regime != FunnelRegimeDOWN {
 		t.Fatalf("expected DOWN regime, got %+v", rep.Stage0)
 	}
-	if rep.LongDepth != 0 || rep.ShortDepth != 12 {
-		t.Fatalf("expected DOWN quotas (0, 12) closing live longs (shadow-only), got (%d, %d)", rep.LongDepth, rep.ShortDepth)
+	if rep.LongDepth != 6 || rep.ShortDepth != 12 {
+		t.Fatalf("expected DOWN Stage 1 quotas (6, 12) keeping probe longs open, got (%d, %d)", rep.LongDepth, rep.ShortDepth)
 	}
 	if len(rep.ShadowLongPool) != 1 || rep.ShadowLongPool[0].Symbol != "DOWNRELSTRENGTHUSDT" {
 		t.Fatalf("expected DOWNRELSTRENGTHUSDT recorded in ShadowLongPool, got %+v", rep.ShadowLongPool)
 	}
-	if len(rep.ShadowClosedCoins) != 1 || rep.ShadowClosedCoins[0].Coin.Symbol != "DOWNRELSTRENGTHUSDT" || rep.ShadowClosedCoins[0].Reason != "funnel_regime_closed_DOWN" {
-		t.Fatalf("expected ShadowClosedCoins funnel_regime_closed_DOWN for DOWNRELSTRENGTHUSDT, got %+v", rep.ShadowClosedCoins)
+	if len(rep.ShadowClosedCoins) != 0 {
+		t.Fatalf("expected empty ShadowClosedCoins when DOWN probe long arm is open, got %+v", rep.ShadowClosedCoins)
 	}
 	distCount := 0
+	longCount := 0
 	foundNewLow := false
+	foundProbeLong := false
 	for _, c := range rep.LiveCoins {
 		if c.Side == "long" {
-			t.Fatalf("expected 0 live longs in DOWN regime when regime_gate=true, got %+v", c)
+			longCount++
+			if c.Symbol == "DOWNRELSTRENGTHUSDT" {
+				foundProbeLong = true
+			}
 		}
 		if c.Symbol == "NEWLOWUSDT" && c.Side == "short" {
 			foundNewLow = true
@@ -333,11 +351,25 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 			distCount++
 		}
 	}
+	if longCount != 1 || !foundProbeLong {
+		t.Fatalf("expected DOWNRELSTRENGTHUSDT admitted as live probe long in DOWN regime, got %+v", rep.LiveCoins)
+	}
 	if !foundNewLow {
 		t.Fatalf("expected fresh-low coin NEWLOWUSDT (CLV=0.01) admitted in DOWN regime")
 	}
 	if distCount != funnelV2ShortDistMaxSlots {
 		t.Fatalf("expected short_distribution capped at %d, got %d", funnelV2ShortDistMaxSlots, distCount)
+	}
+
+	// Verify quota=1 closes live probe longs in DOWN and records ShadowClosedCoins.
+	paramsDownQ1 := params
+	paramsDownQ1.FunnelSendQuota = 1
+	repDownQ1 := SelectFunnelFromSnapshots(snaps, t0, m1, m4, nil, paramsDownQ1, nil)
+	if repDownQ1.LongDepth != 0 || repDownQ1.ShortDepth != 12 {
+		t.Fatalf("expected DOWN quota=1 Stage 1 quotas (0, 12), got (%d, %d)", repDownQ1.LongDepth, repDownQ1.ShortDepth)
+	}
+	if len(repDownQ1.ShadowClosedCoins) != 1 || repDownQ1.ShadowClosedCoins[0].Coin.Symbol != "DOWNRELSTRENGTHUSDT" || repDownQ1.ShadowClosedCoins[0].Reason != "funnel_regime_closed_DOWN" {
+		t.Fatalf("expected quota=1 ShadowClosedCoins funnel_regime_closed_DOWN for DOWNRELSTRENGTHUSDT, got %+v", repDownQ1.ShadowClosedCoins)
 	}
 
 	// Stateful distribution cap check in DOWN: when ShortMembers already holds 2 distribution
@@ -704,42 +736,52 @@ func TestResolveFunnelSendQuotas_AutoCustomClampAndPoolCap(t *testing.T) {
 		wantMerge                        bool
 	}
 	cases := []tc{
-		// Auto (0): UP 2L/0S, DOWN 0L/2S, CHOP 1L/1S; ungated mixed 4 merged
-		{name: "auto_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 2, wantS: 0, wantTot: 2, wantMerge: false},
-		{name: "auto_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 0, wantS: 2, wantTot: 2, wantMerge: false},
+		// Auto (0): total 2 preserved as 1 trend + 1 probe in UP/DOWN, 1L/1S in CHOP; ungated mixed 4 merged
+		{name: "auto_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+		{name: "auto_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
 		{name: "auto_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 0, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
 		{name: "auto_ungated_mixed", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: false, poolDepth: 0, sendQuota: 0, wantL: 4, wantS: 4, wantTot: 4, wantMerge: true},
 
-		// Odd N=1: UP 1L, DOWN 1S, CHOP ceil(1/2)L+ceil(1/2)S = 1L+1S
+		// Odd N=1: trend side only (no probe): UP 1L/0S, DOWN 0L/1S, CHOP ceil(1/2)L+ceil(1/2)S = 1L+1S
 		{name: "N1_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 1, wantS: 0, wantTot: 1, wantMerge: false},
 		{name: "N1_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 0, wantS: 1, wantTot: 1, wantMerge: false},
 		{name: "N1_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 1, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
 
-		// Odd N=3: UP 3L, DOWN 3S, CHOP ceil(3/2)L+ceil(3/2)S = 2L+2S
-		{name: "N3_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
-		{name: "N3_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 0, wantS: 3, wantTot: 3, wantMerge: false},
+		// Even N=2: UP 1L+1S, DOWN 1L+1S, CHOP 1L+1S
+		{name: "N2_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 2, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+		{name: "N2_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 2, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+		{name: "N2_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 2, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+
+		// Odd N=3: UP 2L+1S, DOWN 1L+2S, CHOP ceil(3/2)L+ceil(3/2)S = 2L+2S
+		{name: "N3_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 2, wantS: 1, wantTot: 3, wantMerge: false},
+		{name: "N3_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 1, wantS: 2, wantTot: 3, wantMerge: false},
 		{name: "N3_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 3, wantL: 2, wantS: 2, wantTot: 4, wantMerge: false},
 
-		// Even N=4: UP 4L, DOWN 4S, CHOP 2L+2S
-		{name: "N4_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 4, wantS: 0, wantTot: 4, wantMerge: false},
-		{name: "N4_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 0, wantS: 4, wantTot: 4, wantMerge: false},
+		// Even N=4: UP 3L+1S, DOWN 1L+3S, CHOP 2L+2S
+		{name: "N4_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 3, wantS: 1, wantTot: 4, wantMerge: false},
+		{name: "N4_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 1, wantS: 3, wantTot: 4, wantMerge: false},
 		{name: "N4_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 4, wantL: 2, wantS: 2, wantTot: 4, wantMerge: false},
 
-		// Odd N=5: UP 5L, DOWN 5S, CHOP 3L+3S
+		// Odd N=5: UP 4L+1S, DOWN 1L+4S, CHOP 3L+3S
+		{name: "N5_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 5, wantL: 4, wantS: 1, wantTot: 5, wantMerge: false},
+		{name: "N5_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 5, wantL: 1, wantS: 4, wantTot: 5, wantMerge: false},
 		{name: "N5_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 5, wantL: 3, wantS: 3, wantTot: 6, wantMerge: false},
 
-		// Clamping: <0 -> auto (0); >8 -> 8 (UP 8L, DOWN 8S, CHOP 4L+4S)
-		{name: "clamp_neg_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: -4, wantL: 2, wantS: 0, wantTot: 2, wantMerge: false},
-		{name: "clamp_12_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 8, wantS: 0, wantTot: 8, wantMerge: false},
-		{name: "clamp_12_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 0, wantS: 8, wantTot: 8, wantMerge: false},
+		// Clamping: <0 -> auto (0 -> 1+1); >8 -> 8 (UP 7L+1S, DOWN 1L+7S, CHOP 4L+4S)
+		{name: "clamp_neg_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: -4, wantL: 1, wantS: 1, wantTot: 2, wantMerge: false},
+		{name: "clamp_12_UP", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 7, wantS: 1, wantTot: 8, wantMerge: false},
+		{name: "clamp_12_DOWN", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 1, wantS: 7, wantTot: 8, wantMerge: false},
 		{name: "clamp_12_CHOP", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 0, sendQuota: 12, wantL: 4, wantS: 4, wantTot: 8, wantMerge: false},
 
-		// Pool-depth cap: poolDepth=3 caps UP 8L -> 3L, DOWN 8S -> 3S, CHOP 4L+4S -> 3L+3S
-		{name: "pool3_cap_UP_N8", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
-		{name: "pool3_cap_DOWN_N8", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 0, wantS: 3, wantTot: 3, wantMerge: false},
+		// Pool-depth cap: poolDepth=3 caps UP (7L+1S) -> 3L+1S, DOWN (1L+7S) -> 1L+3S, CHOP 4L+4S -> 3L+3S
+		{name: "pool3_cap_UP_N8", regime: FunnelRegimeUP, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 1, wantTot: 4, wantMerge: false},
+		{name: "pool3_cap_DOWN_N8", regime: FunnelRegimeDOWN, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 1, wantS: 3, wantTot: 4, wantMerge: false},
 		{name: "pool3_cap_CHOP_N8", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: true, poolDepth: 3, sendQuota: 8, wantL: 3, wantS: 3, wantTot: 6, wantMerge: false},
 
 		// Side disabled + ungated custom quota
+		{name: "long_only_UP_N4", regime: FunnelRegimeUP, longOn: true, shortOn: false, gate: true, poolDepth: 0, sendQuota: 4, wantL: 4, wantS: 0, wantTot: 4, wantMerge: false},
+		{name: "long_only_DOWN_N4", regime: FunnelRegimeDOWN, longOn: true, shortOn: false, gate: true, poolDepth: 0, sendQuota: 4, wantL: 1, wantS: 0, wantTot: 1, wantMerge: false},
+		{name: "long_only_DOWN_N1", regime: FunnelRegimeDOWN, longOn: true, shortOn: false, gate: true, poolDepth: 0, sendQuota: 1, wantL: 0, wantS: 0, wantTot: 0, wantMerge: false},
 		{name: "long_only_CHOP_N5", regime: FunnelRegimeCHOP, longOn: true, shortOn: false, gate: true, poolDepth: 0, sendQuota: 5, wantL: 3, wantS: 0, wantTot: 3, wantMerge: false},
 		{name: "both_off", regime: FunnelRegimeUP, longOn: false, shortOn: false, gate: true, poolDepth: 0, sendQuota: 4, wantL: 0, wantS: 0, wantTot: 0, wantMerge: false},
 		{name: "ungated_mixed_N6_CHOP_auto_pool6", regime: FunnelRegimeCHOP, longOn: true, shortOn: true, gate: false, poolDepth: 0, sendQuota: 6, wantL: 6, wantS: 6, wantTot: 6, wantMerge: true},
@@ -768,5 +810,112 @@ func TestResolveFunnelSendQuotas_AutoCustomClampAndPoolCap(t *testing.T) {
 	// Empty universe degrades to CHOP -> ceil(5/2) = 3L + 3S = 6.
 	if rep.LongSendQuota != 3 || rep.ShortSendQuota != 3 || rep.TotalSendQuota != 6 {
 		t.Fatalf("expected empty CHOP report send quotas (3,3,6), got (%d,%d,%d)", rep.LongSendQuota, rep.ShortSendQuota, rep.TotalSendQuota)
+	}
+}
+
+func TestRegimeProbeQuotas_Stage1CounterDepthAndSendSplits(t *testing.T) {
+	t0 := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+
+	// 1. Stage 1 counter-side pool depth > 0 in UP and DOWN (and unchanged when regime gate is OFF).
+	if l, s := ResolveFunnelStage1Quotas(FunnelRegimeUP, true, true, true, 0); l != 12 || s != 6 {
+		t.Fatalf("UP gated Stage 1 quotas = (%d, %d), want (12, 6) with counter-side depth > 0", l, s)
+	}
+	if l, s := ResolveFunnelStage1Quotas(FunnelRegimeDOWN, true, true, true, 0); l != 6 || s != 12 {
+		t.Fatalf("DOWN gated Stage 1 quotas = (%d, %d), want (6, 12) with counter-side depth > 0", l, s)
+	}
+	if l, s := ResolveFunnelStage1Quotas(FunnelRegimeCHOP, true, true, true, 0); l != 6 || s != 6 {
+		t.Fatalf("CHOP gated Stage 1 quotas = (%d, %d), want (6, 6)", l, s)
+	}
+	if l, s := ResolveFunnelStage1Quotas(FunnelRegimeUP, true, true, false, 0); l != 12 || s != 12 {
+		t.Fatalf("UP ungated Stage 1 quotas = (%d, %d), want (12, 12)", l, s)
+	}
+	if l, s := ResolveFunnelStage1Quotas(FunnelRegimeDOWN, true, true, false, 0); l != 12 || s != 12 {
+		t.Fatalf("DOWN ungated Stage 1 quotas = (%d, %d), want (12, 12)", l, s)
+	}
+
+	// 2. Send-quota splits for funnel_send_quota=4, auto (0), quota=1, and regime gate OFF.
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeDOWN, true, true, true, 0, 4); l != 1 || s != 3 || tot != 4 || merge {
+		t.Fatalf("DOWN quota=4 = (%d,%d,%d,%v), want (1,3,4,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeUP, true, true, true, 0, 4); l != 3 || s != 1 || tot != 4 || merge {
+		t.Fatalf("UP quota=4 = (%d,%d,%d,%v), want (3,1,4,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeCHOP, true, true, true, 0, 4); l != 2 || s != 2 || tot != 4 || merge {
+		t.Fatalf("CHOP quota=4 = (%d,%d,%d,%v), want (2,2,4,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeDOWN, true, true, true, 0, 0); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("DOWN auto(0) = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeUP, true, true, true, 0, 0); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("UP auto(0) = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeDOWN, true, true, true, 0, 1); l != 0 || s != 1 || tot != 1 || merge {
+		t.Fatalf("DOWN quota=1 = (%d,%d,%d,%v), want (0,1,1,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeUP, true, true, true, 0, 1); l != 1 || s != 0 || tot != 1 || merge {
+		t.Fatalf("UP quota=1 = (%d,%d,%d,%v), want (1,0,1,false)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeDOWN, true, true, false, 0, 4); l != 4 || s != 4 || tot != 4 || !merge {
+		t.Fatalf("DOWN gate=false quota=4 = (%d,%d,%d,%v), want (4,4,4,true)", l, s, tot, merge)
+	}
+	if l, s, tot, merge := ResolveFunnelSendQuotas(FunnelRegimeUP, true, false, false, 0, 0); l != 2 || s != 0 || tot != 2 || merge {
+		t.Fatalf("UP gate=false long-only auto = (%d,%d,%d,%v), want (2,0,2,false)", l, s, tot, merge)
+	}
+
+	// 3. End-to-end SelectFunnelFromSnapshots in DOWN with 3 top-gainer decoys (>35%),
+	// 8 counter-trend probe longs, and 18 trend shorts (B4 = 11/35 = 0.314 <= 0.35, B1 <= 0.50, M4 <= -0.8 -> DOWN):
+	// verifies Stage 1 counter-side depth = 6 populates 6 live probe longs while ShadowLongPool holds all 8.
+	var downSnaps []SymbolSnapshot
+	m1 := map[string]float64{}
+	m4 := map[string]float64{}
+	for i := 1; i <= 3; i++ {
+		sym := fmt.Sprintf("TOPG%dUSDT", i)
+		downSnaps = append(downSnaps, makeFunnelSnap(sym, 10, 40.0+float64(i), 20_000_000, 12_000_000, 35.0, 0.90, 0.0001))
+		m4[sym] = 10.0
+		m1[sym] = 2.0
+	}
+	for i := 1; i <= 8; i++ {
+		sym := fmt.Sprintf("PROBELONG%dUSDT", i)
+		downSnaps = append(downSnaps, makeFunnelSnap(sym, 10, 5.0+float64(i), 20_000_000, 12_000_000, 14.0, 0.70, 0.0001))
+		m4[sym] = 1.5 + float64(i)*0.2
+		m1[sym] = 0.6
+	}
+	for i := 1; i <= 24; i++ {
+		sym := fmt.Sprintf("TRENDSHORT%02dUSDT", i)
+		downSnaps = append(downSnaps, makeFunnelSnap(sym, 10, -6.0, 20_000_000, 12_000_000, 14.0, 0.25, 0.0000))
+		m4[sym] = -3.0 - float64(i)*0.05
+		m1[sym] = -0.8
+	}
+
+	repDown4 := SelectFunnelFromSnapshots(downSnaps, t0, m1, m4, nil, SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: true,
+		FunnelRegimeGate:   true,
+		FunnelSendQuota:    4,
+	}, nil)
+	if repDown4.Stage0.Regime != FunnelRegimeDOWN {
+		t.Fatalf("expected DOWN regime, got %+v", repDown4.Stage0)
+	}
+	if repDown4.LongDepth != 6 || repDown4.ShortDepth != 12 || repDown4.LongSendQuota != 1 || repDown4.ShortSendQuota != 3 || repDown4.TotalSendQuota != 4 {
+		t.Fatalf("unexpected DOWN N=4 report quotas: depth=(%d,%d) send=(%d,%d,%d)",
+			repDown4.LongDepth, repDown4.ShortDepth, repDown4.LongSendQuota, repDown4.ShortSendQuota, repDown4.TotalSendQuota)
+	}
+	liveLongs, liveShorts := 0, 0
+	for _, c := range repDown4.LiveCoins {
+		if c.Side == "long" {
+			liveLongs++
+		} else if c.Side == "short" {
+			liveShorts++
+		}
+	}
+	if liveLongs != 6 || liveShorts != 12 {
+		t.Fatalf("expected 6 live probe longs and 12 live trend shorts in DOWN Stage 1, got %dL / %dS", liveLongs, liveShorts)
+	}
+	if len(repDown4.ShadowLongPool) != 8 {
+		t.Fatalf("expected ShadowLongPool to retain all 8 passing probe longs, got %d", len(repDown4.ShadowLongPool))
+	}
+	if len(repDown4.ShadowClosedCoins) != 0 {
+		t.Fatalf("expected 0 ShadowClosedCoins when DOWN probe slot is active, got %+v", repDown4.ShadowClosedCoins)
 	}
 }

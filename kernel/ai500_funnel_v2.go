@@ -339,10 +339,13 @@ func parseContextRecentStopCooldown(ctx *Context, symbol, side string) (bool, ti
 // caps according to regime, funnel_long_enabled, funnel_short_enabled,
 // funnel_regime_gate, funnel_pool_depth, and funnel_send_quota via
 // localdata.ResolveFunnelSendQuotas:
-//   - funnel_send_quota == 0 (auto):
-//     UP (regime_gate=true): 2L / 0S; DOWN (regime_gate=true): 0L / 2S; CHOP: 1L / 1S.
-//   - funnel_send_quota == N (1..8):
-//     UP: NL / 0S; DOWN: 0L / NS; CHOP: ceil(N/2)L + ceil(N/2)S, capped by Stage 1 pool depth.
+//   - funnel_send_quota == 0 (auto, default total 2 preserved):
+//     UP (regime_gate=true): 1L / 1S; DOWN (regime_gate=true): 1L / 1S; CHOP: 1L / 1S
+//     (2L / 0S or 0L / 2S when the counter-trend side is disabled).
+//   - funnel_send_quota == 1 (trend-only, no probe):
+//     UP: 1L / 0S; DOWN: 0L / 1S; CHOP: 1L / 1S.
+//   - funnel_send_quota == N (2..8):
+//     UP: (N-1)L + 1S; DOWN: 1L + (N-1)S; CHOP: ceil(N/2)L + ceil(N/2)S, capped by Stage 1 pool depth.
 //
 // When mergeByScoreOnly is true (mixed mode with regime_gate=false), survivors
 // from both sides compete in a single score-sorted pool up to totalCap.
@@ -371,10 +374,17 @@ func ResolveFunnelStage2PromptCaps(cs store.CoinSourceConfig, regime string) (lo
 		customCap = store.MaxCandidateCoins
 	}
 	if regimeGate {
-		if customCap > 0 && customCap < totalCap {
-			totalCap = customCap
-		} else if customCap <= 0 && cs.AI500Limit > 0 && cs.AI500Limit < totalCap {
-			totalCap = cs.AI500Limit
+		clamped := totalCap
+		if customCap > 0 && customCap < clamped {
+			clamped = customCap
+		} else if customCap <= 0 && cs.AI500Limit > 0 && cs.AI500Limit < clamped {
+			clamped = cs.AI500Limit
+		}
+		if clamped < totalCap {
+			if regime == localdata.FunnelRegimeUP || regime == localdata.FunnelRegimeDOWN {
+				return localdata.ResolveFunnelSendQuotas(regime, longOn, shortOn, true, poolDepth, clamped)
+			}
+			totalCap = clamped
 		}
 		return longCap, shortCap, totalCap, false
 	}

@@ -170,9 +170,10 @@ func TestAI500FunnelV2_Q1Stage2TierSortPromotesS2OverHigherScoreS1(t *testing.T)
 	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
 	cfg.CoinSource.FunnelShortEnabled = boolPtrK(true)
 	cfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	cfg.CoinSource.FunnelSendQuota = 3 // UP N=3 -> 2L + 1S so 2 long slots test within-tier ordering
 	engine := NewStrategyEngine(&cfg)
 
-	// --- Long side (UP, cap=2) ---
+	// --- Long side (UP, FunnelSendQuota=3 -> longCap=2) ---
 	// HIGHSCORE_S1: Stage1Score=0.92 (+0.05 TBR bonus -> 0.97), S_count=1 (only TBR=0.54).
 	longHighS1 := buildFunnelV2MarketData("HIGHS1USDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
 	set15mTBR(longHighS1, 540_000)
@@ -237,7 +238,9 @@ func TestAI500FunnelV2_Q1Stage2TierSortPromotesS2OverHigherScoreS1(t *testing.T)
 			"SHORTS2USDT": shortS2,
 		},
 	}
-	applyAI500Stage2Funnel(ctxChop, engine)
+	cfgChop := cfg
+	cfgChop.CoinSource.FunnelSendQuota = 0 // auto CHOP -> shortCap=1
+	applyAI500Stage2Funnel(ctxChop, NewStrategyEngine(&cfgChop))
 
 	if len(ctxChop.CandidateCoins) != 1 || ctxChop.CandidateCoins[0].Symbol != "SHORTS2USDT" {
 		t.Fatalf("CHOP Q-1 short expected [SHORTS2USDT(0.60,S=2)], got %+v (drops=%+v)",

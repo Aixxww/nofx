@@ -121,16 +121,19 @@ const (
 	funnelV2ReachPlateauHigh = 25.0
 	funnelV2ReachMaxAmp      = 50.0
 
-	// Stage 1 pool depth & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2 + FUNNEL-REBACKTEST-0101 §0.3/§4.1).
-	funnelV2TrendAutoDepth     = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED] UP/DOWN trend side (UP 12L/0S, DOWN 0L/12S)
-	funnelV2ChopAutoDepth      = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED] per side in CHOP (1L/1S)
-	funnelV2ShadowEvalDepth    = 12                                // shadow always records top 12/side
-	funnelV2MinTenureCycles    = 3                                 // 15m [UNVALIDATED]
-	funnelV2ExitDebounceCycles = 2                                 // 10m [UNVALIDATED]
-	funnelV2HardReverse1hPct   = -2.0                              // d*mom1h < -2% bypasses min-tenure
-	funnelV2PostStopCooldown   = 3 * time.Hour                     // 3h [UNVALIDATED]
-	funnelV2FlipSideCooldown   = 1 * time.Hour                     // 1h [UNVALIDATED]
-	funnelV2StateMaxGap        = 30 * time.Minute
+	// Stage 1 pool depth, counter-trend probe quotas & anti-churn hysteresis [UNVALIDATED] (Opus §2.3, §5.2 + FUNNEL-REBACKTEST-0101 §0.3/§4.1).
+	funnelV2TrendAutoDepth        = store.DefaultFunnelTrendPoolDepth // 12 [UNVALIDATED] UP/DOWN trend side (UP 12L/6S, DOWN 6L/12S)
+	funnelV2ChopAutoDepth         = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED] per side in CHOP (1L/1S)
+	funnelV2ProbeAutoDepth        = store.DefaultFunnelChopPoolDepth  // 6  [UNVALIDATED] UP/DOWN counter-trend probe side Stage 1 pool depth
+	funnelV2CounterProbeSendQuota = 1                                 // [UNVALIDATED] counter-trend Stage 2 probe send slots when total send quota >= 2
+	funnelV2ProbeMinTotalQuota    = 2                                 // [UNVALIDATED] minimum total Stage 2 send quota required to reserve a counter-trend probe slot
+	funnelV2ShadowEvalDepth       = 12                                // shadow always records top 12/side
+	funnelV2MinTenureCycles       = 3                                 // 15m [UNVALIDATED]
+	funnelV2ExitDebounceCycles    = 2                                 // 10m [UNVALIDATED]
+	funnelV2HardReverse1hPct      = -2.0                              // d*mom1h < -2% bypasses min-tenure
+	funnelV2PostStopCooldown      = 3 * time.Hour                     // 3h [UNVALIDATED]
+	funnelV2FlipSideCooldown      = 1 * time.Hour                     // 1h [UNVALIDATED]
+	funnelV2StateMaxGap           = 30 * time.Minute
 )
 
 // Stage0RegimeResult captures one 5m round's market breadth classification
@@ -460,8 +463,8 @@ func advanceStage0RegimeHysteresis(state *FunnelV2State, roundAt time.Time, raw 
 // ResolveFunnelStage1Quotas computes per-side live Stage 1 pool depths from
 // regime, funnel_long_enabled, funnel_short_enabled, funnel_regime_gate, and
 // funnel_pool_depth (Opus §2.3, §5.2 + FUNNEL-REBACKTEST-0101 §0.3/§4.1):
-//   - UP keeps short closed (12L / 0S auto -> 2L/0S Stage 2 quota; shorts shadow-only).
-//   - DOWN keeps long closed (0L / 12S auto -> 0L/2S Stage 2 quota; longs shadow-only).
+//   - UP keeps trend longs at 12 and counter-trend probe shorts at 6 auto (12L / 6S).
+//   - DOWN keeps counter-trend probe longs at 6 and trend shorts at 12 auto (6L / 12S).
 //   - CHOP keeps 6L / 6S auto (-> 1L/1S Stage 2 quota).
 func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeGate bool, customDepth int) (longDepth, shortDepth int) {
 	depthFor := func(auto int) int {
@@ -480,9 +483,13 @@ func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeG
 			if longEnabled {
 				longDepth = depthFor(funnelV2TrendAutoDepth)
 			}
-			shortDepth = 0
+			if shortEnabled {
+				shortDepth = depthFor(funnelV2ProbeAutoDepth)
+			}
 		case FunnelRegimeDOWN:
-			longDepth = 0
+			if longEnabled {
+				longDepth = depthFor(funnelV2ProbeAutoDepth)
+			}
 			if shortEnabled {
 				shortDepth = depthFor(funnelV2TrendAutoDepth)
 			}
@@ -515,14 +522,20 @@ func ResolveFunnelStage1Quotas(regime string, longEnabled, shortEnabled, regimeG
 // quotas from regime, enabled sides, regimeGate, Stage 1 customDepth, and
 // customSendQuota (clamped to [0, store.MaxFunnelSendQuota], i.e. 0..8),
 // capped by the Stage 1 per-side pool depth:
-//   - customSendQuota == 0 (auto):
-//   - gated UP:   2L / 0S
-//   - gated DOWN: 0L / 2S
+//   - Auto quota decision (customSendQuota == 0, default total = store.DefaultFunnelTrendPromptCap = 2):
+//     we preserve the default total budget of 2 by applying the same >=2 probe split
+//     (1 trend + 1 counter-trend probe when both sides are enabled; 2 trend if counter-trend side is disabled):
+//   - gated UP:   1L / 1S (2L / 0S if short disabled)
+//   - gated DOWN: 1L / 1S (0L / 2S if long disabled)
 //   - gated CHOP: 1L / 1S
 //   - ungated mixed: 4 total merged by score; ungated single-side: 2
-//   - customSendQuota == N (1..8):
-//   - gated UP:   min(N, longPool) L / 0S
-//   - gated DOWN: 0L / min(N, shortPool) S
+//   - customSendQuota == 1 (trend side only, no counter-trend probe):
+//   - gated UP:   min(1, longPool) L / 0S
+//   - gated DOWN: 0L / min(1, shortPool) S
+//   - gated CHOP: min(1, longPool) L + min(1, shortPool) S
+//   - customSendQuota == N (2..8):
+//   - gated UP:   min(N-1, longPool) L + min(1, shortPool) S (or min(N, longPool) L / 0S if short disabled)
+//   - gated DOWN: min(1, longPool) L + min(N-1, shortPool) S (or 0L / min(N, shortPool) S if long disabled)
 //   - gated CHOP: min(ceil(N/2), longPool) L + min(ceil(N/2), shortPool) S
 //   - ungated mixed: min(N, longPool+shortPool) total merged by score;
 //     ungated single-side: min(N, sidePool)
@@ -544,20 +557,34 @@ func ResolveFunnelSendQuotas(
 	longPool, shortPool := ResolveFunnelStage1Quotas(regime, longEnabled, shortEnabled, regimeGate, customDepth)
 
 	if regimeGate {
-		trendWant := store.DefaultFunnelTrendPromptCap
+		totalWant := store.DefaultFunnelTrendPromptCap
 		chopWant := store.DefaultFunnelChopPromptCap
 		if customSendQuota > 0 {
-			trendWant = customSendQuota
+			totalWant = customSendQuota
 			chopWant = (customSendQuota + 1) / 2
 		}
 		switch regime {
 		case FunnelRegimeUP:
+			probeWant := 0
+			if shortEnabled && totalWant >= funnelV2ProbeMinTotalQuota {
+				probeWant = funnelV2CounterProbeSendQuota
+			}
+			trendWant := totalWant - probeWant
 			if longEnabled {
 				longQuota = min(trendWant, longPool)
 			}
-			shortQuota = 0
+			if shortEnabled {
+				shortQuota = min(probeWant, shortPool)
+			}
 		case FunnelRegimeDOWN:
-			longQuota = 0
+			probeWant := 0
+			if longEnabled && totalWant >= funnelV2ProbeMinTotalQuota {
+				probeWant = funnelV2CounterProbeSendQuota
+			}
+			trendWant := totalWant - probeWant
+			if longEnabled {
+				longQuota = min(probeWant, longPool)
+			}
 			if shortEnabled {
 				shortQuota = min(trendWant, shortPool)
 			}
@@ -1332,6 +1359,16 @@ func SelectFunnelFromSnapshots(
 		params.FunnelPoolDepth,
 		params.FunnelSendQuota,
 	)
+	// When a side has zero Stage 2 send quota (e.g. side disabled, or counter-trend
+	// probe suppressed at funnel_send_quota == 1), close its live Stage 1 pool so
+	// un-sendable candidates do not enter LiveCoins and ShadowClosedCoins records
+	// the closed arm consistently.
+	if longSendQuota == 0 {
+		longDepth = 0
+	}
+	if shortSendQuota == 0 {
+		shortDepth = 0
+	}
 
 	rep := &FunnelRoundReport{
 		RoundAt:        roundAt,
