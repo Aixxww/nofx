@@ -21,6 +21,7 @@ type (
 	EntryClientOrderTrader    = types.EntryClientOrderTrader
 	PostOnlyClientOrderTrader = types.PostOnlyClientOrderTrader
 	ClientIDOrderLookupTrader = types.ClientIDOrderLookupTrader
+	DailyNetTransferProvider  = types.DailyNetTransferProvider
 )
 
 var ErrPostOnlyRejected = types.ErrPostOnlyRejected

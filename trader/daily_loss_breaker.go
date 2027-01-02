@@ -16,7 +16,12 @@ import (
 //   - Day-start equity is the first valid (positive) total-equity reading of
 //     the day. Total equity already includes unrealized P&L, so the measured
 //     loss is realized + unrealized versus the day-start baseline.
-//   - LossPct = (dayStartEquity - currentEquity) / dayStartEquity * 100.
+//   - When a DailyNetTransferProvider is attached (DL-1), same-day net capital
+//     transfers (deposits positive, withdrawals negative) adjust the baseline:
+//       LossPct = ((dayStartEquity + netTransferToday) - currentEquity) /
+//                 max(dayStartEquity + netTransferToday, dayStartEquity) * 100.
+//     Without a provider (or netTransferToday == 0), this reduces to
+//       LossPct = (dayStartEquity - currentEquity) / dayStartEquity * 100.
 //   - When LossPct >= the configured limit, the breaker trips and LATCHES:
 //     it stays tripped until the next UTC day, even if equity recovers.
 //     While tripped, new opens (open_long/open_short) are blocked; closes,
@@ -33,35 +38,39 @@ type dailyLossKV interface {
 }
 
 type dailyLossState struct {
-	Day            string    `json:"day"` // UTC YYYY-MM-DD the baseline belongs to
-	DayStartEquity float64   `json:"day_start_equity"`
-	Tripped        bool      `json:"tripped"`
-	TrippedAt      time.Time `json:"tripped_at,omitempty"`
-	LastEquity     float64   `json:"last_equity"`
-	LastLossPct    float64   `json:"last_loss_pct"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Day              string    `json:"day"` // UTC YYYY-MM-DD the baseline belongs to
+	DayStartEquity   float64   `json:"day_start_equity"`
+	NetTransferToday float64   `json:"net_transfer_today"`
+	Tripped          bool      `json:"tripped"`
+	TrippedAt        time.Time `json:"tripped_at,omitempty"`
+	LastEquity       float64   `json:"last_equity"`
+	LastLossPct      float64   `json:"last_loss_pct"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // DailyLossStatus is a point-in-time snapshot of the breaker, used for the
 // cycle log line and the trader status API.
 type DailyLossStatus struct {
-	Enabled        bool
-	LimitPct       float64
-	Day            string
-	DayStartEquity float64
-	CurrentEquity  float64
-	LossPct        float64
-	Tripped        bool
-	JustTripped    bool // true only on the Evaluate call that trips the latch
-	TrippedAt      time.Time
+	Enabled          bool
+	LimitPct         float64
+	Day              string
+	DayStartEquity   float64
+	NetTransferToday float64
+	EffectiveBase    float64
+	CurrentEquity    float64
+	LossPct          float64
+	Tripped          bool
+	JustTripped      bool // true only on the Evaluate call that trips the latch
+	TrippedAt        time.Time
 }
 
 type DailyLossBreaker struct {
-	mu       sync.Mutex
-	traderID string
-	limitPct float64
-	kv       dailyLossKV // nil = in-memory only (tests)
-	nowFn    func() time.Time
+	mu               sync.Mutex
+	traderID         string
+	limitPct         float64
+	kv               dailyLossKV // nil = in-memory only (tests)
+	transferProvider DailyNetTransferProvider
+	nowFn            func() time.Time
 
 	loaded bool
 	state  dailyLossState
@@ -79,6 +88,18 @@ func NewDailyLossBreaker(traderID string, limitPct float64, kv dailyLossKV) *Dai
 		kv:       kv,
 		nowFn:    time.Now,
 	}
+}
+
+// SetTransferProvider attaches an optional DailyNetTransferProvider used to
+// adjust today's baseline for capital transfers (DL-1). Passing nil restores
+// zero-transfer behavior.
+func (b *DailyLossBreaker) SetTransferProvider(p DailyNetTransferProvider) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.transferProvider = p
 }
 
 // Enabled reports whether a positive limit is configured.
@@ -220,15 +241,17 @@ func (b *DailyLossBreaker) persistLocked() {
 
 func (b *DailyLossBreaker) snapshotLocked(justTripped bool) DailyLossStatus {
 	return DailyLossStatus{
-		Enabled:        true,
-		LimitPct:       b.limitPct,
-		Day:            b.state.Day,
-		DayStartEquity: b.state.DayStartEquity,
-		CurrentEquity:  b.state.LastEquity,
-		LossPct:        b.state.LastLossPct,
-		Tripped:        b.state.Tripped,
-		JustTripped:    justTripped,
-		TrippedAt:      b.state.TrippedAt,
+		Enabled:          true,
+		LimitPct:         b.limitPct,
+		Day:              b.state.Day,
+		DayStartEquity:   b.state.DayStartEquity,
+		NetTransferToday: b.state.NetTransferToday,
+		EffectiveBase:    b.state.DayStartEquity + b.state.NetTransferToday,
+		CurrentEquity:    b.state.LastEquity,
+		LossPct:          b.state.LastLossPct,
+		Tripped:          b.state.Tripped,
+		JustTripped:      justTripped,
+		TrippedAt:        b.state.TrippedAt,
 	}
 }
 
@@ -240,6 +263,35 @@ func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
 		return DailyLossStatus{}
 	}
 	b.mu.Lock()
+	if b.limitPct <= 0 {
+		limit := b.limitPct
+		b.mu.Unlock()
+		return DailyLossStatus{Enabled: false, LimitPct: limit}
+	}
+	if !b.loadLocked() {
+		// State unknown: mutate nothing, persist nothing, fail closed.
+		st := b.unknownStatus()
+		b.mu.Unlock()
+		return st
+	}
+	now := b.nowFn().UTC()
+	provider := b.transferProvider
+	b.mu.Unlock()
+
+	var (
+		netTransfer     float64
+		transferFetched bool
+		transferErr     error
+		queriedDay      string
+	)
+	if provider != nil && currentEquity > 0 {
+		utcDayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		queriedDay = utcDayStart.Format("2006-01-02")
+		netTransfer, transferErr = provider.GetDailyNetTransfer(utcDayStart)
+		transferFetched = true
+	}
+
+	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.limitPct <= 0 {
 		return DailyLossStatus{Enabled: false, LimitPct: b.limitPct}
@@ -249,7 +301,7 @@ func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
 		return b.unknownStatus()
 	}
 
-	now := b.nowFn().UTC()
+	now = b.nowFn().UTC()
 	today := now.Format("2006-01-02")
 
 	// UTC day rollover: fresh baseline, latch cleared.
@@ -267,9 +319,19 @@ func (b *DailyLossBreaker) Evaluate(currentEquity float64) DailyLossStatus {
 
 	justTripped := false
 	if currentEquity > 0 {
+		if transferFetched && queriedDay == today {
+			if transferErr == nil && !math.IsNaN(netTransfer) && !math.IsInf(netTransfer, 0) {
+				b.state.NetTransferToday = netTransfer
+			} else {
+				logger.Warnf("⚠️ Daily-loss breaker [%s]: failed to query daily net transfer, keeping cached value %+.2f for %s: %v",
+					b.traderID, b.state.NetTransferToday, today, transferErr)
+			}
+		}
 		b.state.LastEquity = currentEquity
 		if b.state.DayStartEquity > 0 {
-			lossPct := (b.state.DayStartEquity - currentEquity) / b.state.DayStartEquity * 100
+			adjBase := b.state.DayStartEquity + b.state.NetTransferToday
+			denom := math.Max(adjBase, b.state.DayStartEquity)
+			lossPct := (adjBase - currentEquity) / denom * 100
 			b.state.LastLossPct = lossPct
 			if !b.state.Tripped && lossPct >= b.limitPct {
 				b.state.Tripped = true

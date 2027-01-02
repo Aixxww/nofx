@@ -141,6 +141,7 @@ func (at *AutoTrader) GetStatus() map[string]interface{} {
 		result["daily_loss_limit_pct"] = dl.LimitPct
 		result["daily_loss_day"] = dl.Day
 		result["daily_loss_day_start_equity"] = dl.DayStartEquity
+		result["daily_loss_net_transfer_today"] = dl.NetTransferToday
 		result["daily_loss_current_equity"] = dl.CurrentEquity
 		result["daily_loss_pct"] = dl.LossPct
 		result["daily_loss_tripped"] = dl.Tripped
