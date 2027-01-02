@@ -160,3 +160,49 @@ func TestMaxMarginUsageCapsP47MakerOpenSize(t *testing.T) {
 		t.Fatalf("max_margin_usage 1.0 (no-op): notional %.4f, want 1000", uncapped)
 	}
 }
+
+// K-1 (FULLCHAIN-AUDIT-0102 §2.5): trader notional cap soft-clip & min-size
+// rejection unified with kernel validateDecisionForMode. Existing config ratio
+// (e.g. live 3.0x) is preserved unchanged.
+func TestK1TraderNotionalSoftClipAndMinSizeFloor(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.RiskControl.AltcoinMaxPositionValueRatio = 3.0
+	cfg.RiskControl.BTCETHMaxPositionValueRatio = 5.0
+	cfg.RiskControl.MinPositionSize = 12.0
+	at := &AutoTrader{config: AutoTraderConfig{StrategyConfig: &cfg}}
+
+	// 1. Oversize altcoin position at live ratio 3.0 clips to 3.0x equity (not rejected).
+	adjusted, capped, err := at.enforcePositionValueCap(1200.0, 274.0, "PENGUUSDT")
+	if err != nil {
+		t.Fatalf("oversize altcoin at ratio 3.0 must soft-clip, got err: %v", err)
+	}
+	if !capped || math.Abs(adjusted-822.0) > 1e-6 {
+		t.Fatalf("enforcePositionValueCap(1200, 274, PENGUUSDT) = (%.2f, %v), want (822.00, true)", adjusted, capped)
+	}
+
+	// 2. Within-cap position is untouched.
+	adjustedWithin, cappedWithin, err := at.enforcePositionValueCap(500.0, 274.0, "PENGUUSDT")
+	if err != nil || cappedWithin || adjustedWithin != 500.0 {
+		t.Fatalf("within-cap position mutated: got (%.2f, %v, %v), want (500.00, false, nil)", adjustedWithin, cappedWithin, err)
+	}
+
+	// 3. Clipped below min_position_size (3.5 * 3.0 = 10.5 < 12.0) is rejected.
+	clippedLow, wasCapped, err := at.enforcePositionValueCap(25.0, 3.5, "SOLUSDT")
+	if !wasCapped || math.Abs(clippedLow-10.5) > 1e-6 {
+		t.Fatalf("expected clip to 10.50 before min-size rejection, got (%.2f, %v)", clippedLow, wasCapped)
+	}
+	if err == nil {
+		t.Fatal("expected clipped size 10.50 < min_position_size 12.00 to be rejected")
+	}
+
+	// 4. Fallback when MinPositionSize == 0 uses store.MinPositionSize (10.0), matching kernel.
+	cfgZeroMin := cfg
+	cfgZeroMin.RiskControl.MinPositionSize = 0
+	atZeroMin := &AutoTrader{config: AutoTraderConfig{StrategyConfig: &cfgZeroMin}}
+	if _, _, err := atZeroMin.enforcePositionValueCap(25.0, 3.0, "SOLUSDT"); err == nil {
+		t.Fatal("expected 3.0 * 3.0 = 9.0 < store.MinPositionSize (10.0) to be rejected")
+	}
+	if _, _, err := atZeroMin.enforcePositionValueCap(25.0, 3.5, "SOLUSDT"); err != nil {
+		t.Fatalf("expected 3.5 * 3.0 = 10.5 >= store.MinPositionSize (10.0) to pass when MinPositionSize=0, got %v", err)
+	}
+}

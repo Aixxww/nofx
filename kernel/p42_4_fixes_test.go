@@ -44,10 +44,11 @@ func TestP424HardFloorAppliesWhenMinRRDisabled(t *testing.T) {
 func TestP424UnpricedAdmissionNoteWhenNoRiskBudget(t *testing.T) {
 	// Pricing mode on, risk budget 0: the clamp never runs, so the
 	// notes must say the size was NOT priced instead of claiming
-	// structural pricing.
+	// structural pricing (even though K-1 still pushes an inside-swing
+	// stop outward to 95, where TP 108 gives R:R 1.60).
 	gates := p43PricingGates()
 	gates.maxRiskPerTradePct = 0
-	d := p42Open("open_long", 666, 97, 104.8)
+	d := p42Open("open_long", 666, 97, 108)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, gates); err != nil {
 		t.Fatalf("pricing without budget: err = %v, want admission", err)
 	}

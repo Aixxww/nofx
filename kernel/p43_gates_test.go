@@ -394,8 +394,11 @@ func TestSymmetricShortGates_PrintsShortAlignedAndCloseRejectsEmptyOrAllSymbol(t
 		t.Fatalf("single-symbol altcoin ETHFIUSDT user prompt missing live dollar cap:\n%s", singleAltUserPrompt)
 	}
 	ethfiOver := Decision{Symbol: "ETHFIUSDT", Action: "open_long", Leverage: 5, PositionSizeUSD: 1500, StopLoss: 90, TakeProfit: 120, Confidence: 85}
-	if err := validateDecision(&ethfiOver, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err == nil || !strings.Contains(err.Error(), "altcoin single coin position value") {
-		t.Fatalf("expected ETHFIUSDT to enforce 1.0x altcoin cap (not BTC/ETH 5.0x), got %v", err)
+	if err := validateDecision(&ethfiOver, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err != nil {
+		t.Fatalf("expected ETHFIUSDT oversize open to soft-clip at 1.0x altcoin cap, got err %v", err)
+	}
+	if ethfiOver.PositionSizeUSD != 1000 || !strings.Contains(strings.Join(ethfiOver.PricingNotes, "|"), "(altcoin) notional 1500.00 USDT clipped to 1.0x equity cap 1000.00 USDT") {
+		t.Fatalf("expected ETHFIUSDT to soft-clip to 1.0x altcoin cap 1000 (not BTC/ETH 5.0x), got size=%.2f notes=%v", ethfiOver.PositionSizeUSD, ethfiOver.PricingNotes)
 	}
 	btcMajor := Decision{Symbol: "BTC-USDC", Action: "open_long", Leverage: 10, PositionSizeUSD: 4000, StopLoss: 90000, TakeProfit: 110000, Confidence: 85}
 	if err := validateDecision(&btcMajor, 1000, 20, 5, 5.0, 1.0, decisionGateParams{minPositionSize: 12}); err != nil {

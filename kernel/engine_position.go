@@ -74,12 +74,14 @@ type decisionGateParams struct {
 	// computed swing point (below swing_low long / above swing_high
 	// short).
 	requireStructuralStop bool
-	// guardPricingMode (P42.3) turns the structural and R:R gates
+	// guardPricingMode (P42.3 + K-1) turns the structural and R:R gates
 	// into pricing: no rejection for inside-structure stops or
-	// sub-threshold R:R; the risk clamp sizes by the structural
-	// risk distance instead, and sub-threshold admissions are
-	// recorded on the decision's PricingNotes. Only the R:R hard
-	// floor (rrPricingHardFloor) still rejects.
+	// sub-threshold R:R; when the model stop sits inside the 15m swing
+	// (structuralDist > stopDist), d.StopLoss is pushed outward to the
+	// structural swing level so sizing risk, exchange stop, and
+	// protector 1R share the same denominator, and sub-threshold
+	// admissions are recorded on PricingNotes. Only the R:R hard floor
+	// (rrPricingHardFloor) still rejects.
 	guardPricingMode bool
 	// checksOf supplies the code-computed checks the ATR/structural
 	// guards verify against.
@@ -115,6 +117,12 @@ type decisionGateParams struct {
 // rejects an open outright: the take-profit cannot repay even 1.2x
 // the stop risk, so there is no geometry worth pricing.
 const rrPricingHardFloor = 1.2
+
+// minShortStopPctFloor is the minimum short stop-loss distance as a fraction
+// of entry price (0.80%, FULLCHAIN-AUDIT-0102 §2.5 K-1). G4 short candidates
+// with stopPct < 0.80% (n=7) carried 4h/24h net E[R] = -0.770R with round-trip
+// fees consuming 0.13R–0.77R. No wide-stop upper cap is applied.
+const minShortStopPctFloor = 0.008
 
 // riskFeeSlipBuffer is the round-trip cost allowance folded into the
 // risk-budget sizing denominator (P45/P1-3): estimated taker fees plus
@@ -663,122 +671,167 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 			}
 		}
 
-		// Discretionary P42 execution guards & risk-budget sizing run BEFORE the
-		// maxPositionValue hard-rejection check so an oversized proposal that trims
-		// cleanly into the stop-risk budget is trimmed rather than dropped.
-		if !gates.routeMode && !gates.p47H1Mode && (gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode) {
+		// Discretionary P42 execution guards, short minimum stop floor (K-1), &
+		// risk-budget sizing run BEFORE the maxPositionValue soft-clip check.
+		p42GuardsActive := gates.maxRiskPerTradePct > 0 || gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode || gates.ai500FunnelV2
+		if !gates.routeMode && !gates.p47H1Mode && (p42GuardsActive || (d.Action == "open_short" && gates.priceOf != nil)) {
 			entryPrice, ok := 0.0, false
 			if gates.priceOf != nil {
 				entryPrice, ok = gates.priceOf(d.Symbol)
 			}
 			if !ok || entryPrice <= 0 {
-				return fmt.Errorf("cannot verify execution guards for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
-			}
-			var stopDist float64
-			if d.Action == "open_long" {
-				stopDist = entryPrice - d.StopLoss
-			} else {
-				stopDist = d.StopLoss - entryPrice
-			}
-			if stopDist <= 0 {
-				return fmt.Errorf("for %s, stop loss %.4f is not beyond the current price %.4f, rejecting open", d.Action, d.StopLoss, entryPrice)
-			}
-			// riskDist is the distance the risk-budget clamp prices
-			// the position on. Outside pricing mode it is always the
-			// model's own stop distance; in pricing mode it widens
-			// to the structural distance (and the ATR floor when
-			// configured), so a stop fitted inside structure buys a
-			// smaller position instead of a rejection.
-			riskDist := stopDist
-			if gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
-				var checks *primaryChecks
-				if gates.checksOf != nil {
-					checks = gates.checksOf(d.Symbol)
+				if p42GuardsActive {
+					return fmt.Errorf("cannot verify execution guards for %s: no current market price available, rejecting open (fail-closed)", d.Symbol)
 				}
-				if gates.guardPricingMode {
-					// P42.4: pricing notes must not claim the size was
-					// priced when no risk budget is configured — with
-					// maxRiskPerTradePct == 0 the clamp below never
-					// runs and the admission is unpriced.
-					priced := gates.maxRiskPerTradePct > 0
-					if !priced {
-						d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with NO risk budget configured (max_risk_per_trade_pct=0) — size not priced", d.Action, d.Symbol))
+			} else {
+				var stopDist float64
+				if d.Action == "open_long" {
+					stopDist = entryPrice - d.StopLoss
+				} else {
+					stopDist = d.StopLoss - entryPrice
+				}
+				if stopDist <= 0 {
+					return fmt.Errorf("for %s, stop loss %.4f is not beyond the current price %.4f, rejecting open", d.Action, d.StopLoss, entryPrice)
+				}
+				// K-1: reject microstructure-noise short stops narrower than 0.80%
+				// of entry price (no upper wide-stop cap).
+				if d.Action == "open_short" {
+					stopPct := stopDist / entryPrice
+					if stopPct+1e-9 < minShortStopPctFloor {
+						return fmt.Errorf("%s short stop distance %.4f (%.2f%% of entry %.4f) is below the %.2f%% minimum short stop floor, rejecting open",
+							d.Symbol, stopDist, stopPct*100, entryPrice, minShortStopPctFloor*100)
 					}
-					if checks == nil || !checks.OK {
-						if priced {
-							d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with computed checks unavailable — size priced on the model's stop distance", d.Action, d.Symbol))
+				}
+				if p42GuardsActive {
+					// riskDist is the distance the risk-budget clamp prices
+					// the position on. Outside pricing mode it is always the
+					// model's own stop distance; in pricing mode, when the
+					// model stop sits inside the 15m structural swing
+					// (structuralDist > stopDist), d.StopLoss is pushed
+					// outward to the structural swing level so sizing risk,
+					// exchange STOP_MARKET, and protector/stagnation 1R share
+					// the exact same denominator (K-1).
+					riskDist := stopDist
+					if gates.minStopATRMultiple > 0 || gates.requireStructuralStop || gates.guardPricingMode {
+						var checks *primaryChecks
+						if gates.checksOf != nil {
+							checks = gates.checksOf(d.Symbol)
 						}
-					} else {
-						var structuralDist float64
-						if d.Action == "open_long" {
-							if checks.SwingLow > 0 && checks.SwingLow < entryPrice {
-								structuralDist = entryPrice - checks.SwingLow
+						if gates.guardPricingMode {
+							// P42.4: pricing notes must not claim the size was
+							// priced when no risk budget is configured — with
+							// maxRiskPerTradePct == 0 the clamp below never
+							// runs and the admission is unpriced.
+							priced := gates.maxRiskPerTradePct > 0
+							if !priced {
+								d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with NO risk budget configured (max_risk_per_trade_pct=0) — size not priced", d.Action, d.Symbol))
+							}
+							if checks == nil || !checks.OK {
+								if priced {
+									d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s admitted under guard pricing mode with computed checks unavailable — size priced on the model's stop distance", d.Action, d.Symbol))
+								}
+							} else {
+								var structuralDist, structuralStop float64
+								if d.Action == "open_long" && checks.SwingLow > 0 && checks.SwingLow < entryPrice {
+									structuralDist = entryPrice - checks.SwingLow
+									structuralStop = checks.SwingLow
+								} else if d.Action == "open_short" && checks.SwingHigh > entryPrice {
+									structuralDist = checks.SwingHigh - entryPrice
+									structuralStop = checks.SwingHigh
+								}
+								modelStop := d.StopLoss
+								modelStopDist := stopDist
+								if structuralDist > stopDist {
+									d.StopLoss = structuralStop
+									stopDist = structuralDist
+									riskDist = structuralDist
+									tf := checks.Timeframe
+									if tf == "" {
+										tf = "15m"
+									}
+									logger.Infof("🛡️  [Guard Pricing] %s %s stop_loss pushed outward %.4f -> %.4f (%s structural swing, dist %.4f / %.2f%% of entry vs model %.4f / %.2f%%) to unify sizing/stop/protector 1R",
+										d.Action, d.Symbol, modelStop, d.StopLoss, tf, structuralDist, structuralDist/entryPrice*100, modelStopDist, modelStopDist/entryPrice*100)
+									d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s stop_loss pushed outward %.4f -> %.4f (%s structural swing, dist %.4f / %.2f%% of entry vs model %.4f) to unify sizing/stop/protector 1R",
+										d.Action, d.Symbol, modelStop, d.StopLoss, tf, structuralDist, structuralDist/entryPrice*100, modelStopDist))
+									if newLev, note := ClampLeverageForLiquidation(d.Leverage, stopDist, entryPrice); note != "" {
+										logger.Infof("⚠️  [Liquidation Clamp] %s %s", d.Symbol, note)
+										d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s %s", d.Action, d.Symbol, note))
+										d.Leverage = newLev
+									}
+								}
+								if gates.minStopATRMultiple > 0 {
+									if atrDist := gates.minStopATRMultiple * checks.ATR14; atrDist > riskDist {
+										riskDist = atrDist
+									}
+								}
+								if riskDist > modelStopDist && priced {
+									d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s priced on a risk distance of %.4f (%.2f%% of entry) instead of the model stop distance %.4f — structural/ATR pricing under guard pricing mode", d.Action, d.Symbol, riskDist, riskDist/entryPrice*100, modelStopDist))
+								}
 							}
 						} else {
-							if checks.SwingHigh > entryPrice {
-								structuralDist = checks.SwingHigh - entryPrice
+							if checks == nil || !checks.OK {
+								return fmt.Errorf("cannot verify execution guards for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed)", d.Symbol)
+							}
+							if gates.minStopATRMultiple > 0 && stopDist < gates.minStopATRMultiple*checks.ATR14 {
+								return fmt.Errorf("%s stop distance %.4f is tighter than %.1f×ATR14(%s) %.4f, rejecting open (min_stop_atr_multiple)",
+									d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
+							}
+							if gates.requireStructuralStop {
+								if d.Action == "open_long" && (checks.SwingLow <= 0 || !(d.StopLoss < checks.SwingLow)) {
+									return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
+										d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
+								}
+								if d.Action == "open_short" && (checks.SwingHigh <= 0 || !(d.StopLoss > checks.SwingHigh)) {
+									return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
+										d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
+								}
 							}
 						}
-						if structuralDist > riskDist {
-							riskDist = structuralDist
-						}
-						if gates.minStopATRMultiple > 0 {
-							if atrDist := gates.minStopATRMultiple * checks.ATR14; atrDist > riskDist {
-								riskDist = atrDist
+					}
+					if gates.maxRiskPerTradePct > 0 {
+						// Risk-anchored sizing: the widest stop the budget
+						// allows decides the size, not the other way round.
+						// maxNotional × (riskDist/entryPrice + fee/slip buffer)
+						// = budget, so a stop-out's all-in loss (price + fees)
+						// fits the budget instead of just the price leg (P1-3).
+						maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (riskDist/entryPrice + riskFeeSlipBuffer)
+						if d.PositionSizeUSD > maxNotional {
+							if maxNotional < minPositionSize {
+								return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at this stop distance, below the minimum position size %.2f USDT, rejecting open (max_risk_per_trade_pct)",
+									d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
 							}
-						}
-						if riskDist > stopDist && priced {
-							d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s priced on a risk distance of %.4f (%.2f%% of entry) instead of the model stop distance %.4f — structural/ATR pricing under guard pricing mode", d.Action, d.Symbol, riskDist, riskDist/entryPrice*100, stopDist))
-						}
-					}
-				} else {
-					if checks == nil || !checks.OK {
-						return fmt.Errorf("cannot verify execution guards for %s: computed primary-timeframe checks unavailable, rejecting open (fail-closed)", d.Symbol)
-					}
-					if gates.minStopATRMultiple > 0 && stopDist < gates.minStopATRMultiple*checks.ATR14 {
-						return fmt.Errorf("%s stop distance %.4f is tighter than %.1f×ATR14(%s) %.4f, rejecting open (min_stop_atr_multiple)",
-							d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
-					}
-					if gates.requireStructuralStop {
-						if d.Action == "open_long" && (checks.SwingLow <= 0 || !(d.StopLoss < checks.SwingLow)) {
-							return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
-								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
-						}
-						if d.Action == "open_short" && (checks.SwingHigh <= 0 || !(d.StopLoss > checks.SwingHigh)) {
-							return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
-								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
+							logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at effective risk distance %.2f%% (stop %.2f%% + fee/slip buffer %.2f%%), trimming to %.2f USDT",
+								d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, (riskDist/entryPrice+riskFeeSlipBuffer)*100, riskDist/entryPrice*100, riskFeeSlipBuffer*100, maxNotional)
+							d.PositionSizeUSD = maxNotional
 						}
 					}
-				}
-			}
-			if gates.maxRiskPerTradePct > 0 {
-				// Risk-anchored sizing: the widest stop the budget
-				// allows decides the size, not the other way round.
-				// maxNotional × (riskDist/entryPrice + fee/slip buffer)
-				// = budget, so a stop-out's all-in loss (price + fees)
-				// fits the budget instead of just the price leg (P1-3).
-				maxNotional := accountEquity * gates.maxRiskPerTradePct / 100 / (riskDist/entryPrice + riskFeeSlipBuffer)
-				if d.PositionSizeUSD > maxNotional {
-					if maxNotional < minPositionSize {
-						return fmt.Errorf("%s risk budget %.1f%% of equity allows at most %.2f USDT at this stop distance, below the minimum position size %.2f USDT, rejecting open (max_risk_per_trade_pct)",
-							d.Symbol, gates.maxRiskPerTradePct, maxNotional, minPositionSize)
-					}
-					logger.Infof("✂️  [Risk Budget Trim] %s size %.2f exceeds the %.1f%%-of-equity stop-risk budget at effective risk distance %.2f%% (stop %.2f%% + fee/slip buffer %.2f%%), trimming to %.2f USDT",
-						d.Symbol, d.PositionSizeUSD, gates.maxRiskPerTradePct, (riskDist/entryPrice+riskFeeSlipBuffer)*100, riskDist/entryPrice*100, riskFeeSlipBuffer*100, maxNotional)
-					d.PositionSizeUSD = maxNotional
 				}
 			}
 		}
 
-		tolerance := maxPositionValue * 0.01
-		if accountEquity > 0 && d.PositionSizeUSD > maxPositionValue+tolerance {
-			switch {
-			case market.IsBTCOrETH(d.Symbol):
-				return fmt.Errorf("BTC/ETH single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
-			case market.IsXyzDexAsset(d.Symbol):
-				return fmt.Errorf("%s position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", d.Symbol, maxPositionValue, posRatio, d.PositionSizeUSD)
-			default:
-				return fmt.Errorf("altcoin single coin position value cannot exceed %.0f USDT (%.1fx account equity), actual: %.0f", maxPositionValue, posRatio, d.PositionSizeUSD)
+		// K-1: Notional cap soft-clip (unified with trader.enforcePositionValueRatio):
+		// PositionSizeUSD > maxPositionValue clips to maxPositionValue using the
+		// strategy's configured ratio; reject only when the clipped size falls
+		// below minPositionSize.
+		if accountEquity > 0 && maxPositionValue > 0 && d.PositionSizeUSD > maxPositionValue {
+			if maxPositionValue < minPositionSize {
+				return fmt.Errorf("%s position value cap %.2f USDT (%.1fx account equity %.2f) is below minimum position size %.2f USDT (strategy min_position_size), rejecting open",
+					d.Symbol, maxPositionValue, posRatio, accountEquity, minPositionSize)
+			}
+			origSize := d.PositionSizeUSD
+			d.PositionSizeUSD = maxPositionValue
+			if origSize-maxPositionValue > 1e-6 {
+				tierLabel := "altcoin"
+				switch {
+				case market.IsBTCOrETH(d.Symbol):
+					tierLabel = "BTC/ETH"
+				case market.IsXyzDexAsset(d.Symbol):
+					tierLabel = d.Symbol
+				}
+				logger.Infof("✂️  [Notional Cap Clip] %s (%s) position size %.2f USDT exceeds %.1fx equity cap %.2f USDT, clipping to %.2f USDT",
+					d.Symbol, tierLabel, origSize, posRatio, maxPositionValue, maxPositionValue)
+				d.PricingNotes = append(d.PricingNotes, fmt.Sprintf("%s %s (%s) notional %.2f USDT clipped to %.1fx equity cap %.2f USDT",
+					d.Action, d.Symbol, tierLabel, origSize, posRatio, maxPositionValue))
 			}
 		}
 
