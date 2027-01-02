@@ -1452,7 +1452,13 @@ func (e *StrategyEngine) formatQuantData(data *QuantData) string {
 		}
 	}
 
-	if indicators.EnableQuantOI && len(data.OI) > 0 {
+	// OI dedupe (2027-01-03 AAVE review): when EnableOI is on, the canonical
+	// contract-based OI change (same source the funnel gates consume) is
+	// already printed in Additional data. Printing this second USD-based
+	// quant OI delta alongside it gave opposite signs for the same hour
+	// (+0.78% vs -1.85%) and the model cited whichever fit its thesis.
+	// Print quant OI only when the canonical block is off.
+	if indicators.EnableQuantOI && !indicators.EnableOI && len(data.OI) > 0 {
 		for exchange, oiData := range data.OI {
 			if len(oiData.Delta) > 0 {
 				sb.WriteString(fmt.Sprintf("Open Interest (%s):\n", exchange))

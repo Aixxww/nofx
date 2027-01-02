@@ -589,6 +589,14 @@ func (e *StrategyEngine) formatMicrostructureContext(
 
 		timingStatus, _ := evaluateFunnelEntryTiming(marketData, checks, side)
 		parts = append(parts, "timing_5m="+timingStatus)
+		// Record-only shadow telemetry (never a gate): forming-bar adverse
+		// rebound and extension flag, mined later from input_prompt.
+		if rebound, ok := shadowFormingReboundATR(marketData, side); ok {
+			parts = append(parts, fmt.Sprintf("shadow_rebound_atr=%.2f", rebound))
+		}
+		if ext, ok := shadowExtensionFlag(checks, side); ok {
+			parts = append(parts, fmt.Sprintf("shadow_ext=%d", ext))
+		}
 	}
 
 	if len(parts) == 0 {

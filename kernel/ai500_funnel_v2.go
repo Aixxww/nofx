@@ -1024,6 +1024,54 @@ func evaluateFunnelEntryTiming(data *market.Data, checks *primaryChecks, side st
 	return FunnelTimingClear, ""
 }
 
+// shadowFormingReboundATR is record-only telemetry (2027-01-03 AAVE review):
+// adverse excursion inside the still-forming 5m bar, in 15m ATR14 units.
+// Short: (forming close - forming low) / ATR; long mirrored. It never vetoes;
+// it exists so a future forming-bar timing gate can be judged on >=50
+// recorded triggers instead of one anecdote. ok=false when inputs missing.
+func shadowFormingReboundATR(data *market.Data, side string) (float64, bool) {
+	if data == nil {
+		return 0, false
+	}
+	s5 := data.TimeframeData["5m"]
+	s15 := data.TimeframeData["15m"]
+	if s5 == nil || s15 == nil || s15.ATR14 <= 0 {
+		return 0, false
+	}
+	bars := seriesBarsForChecks(s5)
+	if len(bars) < 2 {
+		return 0, false
+	}
+	forming := bars[len(bars)-1]
+	if forming.Close <= 0 || forming.High <= 0 || forming.Low <= 0 {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(side), "short") {
+		return (forming.Close - forming.Low) / s15.ATR14, true
+	}
+	return (forming.High - forming.Close) / s15.ATR14, true
+}
+
+// shadowExtensionFlag is record-only telemetry: 1 when entry would chase an
+// extended move (short: dist15 < -2.5 ATR and 1h RSI < 30; long mirrored
+// dist15 > +2.5 and RSI > 70). Backtest 2027-01-03 showed hard-blocking
+// this subset loses money, so it records only, never vetoes.
+func shadowExtensionFlag(checks *primaryChecks, side string) (int, bool) {
+	if checks == nil || !checks.OK || checks.RSI1h <= 0 {
+		return 0, false
+	}
+	if strings.EqualFold(strings.TrimSpace(side), "short") {
+		if checks.DistATR < -2.5 && checks.RSI1h < 30 {
+			return 1, true
+		}
+		return 0, true
+	}
+	if checks.DistATR > 2.5 && checks.RSI1h > 70 {
+		return 1, true
+	}
+	return 0, true
+}
+
 // validateFunnelV2PostLLMGates enforces post-LLM board-side consistency,
 // Opus §5.2 funding safety, real 4h structural barrier G4 R:R >= 1.20 (using
 // the LLM-submitted StopLoss so inflated TakeProfit cannot bypass G4), and
