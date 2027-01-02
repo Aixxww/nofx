@@ -259,11 +259,11 @@ func TestStage0Regime_Incident20270102_FastExitOn1hFlip(t *testing.T) {
 	}
 	st := newFunnelV2State()
 
-	// 16:44 CST: deep DOWN (B4=0.20, M4=-2.2%, B1=0.20, M1=-0.8%) -> confirmed DOWN (0L/12S).
+	// 16:44 CST: deep DOWN -> confirmed DOWN (6L probe depth/12S).
 	m1R0, m4R0 := setBreadthDeltas(snaps, 2, 0.6, -2.2, 2, 0.3, -0.8)
 	rep0 := SelectFunnelFromSnapshots(snaps, t0, m1R0, m4R0, nil, params, st)
-	if rep0.Stage0.Regime != FunnelRegimeDOWN || rep0.LongDepth != 0 || rep0.ShortDepth != 12 {
-		t.Fatalf("16:44 expected confirmed DOWN (0L/12S), got stage0=%+v quotas=(%d,%d)", rep0.Stage0, rep0.LongDepth, rep0.ShortDepth)
+	if rep0.Stage0.Regime != FunnelRegimeDOWN || rep0.LongDepth != 6 || rep0.ShortDepth != 12 {
+		t.Fatalf("16:44 expected confirmed DOWN (6L/12S), got stage0=%+v quotas=(%d,%d)", rep0.Stage0, rep0.LongDepth, rep0.ShortDepth)
 	}
 
 	// 16:54 CST (cycle 1 after B1/M1 flip): B1=0.60 > 0.50, M1=+0.60% > 0, while 4h still trends DOWN (B4=0.20, M4=-1.9%).
