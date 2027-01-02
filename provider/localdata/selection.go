@@ -135,8 +135,8 @@ type SelectionParams struct {
 	FunnelLongEnabled  bool
 	FunnelShortEnabled bool
 	FunnelRegimeGate   bool
-	FunnelPoolDepth    int      // per-side Stage 1 depth; 0 = auto by regime (12 trend, 6 CHOP)
-	FunnelSendQuota    int      // Stage 2 send-to-LLM quota; 0 = auto (UP 2L, DOWN 2S, CHOP 1L+1S), 1..8 = UP NL, DOWN NS, CHOP ceil(N/2)L+ceil(N/2)S capped by pool
+	FunnelPoolDepth    int      // per-side Stage 1 depth; 0 = auto by regime (12 trend, 6 CHOP/probe)
+	FunnelSendQuota    int      // Stage 2 send-to-LLM quota; 0 = auto (UP 1L+1S, DOWN 1L+1S, CHOP 1L+1S), 1 = trend-only (UP 1L, DOWN 1S, CHOP 1L+1S), 2..8 = UP (N-1)L+1S, DOWN 1L+(N-1)S, CHOP ceil(N/2)L+ceil(N/2)S capped by pool
 	ExcludedSymbols    []string // pre-excluded symbols so Stage 1 slots fill with tradable coins
 }
 

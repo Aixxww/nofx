@@ -533,22 +533,27 @@ func TestAI500FunnelV2_OIBackstopPromptAlignmentAndRegimeQuotas(t *testing.T) {
 		FunnelShortEnabled: boolPtrK(true),
 		FunnelRegimeGate:   boolPtrK(true),
 	}
-	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 || merge {
-		t.Fatalf("UP gated caps = (%d,%d,%d,%v), want (2,0,2,false)", l, s, tot, merge)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeUP); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("UP gated auto caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
 	}
-	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 0 || s != 2 || tot != 2 || merge {
-		t.Fatalf("DOWN gated caps = (%d,%d,%d,%v), want (0,2,2,false)", l, s, tot, merge)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeDOWN); l != 1 || s != 1 || tot != 2 || merge {
+		t.Fatalf("DOWN gated auto caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
 	}
 	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csGated, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 || merge {
 		t.Fatalf("CHOP gated caps = (%d,%d,%d,%v), want (1,1,2,false)", l, s, tot, merge)
 	}
 	csLongOnlyGated := csGated
 	csLongOnlyGated.FunnelShortEnabled = boolPtrK(false)
-	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csLongOnlyGated, localdata.FunnelRegimeDOWN); l != 0 || s != 0 || tot != 0 || merge {
-		t.Fatalf("DOWN long-only gated caps = (%d,%d,%d,%v), want (0,0,0,false)", l, s, tot, merge)
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csLongOnlyGated, localdata.FunnelRegimeDOWN); l != 1 || s != 0 || tot != 1 || merge {
+		t.Fatalf("DOWN long-only gated auto caps = (%d,%d,%d,%v), want (1,0,1,false)", l, s, tot, merge)
+	}
+	csLongOnlyGatedQ1 := csLongOnlyGated
+	csLongOnlyGatedQ1.FunnelSendQuota = 1
+	if l, s, tot, merge := ResolveFunnelStage2PromptCaps(csLongOnlyGatedQ1, localdata.FunnelRegimeDOWN); l != 0 || s != 0 || tot != 0 || merge {
+		t.Fatalf("DOWN long-only gated quota=1 caps = (%d,%d,%d,%v), want (0,0,0,false)", l, s, tot, merge)
 	}
 
-	// Verify DOWN regime end-to-end admits 0 long survivors + 2 short survivors when FunnelRegimeGate=true.
+	// Verify DOWN regime auto quota (1L / 1S) admits 1 counter-trend probe long + 1 trend short when FunnelRegimeGate=true.
 	cfgDown := store.GetDefaultStrategyConfig("en")
 	cfgDown.CoinSource = csGated
 	engineDown := NewStrategyEngine(&cfgDown)
@@ -577,11 +582,11 @@ func TestAI500FunnelV2_OIBackstopPromptAlignmentAndRegimeQuotas(t *testing.T) {
 	applyAI500Stage2Funnel(ctxDown, engineDown)
 	if len(ctxDown.CandidateCoins) != 2 ||
 		ctxDown.CandidateCoins[0].Symbol != "DOWNSHORT1USDT" ||
-		ctxDown.CandidateCoins[1].Symbol != "DOWNSHORT2USDT" {
-		t.Fatalf("expected DOWN 0L/2S survivors [DOWNSHORT1USDT, DOWNSHORT2USDT], got %+v (drops=%+v)", ctxDown.CandidateCoins, ctxDown.CandidateDrops)
+		ctxDown.CandidateCoins[1].Symbol != "DOWNLONG1USDT" {
+		t.Fatalf("expected DOWN auto 1L/1S survivors [DOWNSHORT1USDT, DOWNLONG1USDT], got %+v (drops=%+v)", ctxDown.CandidateCoins, ctxDown.CandidateDrops)
 	}
-	if ctxDown.CandidateDrops["DOWNLONG1USDT"] != FunnelDropRankCutoff || ctxDown.CandidateDrops["DOWNSHORT3USDT"] != FunnelDropRankCutoff {
-		t.Fatalf("expected DOWN long and 3rd DOWN short dropped by rank cutoff, got %+v", ctxDown.CandidateDrops)
+	if ctxDown.CandidateDrops["DOWNSHORT2USDT"] != FunnelDropRankCutoff || ctxDown.CandidateDrops["DOWNSHORT3USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected 2nd and 3rd DOWN shorts dropped by rank cutoff under auto 1L/1S, got %+v", ctxDown.CandidateDrops)
 	}
 	csUngatedMixed := csGated
 	csUngatedMixed.FunnelRegimeGate = boolPtrK(false)
@@ -664,14 +669,14 @@ func TestAI500FunnelV2_PullbackReclaimStopCooldownAndShadowSupplementPassThrough
 	cfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
 	engine := NewStrategyEngine(&cfg)
 
-	// 1. Verify AI500Limit=8 keeps UP cap at 2, whereas explicit AI500Limit=1 clamps cap to 1.
-	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(cfg.CoinSource, localdata.FunnelRegimeUP); l != 2 || s != 0 || tot != 2 {
-		t.Fatalf("AI500Limit=8 should preserve (2,0,2) UP cap, got (%d,%d,%d)", l, s, tot)
+	// 1. Verify AI500Limit=8 keeps UP auto cap at (1,1,2), whereas explicit AI500Limit=1 clamps cap to trend-only (1,0,1).
+	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(cfg.CoinSource, localdata.FunnelRegimeUP); l != 1 || s != 1 || tot != 2 {
+		t.Fatalf("AI500Limit=8 should preserve (1,1,2) UP auto cap, got (%d,%d,%d)", l, s, tot)
 	}
 	csTop1 := cfg.CoinSource
 	csTop1.AI500Limit = 1
-	if _, _, tot, _ := ResolveFunnelStage2PromptCaps(csTop1, localdata.FunnelRegimeUP); tot != 1 {
-		t.Fatalf("AI500Limit=1 should clamp totalCap to 1, got %d", tot)
+	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(csTop1, localdata.FunnelRegimeUP); l != 1 || s != 0 || tot != 1 {
+		t.Fatalf("AI500Limit=1 should clamp UP to trend-only (1,0,1), got (%d,%d,%d)", l, s, tot)
 	}
 
 	// 2. PULLBACKOKUSDT: DistATR15m = (100 - 100.4)/2 = -0.20 in [-0.40, +0.20) with green 15m reclaim -> PASSES L3!
@@ -794,7 +799,7 @@ func TestAI500FunnelV2_CustomSendQuotaEndToEnd(t *testing.T) {
 		return buildFunnelV2MarketData(sym, 100.0, 101.5, 2.0, volLast, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(0.4), f64PtrK(0.3), 0.0001)
 	}
 
-	// 1. UP with FunnelSendQuota=3: admits 3L / 0S (4th long and any short dropped by rank cutoff).
+	// 1. UP with FunnelSendQuota=3: admits 2L + 1S = 3 (3rd/4th longs dropped by rank cutoff, 1 probe short kept).
 	ctxUp := &Context{
 		FunnelReport: &localdata.FunnelRoundReport{
 			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeUP, RawRegime: localdata.FunnelRegimeUP, B4: 0.72, B1: 0.62, M4: 1.6, Valid4hCount: 120},
@@ -817,13 +822,13 @@ func TestAI500FunnelV2_CustomSendQuotaEndToEnd(t *testing.T) {
 	}
 	applyAI500Stage2Funnel(ctxUp, engine)
 	if len(ctxUp.CandidateCoins) != 3 ||
-		ctxUp.CandidateCoins[0].Symbol != "UPL1USDT" ||
-		ctxUp.CandidateCoins[1].Symbol != "UPL2USDT" ||
-		ctxUp.CandidateCoins[2].Symbol != "UPL3USDT" {
-		t.Fatalf("UP N=3 expected 3L [UPL1,UPL2,UPL3], got %+v (drops=%+v)", ctxUp.CandidateCoins, ctxUp.CandidateDrops)
+		ctxUp.CandidateCoins[0].Symbol != "UPS1USDT" ||
+		ctxUp.CandidateCoins[1].Symbol != "UPL1USDT" ||
+		ctxUp.CandidateCoins[2].Symbol != "UPL2USDT" {
+		t.Fatalf("UP N=3 expected 2L+1S [UPS1,UPL1,UPL2], got %+v (drops=%+v)", ctxUp.CandidateCoins, ctxUp.CandidateDrops)
 	}
-	if ctxUp.CandidateDrops["UPL4USDT"] != FunnelDropRankCutoff || ctxUp.CandidateDrops["UPS1USDT"] != FunnelDropRankCutoff {
-		t.Fatalf("expected UPL4USDT & UPS1USDT dropped by rank cutoff, got %+v", ctxUp.CandidateDrops)
+	if ctxUp.CandidateDrops["UPL3USDT"] != FunnelDropRankCutoff || ctxUp.CandidateDrops["UPL4USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected UPL3USDT & UPL4USDT dropped by rank cutoff, got %+v", ctxUp.CandidateDrops)
 	}
 
 	// 2. CHOP with FunnelSendQuota=3: admits ceil(3/2)L + ceil(3/2)S = 2L + 2S (3rd long and 3rd short dropped).
@@ -911,6 +916,7 @@ func TestAI500FunnelV2_Stage2G4RoomRRPreFilter_QuotaPromotionStopZeroAndToggle(t
 	cfgUp.CoinSource.FunnelLongEnabled = boolPtrK(true)
 	cfgUp.CoinSource.FunnelShortEnabled = boolPtrK(true)
 	cfgUp.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	cfgUp.CoinSource.FunnelSendQuota = 3 // 2 trend slots + 1 counter-trend probe slot
 	engineUp := NewStrategyEngine(&cfgUp)
 
 	upRep := &localdata.FunnelRoundReport{
@@ -1076,5 +1082,189 @@ func TestAI500FunnelV2_Stage2G4RoomRRPreFilter_QuotaPromotionStopZeroAndToggle(t
 		t.Fatalf("expected G4:bypass on both non-compliant shorts when switch off, got noStop=%q badRR=%q",
 			ctxShortOff.FunnelStage2Meta["SHORTNOSTOPUSDT"].GateSummary,
 			ctxShortOff.FunnelStage2Meta["SHORTBADRRUSDT"].GateSummary)
+	}
+}
+
+func TestAI500FunnelV2_RegimeProbeQuotaSplitsStage2AndPostLLM(t *testing.T) {
+	mkLong := func(sym string, volLast, pivot4h float64) *market.Data {
+		return buildFunnelV2MarketData(sym, 100.0, 98.5, 2.0, volLast, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, pivot4h, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+	}
+	mkShort := func(sym string, volLast, pivot4h float64) *market.Data {
+		return buildFunnelV2MarketData(sym, 100.0, 101.5, 2.0, volLast, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, pivot4h, f64PtrK(0.4), f64PtrK(0.3), 0.0001)
+	}
+	countSides := func(coins []CandidateCoin) (l, s int) {
+		for _, c := range coins {
+			if c.BoardSide == "long" {
+				l++
+			} else if c.BoardSide == "short" {
+				s++
+			}
+		}
+		return l, s
+	}
+
+	baseCfg := store.GetDefaultStrategyConfig("en")
+	baseCfg.CoinSource.SourceType = "ai500"
+	baseCfg.CoinSource.UseAI500 = true
+	baseCfg.CoinSource.SelectionMode = "funnel"
+	baseCfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	baseCfg.CoinSource.FunnelShortEnabled = boolPtrK(true)
+	baseCfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	baseCfg.CoinSource.FunnelSendQuota = 4
+	engineQ4 := NewStrategyEngine(&baseCfg)
+
+	// 1. DOWN with funnel_send_quota=4 => 3 short + 1 long (total 4), AND Stage 2 gates stay unchanged on probe longs:
+	//    - DPROBEL_FAILL2 has highest Stage1Score (0.98) but VolRatio15m=0.45 < 0.60 -> MUST fail L2 (no probe gate relaxation!).
+	//    - DPROBEL1 (0.60, lower than all 4 shorts!) fills the reserved 1 long probe slot.
+	//    - DPROBEL2 (0.58) is dropped by rank cutoff (probe cap = 1).
+	//    - DSH1..DSH3 fill the 3 trend short slots; DSH4 (0.70 > DPROBEL1 0.60) is dropped by rank cutoff (trend cap = 3).
+	ctxDown4 := &Context{
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeDOWN, RawRegime: localdata.FunnelRegimeDOWN, B4: 0.25, B1: 0.35, M4: -1.8, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{Symbol: "DPROBELFAILL2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.98}},
+			{Symbol: "DPROBEL1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.60}},
+			{Symbol: "DPROBEL2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.58}},
+			{Symbol: "DSH1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.90}},
+			{Symbol: "DSH2USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.85}},
+			{Symbol: "DSH3USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.80}},
+			{Symbol: "DSH4USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Archetype: localdata.PatternShortDowntrend, Stage1Score: 0.70}},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":           calmBTCData(),
+			"DPROBELFAILL2USDT": mkLong("DPROBELFAILL2USDT", 45 /*fails L2*/, 103.5),
+			"DPROBEL1USDT":      mkLong("DPROBEL1USDT", 130, 103.5),
+			"DPROBEL2USDT":      mkLong("DPROBEL2USDT", 130, 103.5),
+			"DSH1USDT":          mkShort("DSH1USDT", 130, 0),
+			"DSH2USDT":          mkShort("DSH2USDT", 130, 0),
+			"DSH3USDT":          mkShort("DSH3USDT", 130, 0),
+			"DSH4USDT":          mkShort("DSH4USDT", 130, 0),
+		},
+	}
+	applyAI500Stage2Funnel(ctxDown4, engineQ4)
+	if gotL, gotS := countSides(ctxDown4.CandidateCoins); gotL != 1 || gotS != 3 || len(ctxDown4.CandidateCoins) != 4 {
+		t.Fatalf("DOWN quota=4 expected 1L+3S (4 total), got %dL+%dS (%+v, drops=%+v)",
+			gotL, gotS, ctxDown4.CandidateCoins, ctxDown4.CandidateDrops)
+	}
+	if ctxDown4.CandidateDrops["DPROBELFAILL2USDT"] != FunnelDropL2Volume {
+		t.Fatalf("expected probe long failing L2 rejected by %q, got %q", FunnelDropL2Volume, ctxDown4.CandidateDrops["DPROBELFAILL2USDT"])
+	}
+	if ctxDown4.CandidateDrops["DPROBEL2USDT"] != FunnelDropRankCutoff || ctxDown4.CandidateDrops["DSH4USDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected 2nd probe long and 4th trend short dropped by rank cutoff, got %+v", ctxDown4.CandidateDrops)
+	}
+
+	// Verify post-LLM kernel validation on surviving counter-trend probe DPROBEL1USDT is UNCHANGED:
+	// - 4h barrier at 103.5 (room4h = 3.5%): StopLoss 96.5 (stopDist = 3.5 -> R:R = 1.00 < 1.20) MUST fail G4!
+	// - Cross-side open_short on DPROBEL1USDT (BoardSide="long") MUST fail board gate!
+	// - Compliant open_long with StopLoss 97.4 (stopDist = 2.6 -> real 4h R:R = 3.5/2.6 = 1.35 >= 1.20) passes!
+	gates := decisionGateParams{
+		minRiskRewardRatio:    1.25,
+		minPositionSize:       12,
+		minConfidence:         75,
+		maxRiskPerTradePct:    2.5,
+		requireStructuralStop: true,
+		guardPricingMode:      true,
+		p43HardGates:          true,
+		symmetricShortGates:   true,
+		ai500FunnelV2:         true,
+		priceOf: func(sym string) (float64, bool) {
+			if d := ctxDown4.MarketDataMap[sym]; d != nil {
+				return d.CurrentPrice, true
+			}
+			return 0, false
+		},
+		checksOf: func(sym string) *primaryChecks {
+			if d := ctxDown4.MarketDataMap[sym]; d != nil {
+				return computePrimaryChecks(d, "15m")
+			}
+			return nil
+		},
+		marketDataOf: func(sym string) *market.Data { return ctxDown4.MarketDataMap[sym] },
+		candidateMetaOf: func(sym string) (candidateMeta, bool) {
+			for _, c := range ctxDown4.CandidateCoins {
+				if c.Symbol == sym {
+					return candidateMeta{BoardSide: c.BoardSide, PatternTags: c.PatternTags}, true
+				}
+			}
+			return candidateMeta{}, false
+		},
+	}
+	badG4Probe := Decision{Symbol: "DPROBEL1USDT", Action: "open_long", Leverage: 10, PositionSizeUSD: 200, StopLoss: 96.5, TakeProfit: 106.0, Confidence: 80}
+	if err := validateDecision(&badG4Probe, 1000, 20, 20, 5, 3, gates); err == nil {
+		t.Fatalf("expected counter-trend probe failing post-LLM 4h G4 R:R (<1.20) to be rejected")
+	}
+	crossProbe := Decision{Symbol: "DPROBEL1USDT", Action: "open_short", Leverage: 10, PositionSizeUSD: 200, StopLoss: 102.6, TakeProfit: 95.0, Confidence: 80}
+	if err := validateDecision(&crossProbe, 1000, 20, 20, 5, 3, gates); err == nil {
+		t.Fatalf("expected cross-side open_short on long probe candidate to be rejected")
+	}
+	goodProbe := Decision{Symbol: "DPROBEL1USDT", Action: "open_long", Leverage: 10, PositionSizeUSD: 200, StopLoss: 97.4, TakeProfit: 104.0, Confidence: 80}
+	if err := validateDecision(&goodProbe, 1000, 20, 20, 5, 3, gates); err != nil {
+		t.Fatalf("expected valid counter-trend probe open_long to pass post-LLM validation, got: %v", err)
+	}
+
+	// 2. UP with funnel_send_quota=4 => 3 long + 1 short (total 4).
+	mkMixed7 := func(reg string) *Context {
+		return &Context{
+			FunnelReport: &localdata.FunnelRoundReport{
+				Stage0: localdata.Stage0RegimeResult{Regime: reg, RawRegime: reg, B4: 0.70, B1: 0.60, M4: 1.5, Valid4hCount: 120},
+			},
+			CandidateCoins: []CandidateCoin{
+				{Symbol: "L1USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.92}},
+				{Symbol: "L2USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.88}},
+				{Symbol: "L3USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.84}},
+				{Symbol: "L4USDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.80}},
+				{Symbol: "S1USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.70}},
+				{Symbol: "S2USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.65}},
+				{Symbol: "S3USDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: reg, Stage1Score: 0.60}},
+			},
+			MarketDataMap: map[string]*market.Data{
+				"BTCUSDT": calmBTCData(),
+				"L1USDT":  mkLong("L1USDT", 130, 0),
+				"L2USDT":  mkLong("L2USDT", 130, 0),
+				"L3USDT":  mkLong("L3USDT", 130, 0),
+				"L4USDT":  mkLong("L4USDT", 130, 0),
+				"S1USDT":  mkShort("S1USDT", 130, 0),
+				"S2USDT":  mkShort("S2USDT", 130, 0),
+				"S3USDT":  mkShort("S3USDT", 130, 0),
+			},
+		}
+	}
+	ctxUp4 := mkMixed7(localdata.FunnelRegimeUP)
+	applyAI500Stage2Funnel(ctxUp4, engineQ4)
+	if gotL, gotS := countSides(ctxUp4.CandidateCoins); gotL != 3 || gotS != 1 || len(ctxUp4.CandidateCoins) != 4 {
+		t.Fatalf("UP quota=4 expected 3L+1S (4 total), got %dL+%dS (%+v)", gotL, gotS, ctxUp4.CandidateCoins)
+	}
+
+	// 3. CHOP with funnel_send_quota=4 => 2 long + 2 short (unchanged).
+	ctxChop4 := mkMixed7(localdata.FunnelRegimeCHOP)
+	applyAI500Stage2Funnel(ctxChop4, engineQ4)
+	if gotL, gotS := countSides(ctxChop4.CandidateCoins); gotL != 2 || gotS != 2 || len(ctxChop4.CandidateCoins) != 4 {
+		t.Fatalf("CHOP quota=4 expected 2L+2S (4 total), got %dL+%dS (%+v)", gotL, gotS, ctxChop4.CandidateCoins)
+	}
+
+	// 4. quota=1 => trend only, no probe (UP 1L+0S, DOWN 0L+1S).
+	cfgQ1 := baseCfg
+	cfgQ1.CoinSource.FunnelSendQuota = 1
+	engineQ1 := NewStrategyEngine(&cfgQ1)
+	ctxUp1 := mkMixed7(localdata.FunnelRegimeUP)
+	applyAI500Stage2Funnel(ctxUp1, engineQ1)
+	if gotL, gotS := countSides(ctxUp1.CandidateCoins); gotL != 1 || gotS != 0 || len(ctxUp1.CandidateCoins) != 1 {
+		t.Fatalf("UP quota=1 expected 1L+0S, got %dL+%dS (%+v)", gotL, gotS, ctxUp1.CandidateCoins)
+	}
+	ctxDown1 := mkMixed7(localdata.FunnelRegimeDOWN)
+	applyAI500Stage2Funnel(ctxDown1, engineQ1)
+	if gotL, gotS := countSides(ctxDown1.CandidateCoins); gotL != 0 || gotS != 1 || len(ctxDown1.CandidateCoins) != 1 {
+		t.Fatalf("DOWN quota=1 expected 0L+1S, got %dL+%dS (%+v)", gotL, gotS, ctxDown1.CandidateCoins)
+	}
+
+	// 5. Regime gate OFF with funnel_send_quota=4 => pure score merge (4 highest-scoring longs L1..L4 win all 4 slots).
+	cfgUngated := baseCfg
+	cfgUngated.CoinSource.FunnelRegimeGate = boolPtrK(false)
+	engineUngated := NewStrategyEngine(&cfgUngated)
+	ctxUngated := mkMixed7(localdata.FunnelRegimeUP)
+	applyAI500Stage2Funnel(ctxUngated, engineUngated)
+	if gotL, gotS := countSides(ctxUngated.CandidateCoins); gotL != 4 || gotS != 0 || len(ctxUngated.CandidateCoins) != 4 {
+		t.Fatalf("Ungated quota=4 expected top-4 by score (4L+0S), got %dL+%dS (%+v)", gotL, gotS, ctxUngated.CandidateCoins)
 	}
 }
