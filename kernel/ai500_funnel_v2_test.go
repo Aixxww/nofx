@@ -327,7 +327,8 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
 	)
 
-	// 6. CHOPLOWTBRLONGUSDT: CHOP long with 15m TakerBuyShare = 0.47 (< 0.50 CHOP L2 floor) -> DROPPED by L2!
+	// 6. CHOPLOWTBRLONGUSDT: CHOP long with 15m TakerBuyShare = 0.47 (< 0.50) and base L2 volume passing
+	//    (VolRatio15m = 1.20 >= 0.60, VolRatio1h_agg = 1.125 >= 0.80) -> PASSES L2 (no +0.05 TBR bonus -> Stage2Score = 0.90)!
 	chopLowTBRLong := buildFunnelV2MarketData(
 		"CHOPLOWTBRLONGUSDT", 100.0,
 		98.5, 2.0, 120, 110, 100, true, 97.5, 105.0,
@@ -386,21 +387,26 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 
 	applyAI500Stage2Funnel(ctx, engine)
 
-	// Ungated mixed mode (totalCap=4) merges all 4 survivors by Stage2Score descending:
-	// CLIMAXSHORTUSDT (1.00), DISTSHORTUSDT (0.93), DUALNEGOISHORTUSDT (0.85), GOODLONGUSDT (0.77)!
+	// Ungated mixed mode (totalCap=4) merges top 4 survivors by Stage2Score descending:
+	// CLIMAXSHORTUSDT (1.00), DISTSHORTUSDT (0.93), CHOPLOWTBRLONGUSDT (0.90), DUALNEGOISHORTUSDT (0.85);
+	// GOODLONGUSDT (0.77) also passes Stage 2 and drops only by rank cutoff!
 	if len(ctx.CandidateCoins) != 4 ||
 		ctx.CandidateCoins[0].Symbol != "CLIMAXSHORTUSDT" ||
 		ctx.CandidateCoins[1].Symbol != "DISTSHORTUSDT" ||
-		ctx.CandidateCoins[2].Symbol != "DUALNEGOISHORTUSDT" ||
-		ctx.CandidateCoins[3].Symbol != "GOODLONGUSDT" {
-		t.Fatalf("expected mixed-mode score merge [CLIMAXSHORTUSDT, DISTSHORTUSDT, DUALNEGOISHORTUSDT, GOODLONGUSDT], got %+v (drops=%+v)",
+		ctx.CandidateCoins[2].Symbol != "CHOPLOWTBRLONGUSDT" ||
+		ctx.CandidateCoins[3].Symbol != "DUALNEGOISHORTUSDT" {
+		t.Fatalf("expected mixed-mode score merge [CLIMAXSHORTUSDT, DISTSHORTUSDT, CHOPLOWTBRLONGUSDT, DUALNEGOISHORTUSDT], got %+v (drops=%+v)",
 			ctx.CandidateCoins, ctx.CandidateDrops)
 	}
 	if ctx.CandidateDrops["FAILS1SHORTUSDT"] != FunnelDropS1StructureTrigger {
 		t.Fatalf("FAILS1SHORTUSDT drop = %q, want %q", ctx.CandidateDrops["FAILS1SHORTUSDT"], FunnelDropS1StructureTrigger)
 	}
-	if ctx.CandidateDrops["CHOPLOWTBRLONGUSDT"] != FunnelDropL2Volume {
-		t.Fatalf("CHOPLOWTBRLONGUSDT drop = %q, want %q", ctx.CandidateDrops["CHOPLOWTBRLONGUSDT"], FunnelDropL2Volume)
+	if !ctx.FunnelStage2Meta["CHOPLOWTBRLONGUSDT"].Stage2Pass || !strings.Contains(ctx.FunnelStage2Meta["CHOPLOWTBRLONGUSDT"].GateSummary, "L2:pass") {
+		t.Fatalf("expected CHOPLOWTBRLONGUSDT to pass L2 in CHOP without >=0.50 TBR floor, got %+v", ctx.FunnelStage2Meta["CHOPLOWTBRLONGUSDT"])
+	}
+	if !ctx.FunnelStage2Meta["GOODLONGUSDT"].Stage2Pass || ctx.CandidateDrops["GOODLONGUSDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected GOODLONGUSDT to pass Stage 2 and drop by rank cutoff, got meta=%+v drop=%q",
+			ctx.FunnelStage2Meta["GOODLONGUSDT"], ctx.CandidateDrops["GOODLONGUSDT"])
 	}
 	// Verify S4 climax feature is recorded (SellingClimax=true, S4:climax) while S2 & S5 logged bypass!
 	climaxMeta := ctx.FunnelStage2Meta["CLIMAXSHORTUSDT"]
@@ -1266,5 +1272,108 @@ func TestAI500FunnelV2_RegimeProbeQuotaSplitsStage2AndPostLLM(t *testing.T) {
 	applyAI500Stage2Funnel(ctxUngated, engineUngated)
 	if gotL, gotS := countSides(ctxUngated.CandidateCoins); gotL != 4 || gotS != 0 || len(ctxUngated.CandidateCoins) != 4 {
 		t.Fatalf("Ungated quota=4 expected top-4 by score (4L+0S), got %dL+%dS (%+v)", gotL, gotS, ctxUngated.CandidateCoins)
+func TestAI500FunnelV2_Stage2ChopLongL2RelaxedToBaseGates(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("en")
+	cfg.CoinSource.SourceType = "ai500"
+	cfg.CoinSource.UseAI500 = true
+	cfg.CoinSource.SelectionMode = "funnel"
+	cfg.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfg.CoinSource.FunnelShortEnabled = boolPtrK(false)
+	cfg.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	cfg.CoinSource.FunnelSendQuota = 4 // ceil(4/2) = 2L in CHOP so both valid cases fit without rank cutoff
+	engine := NewStrategyEngine(&cfg)
+
+	// 1. CHOPLOWTBRUSDT: TBR_1h = 0.45 (< 0.50), VolRatio15m = 60/100 = 0.60 (exact base floor),
+	//    VolRatio1h_agg = (3*100 + 60)/400 = 0.90 (>= 0.80, < 1.10) -> PASSES L2 in CHOP!
+	lowTBR := buildFunnelV2MarketData(
+		"CHOPLOWTBRUSDT", 100.0,
+		98.5, 2.0, 60, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+	for i := range lowTBR.TimeframeData["15m"].FullKlines {
+		lowTBR.TimeframeData["15m"].FullKlines[i].TakerBuyQuoteVolume = 450_000
+	}
+
+	// 2. CHOPNOTBRUSDT: TBR_1h == nil (no flow data and 15m QuoteVolume=0 so fallback is nil),
+	//    VolRatio1h_agg = (3*80 + 80)/400 = 0.80 (exact base floor, < 1.10 old fallback),
+	//    VolRatio15m = 80/97.0 = 0.8247 >= 0.60 -> PASSES L2 in CHOP without 1.10 fallback!
+	noTBR := buildFunnelV2MarketData(
+		"CHOPNOTBRUSDT", 100.0,
+		98.5, 2.0, 80, 80, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+	for i := range noTBR.TimeframeData["15m"].FullKlines {
+		noTBR.TimeframeData["15m"].FullKlines[i].QuoteVolume = 0
+		noTBR.TimeframeData["15m"].FullKlines[i].TakerBuyQuoteVolume = 0
+	}
+
+	// 3. CHOPFAILVOL15USDT: VolRatio15m = 59/100 = 0.59 (< 0.60 base floor) -> FAILS L2!
+	failVol15 := buildFunnelV2MarketData(
+		"CHOPFAILVOL15USDT", 100.0,
+		98.5, 2.0, 59, 100, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+
+	// 4. CHOPFAILVOLAGGUSDT: VolRatio1h_agg = (3*76 + 88)/400 = 0.79 (< 0.80 base floor),
+	//    VolRatio15m = 88/96.4 = 0.9128 >= 0.60 -> FAILS L2!
+	failVolAgg := buildFunnelV2MarketData(
+		"CHOPFAILVOLAGGUSDT", 100.0,
+		98.5, 2.0, 88, 76, 100, true, 97.5, 105.0,
+		99.0, 98.0, 1.2, 60.0, 100.0,
+		98.0, 97.0, 0,
+		f64PtrK(0.4), f64PtrK(-0.2), 0.0001,
+	)
+
+	ctx := &Context{
+		FunnelReport: &localdata.FunnelRoundReport{
+			Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeCHOP, RawRegime: localdata.FunnelRegimeCHOP, B4: 0.50, B1: 0.50, M4: 0.0, Valid4hCount: 120},
+		},
+		CandidateCoins: []CandidateCoin{
+			{
+				Symbol: "CHOPLOWTBRUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.82, TakerBuyShare1h: f64PtrK(0.45)},
+			},
+			{
+				Symbol: "CHOPNOTBRUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.78, TakerBuyShare1h: nil},
+			},
+			{
+				Symbol: "CHOPFAILVOL15USDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.90},
+			},
+			{
+				Symbol: "CHOPFAILVOLAGGUSDT", Sources: []string{"ai500"}, BoardSide: "long",
+				FunnelOrigin: &FunnelCandidateMeta{Regime: "CHOP", Archetype: localdata.PatternFunnelLong, Stage1Score: 0.88},
+			},
+		},
+		MarketDataMap: map[string]*market.Data{
+			"BTCUSDT":            calmBTCData(),
+			"CHOPLOWTBRUSDT":     lowTBR,
+			"CHOPNOTBRUSDT":      noTBR,
+			"CHOPFAILVOL15USDT":  failVol15,
+			"CHOPFAILVOLAGGUSDT": failVolAgg,
+		},
+	}
+
+	applyAI500Stage2Funnel(ctx, engine)
+
+	if len(ctx.CandidateCoins) != 2 ||
+		ctx.CandidateCoins[0].Symbol != "CHOPLOWTBRUSDT" ||
+		ctx.CandidateCoins[1].Symbol != "CHOPNOTBRUSDT" {
+		t.Fatalf("expected [CHOPLOWTBRUSDT, CHOPNOTBRUSDT] to pass CHOP L2 base gates, got %+v (drops=%+v)",
+			ctx.CandidateCoins, ctx.CandidateDrops)
+	}
+	if ctx.FunnelStage2Meta["CHOPNOTBRUSDT"].TakerBuyShare1h != nil {
+		t.Fatalf("expected CHOPNOTBRUSDT TakerBuyShare1h to remain nil, got %v", *ctx.FunnelStage2Meta["CHOPNOTBRUSDT"].TakerBuyShare1h)
+	}
+	if ctx.CandidateDrops["CHOPFAILVOL15USDT"] != FunnelDropL2Volume ||
+		ctx.CandidateDrops["CHOPFAILVOLAGGUSDT"] != FunnelDropL2Volume {
+		t.Fatalf("expected base L2 floors (Vol15m>=0.60, Vol1hAgg>=0.80) enforced in CHOP, got drops=%+v", ctx.CandidateDrops)
 	}
 }

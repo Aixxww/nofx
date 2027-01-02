@@ -397,21 +397,24 @@ func TestStage1ShortCorridor_DownRegimeZeroCLVAndDistributionCap(t *testing.T) {
 
 func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	t0 := time.Date(2027, 1, 1, 18, 0, 0, 0, time.UTC)
-	// Build a balanced CHOP universe (B4 ~ 0.50, M4 ~ 0.0) with 3 >35% top gainers so test candidates are not top-3 excluded.
+	// Build a balanced CHOP universe (B4 ~ 0.50) with 3 >35% top gainers so test candidates are not top-3 excluded.
+	// With CHOP long tightening removed (relaxed to UP corridor + non-UP rel4h>=+1.0% & CLV<=0.92 + symmetric mom24>=-25%),
+	// candidates previously blocked by CLV<0.70, mom4h in [0.8%,2.0%) (meeting rel4h>=1.0%), mom4h in (8.0%,18.0%],
+	// TBR in [0.44,0.50), or mom24 in [-25%,0%) all pass Stage 1 in CHOP.
 	snaps := []SymbolSnapshot{
 		makeFunnelSnap("PUMP1USDT", 10, 41.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
 		makeFunnelSnap("PUMP2USDT", 10, 42.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
 		makeFunnelSnap("PUMP3USDT", 10, 43.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
-		// 1. CHOPLOWCLVUSDT: CLV = 0.62 (< 0.70 CHOP floor) -> rejected!
+		// 1. CHOPLOWCLVUSDT: CLV = 0.62 in [0.55, 0.92] -> PASSES relaxed CHOP floor!
 		makeFunnelSnap("CHOPLOWCLVUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.62, 0.0001),
-		// 2. CHOPWEAKMOMUSDT: mom4h = +1.4% (< +2.0% CHOP floor) -> rejected!
+		// 2. CHOPWEAKMOMUSDT: mom4h = +1.6% in [0.8%, 18.0%] with rel4h >= +1.0% -> PASSES relaxed CHOP floor!
 		makeFunnelSnap("CHOPWEAKMOMUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
-		// 3. CHOPHOTMOMUSDT: mom4h = +9.2% (> +8.0% CHOP ceiling) -> rejected!
+		// 3. CHOPHOTMOMUSDT: mom4h = +9.2% in [0.8%, 18.0%] -> PASSES relaxed CHOP ceiling!
 		makeFunnelSnap("CHOPHOTMOMUSDT", 10, 14.0, 18_000_000, 11_000_000, 18.0, 0.80, 0.0001),
-		// 4. CHOPLOWTBRUSDT: CLV = 0.78, mom4h = +3.5%, but TBR_1h = 0.47 (< 0.50 CHOP floor) -> rejected!
+		// 4. CHOPLOWTBRUSDT: CLV = 0.78, mom4h = +3.5%, TBR_1h = 0.47 in [0.44, 0.50) -> PASSES relaxed CHOP TBR!
 		makeFunnelSnap("CHOPLOWTBRUSDT", 10, 7.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
-		// 5. CHOPPASSUSDT: CLV = 0.78 in [0.70, 0.92], mom4h = +3.5% in [2.0%, 8.0%], TBR_1h = 0.53 >= 0.50 -> PASSES!
-		makeFunnelSnap("CHOPPASSUSDT", 10, 8.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
+		// 5. CHOPPASSUSDT: early-reversal negative mom24 = -8.0% (>= -25%), CLV = 0.78, mom4h = +3.5%, TBR_1h = 0.53 -> PASSES!
+		makeFunnelSnap("CHOPPASSUSDT", 10, -8.0, 18_000_000, 11_000_000, 14.0, 0.78, 0.0001),
 	}
 	m1 := map[string]float64{
 		"PUMP1USDT": 2.0, "PUMP2USDT": 2.0, "PUMP3USDT": 2.0,
@@ -420,10 +423,10 @@ func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	}
 	m4 := map[string]float64{
 		"PUMP1USDT": 10.0, "PUMP2USDT": 10.0, "PUMP3USDT": 10.0,
-		"CHOPLOWCLVUSDT": 3.5, "CHOPWEAKMOMUSDT": 1.4, "CHOPHOTMOMUSDT": 9.2,
+		"CHOPLOWCLVUSDT": 3.5, "CHOPWEAKMOMUSDT": 1.6, "CHOPHOTMOMUSDT": 9.2,
 		"CHOPLOWTBRUSDT": 3.5, "CHOPPASSUSDT": 3.5,
 	}
-	// Add 8 mildly negative breadth coins so 8/16 positive -> B4 = 0.50 -> CHOP.
+	// Add 8 mildly negative breadth coins so 8/16 positive -> B4 = 0.50, M4 = +0.55 -> CHOP.
 	for i := 1; i <= 8; i++ {
 		sym := fmt.Sprintf("CHOPNEG%dUSDT", i)
 		snaps = append(snaps, makeFunnelSnap(sym, 10, -0.4, 12_000_000, 9_000_000, 10.0, 0.45, 0.0))
@@ -447,8 +450,18 @@ func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	if rep.Stage0.Regime != FunnelRegimeCHOP {
 		t.Fatalf("expected CHOP regime, got %+v", rep.Stage0)
 	}
-	if len(rep.LiveCoins) != 1 || rep.LiveCoins[0].Symbol != "CHOPPASSUSDT" {
-		t.Fatalf("expected ONLY CHOPPASSUSDT to pass tightened CHOP long corridor, got %+v", rep.LiveCoins)
+	wantLongs := []string{"CHOPLOWCLVUSDT", "CHOPWEAKMOMUSDT", "CHOPHOTMOMUSDT", "CHOPLOWTBRUSDT", "CHOPPASSUSDT"}
+	gotLongs := map[string]bool{}
+	for _, c := range rep.LiveCoins {
+		gotLongs[c.Symbol] = true
+	}
+	if len(rep.LiveCoins) != len(wantLongs) {
+		t.Fatalf("expected all %d relaxed CHOP longs to pass, got %+v", len(wantLongs), rep.LiveCoins)
+	}
+	for _, sym := range wantLongs {
+		if !gotLongs[sym] {
+			t.Fatalf("expected %s admitted in relaxed CHOP long corridor, got %+v", sym, rep.LiveCoins)
+		}
 	}
 
 	// Also verify FUNNEL-BACKTEST-0101 §7.2 in CHOP with both sides enabled and regime_gate=true:
@@ -462,10 +475,10 @@ func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	m1["CHOPDOWNSHORTUSDT"] = -1.0
 	m4["CHOPDISTSHORTUSDT"] = -3.8
 	m1["CHOPDISTSHORTUSDT"] = -1.2
-	// Add 2 mildly positive breadth coins to keep B4 = 10/20 = 0.50 -> CHOP.
+	// Add 2 mildly positive breadth coins (CLV=0.45 so they stay pure breadth coins) to keep B4 = 10/20 = 0.50 -> CHOP.
 	for i := 1; i <= 2; i++ {
 		sym := fmt.Sprintf("CHOPPOS%dUSDT", i)
-		snaps = append(snaps, makeFunnelSnap(sym, 10, 1.0, 6_000_000, 5_000_000, 8.0, 0.55, 0.0))
+		snaps = append(snaps, makeFunnelSnap(sym, 10, 1.0, 6_000_000, 5_000_000, 8.0, 0.45, 0.0))
 		m4[sym] = 0.4
 		m1[sym] = 0.1
 	}
@@ -478,8 +491,13 @@ func TestStage1ChopLongTightening_CLVMom4hAndTBR(t *testing.T) {
 	for _, c := range repBoth.LiveCoins {
 		liveSyms[c.Symbol] = c.Archetype
 	}
-	if liveSyms["CHOPPASSUSDT"] != PatternFunnelLong || liveSyms["CHOPDOWNSHORTUSDT"] != PatternShortDowntrend || len(repBoth.LiveCoins) != 2 {
-		t.Fatalf("expected CHOP live [CHOPPASSUSDT, CHOPDOWNSHORTUSDT] (short_distribution excluded from CHOP live), got %+v", repBoth.LiveCoins)
+	for _, sym := range wantLongs {
+		if liveSyms[sym] != PatternFunnelLong {
+			t.Fatalf("expected %s live as funnel_long in CHOP, got %+v", sym, repBoth.LiveCoins)
+		}
+	}
+	if liveSyms["CHOPDOWNSHORTUSDT"] != PatternShortDowntrend || len(repBoth.LiveCoins) != 6 {
+		t.Fatalf("expected 5 CHOP longs + CHOPDOWNSHORTUSDT (short_distribution excluded from CHOP live), got %+v", repBoth.LiveCoins)
 	}
 	foundShadowDist := false
 	for _, sc := range repBoth.ShadowClosedCoins {
@@ -728,12 +746,12 @@ func TestReachScoreAndStage1HysteresisFlipCooldown(t *testing.T) {
 
 func TestResolveFunnelSendQuotas_AutoCustomClampAndPoolCap(t *testing.T) {
 	type tc struct {
-		name                             string
-		regime                           string
-		longOn, shortOn, gate            bool
-		poolDepth, sendQuota             int
-		wantL, wantS, wantTot            int
-		wantMerge                        bool
+		name                  string
+		regime                string
+		longOn, shortOn, gate bool
+		poolDepth, sendQuota  int
+		wantL, wantS, wantTot int
+		wantMerge             bool
 	}
 	cases := []tc{
 		// Auto (0): total 2 preserved as 1 trend + 1 probe in UP/DOWN, 1L/1S in CHOP; ungated mixed 4 merged
@@ -917,5 +935,207 @@ func TestRegimeProbeQuotas_Stage1CounterDepthAndSendSplits(t *testing.T) {
 	}
 	if len(repDown4.ShadowClosedCoins) != 0 {
 		t.Fatalf("expected 0 ShadowClosedCoins when DOWN probe slot is active, got %+v", repDown4.ShadowClosedCoins)
+func TestStage1ChopLongCorridor_BoundariesHysteresisAndMom24Floor(t *testing.T) {
+	oiFloor := 8_000_000.0
+	baseSnap := func() SymbolSnapshot {
+		// Exact CLV = (115 - 100) / (120 - 100) = 15/20 = 0.75; amp24 = 20/115*100 = 17.39%.
+		oi := 10_000_000.0 / 115.0
+		oiVal := 10_000_000.0
+		return SymbolSnapshot{
+			Symbol:          "TESTUSDT",
+			LastPrice:       115.0,
+			MarkPrice:       115.0,
+			PriceChangePct:  5.0,
+			QuoteVolume:     18_000_000.0,
+			LowPrice:        100.0,
+			HighPrice:       120.0,
+			FundingRate:     0.0001,
+			OpenInterest:    &oi,
+			OpenInterestVal: &oiVal,
+		}
+	}
+
+	// Stage0 CHOP with M4 = -0.50 so mom4h = +0.80 has rel4h = +1.30 >= +1.00 (isolating mom4h floor from rel4h).
+	chopLowM4 := Stage0RegimeResult{Regime: FunnelRegimeCHOP, RawRegime: FunnelRegimeCHOP, B4: 0.48, B1: 0.50, M4: -0.50, Valid4hCount: 100}
+	// Stage0 CHOP with M4 = +0.25 so rel4h boundaries (1.25 - 0.25 = 1.00 strict; 1.00 - 0.25 = 0.75 hold) are exact in IEEE-754.
+	chopPosM4 := Stage0RegimeResult{Regime: FunnelRegimeCHOP, RawRegime: FunnelRegimeCHOP, B4: 0.52, B1: 0.50, M4: 0.25, Valid4hCount: 100}
+	upStage0 := Stage0RegimeResult{Regime: FunnelRegimeUP, RawRegime: FunnelRegimeUP, B4: 0.70, B1: 0.60, M4: 1.50, Valid4hCount: 100}
+
+	type boundaryCase struct {
+		name      string
+		stage0    Stage0RegimeResult
+		mutate    func(*SymbolSnapshot)
+		isTopGain bool
+		mom4h     float64
+		mom1h     float64
+		tbr       *float64
+		isHold    bool
+		wantPass  bool
+	}
+
+	cases := []boundaryCase{
+		// 1. mom4h strict [0.8, 18.0] and maintenance [0.6, 18.0] in CHOP
+		{name: "chop_mom4h_strict_below_0.8", stage0: chopLowM4, mom4h: 0.79, mom1h: 0.5, wantPass: false},
+		{name: "chop_mom4h_strict_at_0.8", stage0: chopLowM4, mom4h: 0.80, mom1h: 0.5, wantPass: true},
+		{name: "chop_mom4h_strict_at_18.0", stage0: chopLowM4, mom4h: 18.00, mom1h: 0.5, wantPass: true},
+		{name: "chop_mom4h_strict_above_18.0", stage0: chopLowM4, mom4h: 18.01, mom1h: 0.5, wantPass: false},
+		{name: "chop_mom4h_hold_below_0.6", stage0: chopLowM4, mom4h: 0.59, mom1h: 0.5, isHold: true, wantPass: false},
+		{name: "chop_mom4h_hold_at_0.6", stage0: chopLowM4, mom4h: 0.60, mom1h: 0.5, isHold: true, wantPass: true},
+		{name: "chop_mom4h_hold_at_18.0", stage0: chopLowM4, mom4h: 18.00, mom1h: 0.5, isHold: true, wantPass: true},
+		{name: "chop_mom4h_hold_above_18.0", stage0: chopLowM4, mom4h: 18.01, mom1h: 0.5, isHold: true, wantPass: false},
+
+		// 2. rel4h = mom4h - M4 >= +1.0% (strict) and >= +0.75% (hold) still enforced in CHOP
+		{name: "chop_rel4h_strict_below_1.0", stage0: chopPosM4, mom4h: 1.24, mom1h: 0.5, wantPass: false},
+		{name: "chop_rel4h_strict_at_1.0", stage0: chopPosM4, mom4h: 1.25, mom1h: 0.5, wantPass: true},
+		{name: "chop_rel4h_hold_below_0.75", stage0: chopPosM4, mom4h: 0.99, mom1h: 0.5, isHold: true, wantPass: false},
+		{name: "chop_rel4h_hold_at_0.75", stage0: chopPosM4, mom4h: 1.00, mom1h: 0.5, isHold: true, wantPass: true},
+
+		// 3. CLV [0.55, 0.92] in CHOP (vs unbounded ceiling in UP) using exact binary fractions
+		{
+			name: "chop_clv_below_0.55", stage0: chopLowM4, mom4h: 2.0, mom1h: 0.5, wantPass: false,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 120.0, 110.98, 110.98
+			}, // 0.549
+		},
+		{
+			name: "chop_clv_at_0.55", stage0: chopLowM4, mom4h: 2.0, mom1h: 0.5, wantPass: true,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 120.0, 111.0, 111.0
+			}, // 11/20 = 0.55 exact
+		},
+		{
+			name: "chop_clv_hold_below_0.55", stage0: chopLowM4, mom4h: 2.0, mom1h: 0.5, isHold: true, wantPass: false,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 120.0, 110.98, 110.98
+			}, // 0.549
+		},
+		{
+			name: "chop_clv_at_0.92", stage0: chopLowM4, mom4h: 2.0, mom1h: 0.5, wantPass: true,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 125.0, 123.0, 123.0
+			}, // 23/25 = 0.92 exact
+		},
+		{
+			name: "chop_clv_above_0.92", stage0: chopLowM4, mom4h: 2.0, mom1h: 0.5, wantPass: false,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 125.0, 123.05, 123.05
+			}, // 0.922 > 0.92
+		},
+		{
+			name: "up_clv_above_0.92_allowed", stage0: upStage0, mom4h: 2.0, mom1h: 0.5, wantPass: true,
+			mutate: func(s *SymbolSnapshot) {
+				s.LowPrice, s.HighPrice, s.LastPrice, s.MarkPrice = 100.0, 125.0, 123.05, 123.05
+			},
+		},
+
+		// 4. TakerBuyShare in [0.44, 0.50) passes CHOP Stage 1; < 0.44 with mom1h > 0 trap-vetoes
+		{name: "chop_tbr_at_0.44_mom1h_pos_passes", stage0: chopLowM4, mom4h: 2.0, mom1h: 1.0, tbr: f64p(0.44), wantPass: true},
+		{name: "chop_tbr_0.47_in_0.44_0.50_passes", stage0: chopLowM4, mom4h: 2.0, mom1h: 1.0, tbr: f64p(0.47), wantPass: true},
+		{name: "chop_tbr_hold_0.45_passes", stage0: chopLowM4, mom4h: 2.0, mom1h: 1.0, tbr: f64p(0.45), isHold: true, wantPass: true},
+		{name: "chop_tbr_below_0.44_mom1h_pos_trap_veto", stage0: chopLowM4, mom4h: 2.0, mom1h: 1.0, tbr: f64p(0.439), wantPass: false},
+		{name: "chop_tbr_below_0.44_mom1h_neg_no_trap", stage0: chopLowM4, mom4h: 2.0, mom1h: -0.4, tbr: f64p(0.40), wantPass: true},
+
+		// 5. mom24 symmetric floor [-25.0%, +35.0%] + top-3 gainer exclusion across regimes
+		{
+			name: "chop_mom24_negative_early_reversal_passes", stage0: chopLowM4, mom4h: 2.5, mom1h: 1.2, wantPass: true,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = -12.0 },
+		},
+		{
+			name: "chop_mom24_at_minus_25_passes", stage0: chopLowM4, mom4h: 2.5, mom1h: 1.2, wantPass: true,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = -25.0 },
+		},
+		{
+			name: "chop_mom24_below_minus_25_fails", stage0: chopLowM4, mom4h: 2.5, mom1h: 1.2, wantPass: false,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = -25.01 },
+		},
+		{
+			name: "up_mom24_at_minus_25_passes", stage0: upStage0, mom4h: 2.5, mom1h: 1.2, wantPass: true,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = -25.0 },
+		},
+		{
+			name: "up_mom24_below_minus_25_fails", stage0: upStage0, mom4h: 2.5, mom1h: 1.2, wantPass: false,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = -25.01 },
+		},
+		{
+			name: "chop_mom24_at_plus_35_passes", stage0: chopLowM4, mom4h: 6.0, mom1h: 1.2, wantPass: true,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = 35.0 },
+		},
+		{
+			name: "chop_mom24_above_plus_35_fails", stage0: chopLowM4, mom4h: 6.0, mom1h: 1.2, wantPass: false,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = 35.01 },
+		},
+		{
+			name: "chop_mom24_top_gainer_excluded", stage0: chopLowM4, mom4h: 6.0, mom1h: 1.2, isTopGain: true, wantPass: false,
+			mutate: func(s *SymbolSnapshot) { s.PriceChangePct = 20.0 },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := baseSnap()
+			if tc.mutate != nil {
+				tc.mutate(&snap)
+			}
+			var fl *FunnelV2FlowFacts
+			if tc.tbr != nil {
+				fl = &FunnelV2FlowFacts{TakerBuyShare1h: tc.tbr}
+			}
+			m4, m1 := tc.mom4h, tc.mom1h
+			_, got := evalFunnelV2LongCorridor(snap, tc.stage0, oiFloor, tc.isTopGain, &m4, &m1, fl, tc.isHold)
+			if got != tc.wantPass {
+				t.Fatalf("%s: evalFunnelV2LongCorridor pass = %v, want %v (mom24=%.2f mom4h=%.2f M4=%.2f isHold=%v)",
+					tc.name, got, tc.wantPass, snap.PriceChangePct, m4, tc.stage0.M4, tc.isHold)
+			}
+		})
+	}
+
+	// End-to-end stateful CHOP check: an early-reversal long (mom24 = -14.0%) enters on round 1,
+	// advances past min-tenure (3 rounds), and holds cleanly via relaxed holdPass on round 4
+	// at mom4h = +0.65% (rel4h = +1.15% >= +0.75%), CLV = 0.56, TBR = 0.45 (FailStreak stays 0!).
+	t0 := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	st := newFunnelV2State()
+	params := SelectionParams{
+		FunnelV2Mode:       true,
+		FunnelLongEnabled:  true,
+		FunnelShortEnabled: false,
+		FunnelRegimeGate:   true,
+	}
+	snaps := []SymbolSnapshot{
+		makeFunnelSnap("PUMP1USDT", 10, 40.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP2USDT", 10, 41.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		makeFunnelSnap("PUMP3USDT", 10, 42.0, 20_000_000, 12_000_000, 35.0, 0.90, 0.0001),
+		makeFunnelSnap("EARLYREVUSDT", 10, -14.0, 18_000_000, 10_000_000, 15.0, 0.58, 0.0001),
+		makeFunnelSnap("DEEPDUMPUSDT", 10, -26.0, 18_000_000, 10_000_000, 30.0, 0.60, 0.0001),
+	}
+	m1 := map[string]float64{"PUMP1USDT": 1.5, "PUMP2USDT": 1.5, "PUMP3USDT": 1.5, "EARLYREVUSDT": 0.9, "DEEPDUMPUSDT": 0.9}
+	m4 := map[string]float64{"PUMP1USDT": 8.0, "PUMP2USDT": 8.0, "PUMP3USDT": 8.0, "EARLYREVUSDT": 1.2, "DEEPDUMPUSDT": 2.5}
+	for i := 1; i <= 5; i++ {
+		sym := fmt.Sprintf("NEG%dUSDT", i)
+		snaps = append(snaps, makeFunnelSnap(sym, 10, -2.0, 10_000_000, 8_000_000, 10.0, 0.40, 0.0))
+		m4[sym] = -1.5
+		m1[sym] = -0.3
+	}
+	flow := map[string]*FunnelV2FlowFacts{
+		"EARLYREVUSDT": {TakerBuyShare1h: f64p(0.46)},
+	}
+	for r := 0; r < 3; r++ {
+		repR := SelectFunnelFromSnapshots(snaps, t0.Add(time.Duration(r)*5*time.Minute), m1, m4, flow, params, st)
+		if repR.Stage0.Regime != FunnelRegimeCHOP {
+			t.Fatalf("round %d expected CHOP, got %+v", r+1, repR.Stage0)
+		}
+		if len(repR.LiveCoins) != 1 || repR.LiveCoins[0].Symbol != "EARLYREVUSDT" {
+			t.Fatalf("round %d expected ONLY EARLYREVUSDT (DEEPDUMPUSDT at -26%% excluded), got %+v", r+1, repR.LiveCoins)
+		}
+	}
+	// Round 4 (past 3-cycle min-tenure): dip to hold band (mom4h=+0.65%, CLV=0.56, TBR=0.45, M4=-0.425 -> rel4h=+1.075%).
+	snaps[3] = makeFunnelSnap("EARLYREVUSDT", 10, -14.5, 9_000_000, 10_000_000, 15.0, 0.56, 0.0001)
+	m4["EARLYREVUSDT"] = 0.65
+	flow["EARLYREVUSDT"] = &FunnelV2FlowFacts{TakerBuyShare1h: f64p(0.45)}
+	repR4 := SelectFunnelFromSnapshots(snaps, t0.Add(15*time.Minute), m1, m4, flow, params, st)
+	if len(repR4.LiveCoins) != 1 || repR4.LiveCoins[0].Symbol != "EARLYREVUSDT" {
+		t.Fatalf("round 4 expected EARLYREVUSDT held via UP-equivalent maintenance corridor in CHOP, got %+v", repR4.LiveCoins)
+	}
+	if st.LongMembers["EARLYREVUSDT"].FailStreak != 0 {
+		t.Fatalf("expected EARLYREVUSDT to pass holdPass directly (FailStreak=0), got %+v", st.LongMembers["EARLYREVUSDT"])
 	}
 }
