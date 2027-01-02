@@ -197,7 +197,8 @@ func TestK1ShortMinimumStopFloor(t *testing.T) {
 			maxRiskPerTradePct: 2.5,
 			minStopATRMultiple: 1.2,
 			guardPricingMode:   guardPricing,
-			ai500FunnelV2:      true,
+			// ai500FunnelV2 off: P-1 post-LLM gate fail-closes without market
+			// data; this test isolates the K-1 pricing floor.
 			priceOf:            fixedPrice(100.0),
 			checksOf: func(string) *primaryChecks {
 				return &primaryChecks{
