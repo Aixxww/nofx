@@ -1140,12 +1140,15 @@ func (at *AutoTrader) executeOneCycleDecision(d kernel.Decision, ctx *kernel.Con
 		rec.log(fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
 		return actionRecord
 	}
-	if reason := at.tradeThrottleReason(d, ctx); reason != "" {
+	if reason, auditLine := at.tradeThrottleEvaluate(d, ctx); reason != "" {
 		at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
 		actionRecord.Error = reason
 		actionRecord.Blocked = true
 		rec.log(fmt.Sprintf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason))
 		return actionRecord
+	} else if auditLine != "" {
+		at.logInfof("%s", auditLine)
+		rec.log(auditLine)
 	}
 	if err := at.runDecisionExecution(&d, &actionRecord); err != nil {
 		if IsPriceDriftBlocked(err) || IsMakerEntryAbandoned(err) {

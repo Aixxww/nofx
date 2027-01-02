@@ -789,8 +789,13 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 		})
 	}
 
-	// Sort survivors by Stage2Score = Stage1Score + bonus descending (deterministic tie-break).
+	// Sort survivors by Q-1 tier (S_count >= 2 first), then Stage2Score = Stage1Score + bonus descending (deterministic tie-break).
 	sort.Slice(survivors, func(i, j int) bool {
+		siTier := funnelFactorSCountQ1(survivors[i].coin, survivors[i].side, ctx.MarketDataMap[survivors[i].coin.Symbol]) >= 2
+		sjTier := funnelFactorSCountQ1(survivors[j].coin, survivors[j].side, ctx.MarketDataMap[survivors[j].coin.Symbol]) >= 2
+		if siTier != sjTier {
+			return siTier
+		}
 		if survivors[i].score != survivors[j].score {
 			return survivors[i].score > survivors[j].score
 		}

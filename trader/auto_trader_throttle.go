@@ -30,6 +30,7 @@ const (
 	// cycles with the price loss at or past -1.5%.
 	autopilotMinHoldDuration        = 30 * time.Minute
 	autopilotNoiseCloseHoldDuration = 30 * time.Minute // 2027-01-02 backtest: 30-90m noise band blocked closes that all improved if allowed (8/8, +27.62U); keep 30m min hold only
+	legacyNoiseBandReviewWindow     = 90 * time.Minute // TH-1 telemetry-only window matching pre-11e644df noise band for 20-trade counterfactual review
 	// Re-entering a just-closed symbol was a consistent loss source: the
 	// replay's top-20 configs cluster tightly at ~4h.
 	autopilotReentryCooldown      = 4 * time.Hour
@@ -38,6 +39,17 @@ const (
 	noiseCloseLossFloorPct        = -1.0
 	noiseCloseProfitCeilingPct    = 3.0
 	persistentCloseLossPct        = -1.0 // 2026-12-31 user decision: align with noise-band floor, remove minute-30 cliff
+
+	// TH-1 anti-forgery guard for held < 30m THESIS_INVALIDATED close exemptions.
+	// >= 30m closes are completely unaffected by this guard.
+	thesisInvalidatedMinHold   = 15 * time.Minute
+	thesisInvalidatedMaxPnLPct = -0.8
+
+	// TH-1 structured ExecutionLog telemetry reason tags (zero behavior change).
+	throttleAuditNoiseBandReleased  = "noise_band_30_90m_released"
+	throttleAuditThesisEarly        = "thesis_invalidated_early"
+	throttleAuditP44Fade            = "p44_fade"
+	throttleAuditPersistentLoss1Pct = "persistent_loss_1pct"
 )
 
 // positionPricePnLPct converts the margin-based UnrealizedPnLPct reported for
@@ -97,17 +109,25 @@ func normalizedDecisionSymbol(symbol string) string {
 }
 
 func (at *AutoTrader) tradeThrottleReason(decision kernel.Decision, ctx *kernel.Context) string {
+	reason, _ := at.tradeThrottleEvaluate(decision, ctx)
+	return reason
+}
+
+// tradeThrottleEvaluate evaluates open/close throttle rules and returns
+// (blockReason, auditLine). When blockReason is empty and auditLine is
+// non-empty, callers executing the cycle should emit auditLine to ExecutionLog.
+func (at *AutoTrader) tradeThrottleEvaluate(decision kernel.Decision, ctx *kernel.Context) (string, string) {
 	if ctx == nil {
-		return ""
+		return "", ""
 	}
 
 	switch {
 	case isOpenAction(decision.Action):
-		return at.openThrottleReason(decision, ctx)
+		return at.openThrottleReason(decision, ctx), ""
 	case isCloseAction(decision.Action):
-		return at.closeThrottleReason(decision, ctx)
+		return at.closeThrottleEvaluate(decision, ctx)
 	default:
-		return ""
+		return "", ""
 	}
 }
 
@@ -153,31 +173,50 @@ func (at *AutoTrader) openThrottleReason(decision kernel.Decision, ctx *kernel.C
 }
 
 func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.Context) string {
+	reason, _ := at.closeThrottleEvaluate(decision, ctx)
+	return reason
+}
+
+func (at *AutoTrader) closeThrottleEvaluate(decision kernel.Decision, ctx *kernel.Context) (string, string) {
 	symbol := normalizedDecisionSymbol(decision.Symbol)
 	side := closeActionSide(decision.Action)
 	if symbol == "" || side == "" {
-		return ""
+		return "", ""
 	}
 
 	pos := findContextPosition(ctx, symbol, side)
 	pnlPct := 0.0
 	entryTime := int64(0)
+	markPrice := 0.0
+	entryPrice := 0.0
+	stopLoss := 0.0
 	if pos != nil {
 		pnlPct = positionPricePnLPct(pos)
 		entryTime = pos.UpdateTime
+		markPrice = pos.MarkPrice
+		entryPrice = pos.EntryPrice
+		stopLoss = pos.StopLoss
+	}
+
+	var lc *store.PositionLifecycle
+	if at != nil && at.store != nil {
+		if openLC, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side)); err == nil && openLC != nil {
+			lc = openLC
+		}
 	}
 
 	now := at.p47Now()
 	if order := at.findRecentOpenOrder(symbol, side, now.Add(-autopilotNoiseCloseHoldDuration)); order != nil && order.CreatedAt > entryTime {
 		entryTime = order.CreatedAt
 	}
-	if entryTime <= 0 && at != nil && at.store != nil {
-		if lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side)); err == nil && lc != nil && lc.EntryTime > 0 {
-			entryTime = lc.EntryTime
-		}
+	if entryTime <= 0 && lc != nil && lc.EntryTime > 0 {
+		entryTime = lc.EntryTime
+	}
+	if stopLoss <= 0 && lc != nil && lc.StopLoss > 0 {
+		stopLoss = lc.StopLoss
 	}
 	if entryTime <= 0 {
-		return ""
+		return "", ""
 	}
 
 	heldFor := now.Sub(time.UnixMilli(entryTime))
@@ -192,25 +231,26 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 	// without waiting out the min-hold or the noise band. (ENA,
 	// 2026-12-09: peak +0.89R, close attempt at +0.11% blocked,
 	// later stopped out at -0.85R.)
-	if at.positionFadedFromPeak(symbol, side, pos, heldFor) {
-		return ""
+	if at.positionFadedFromPeakWithLC(pos, side, heldFor, lc) {
+		return "", formatThrottleAuditLine(symbol, side, throttleAuditP44Fade, heldFor, pnlPct, markPrice, entryPrice, stopLoss, "")
 	}
 
-	// Thesis-invalidation exemption (2026-12-31 user decision): when the
-	// model explicitly tags the close THESIS_INVALIDATED (15m close beyond
-	// entry swing, persistent small-timeframe reversal with widening loss,
-	// or EMA20 reclaim against the position), the min-hold and noise band
-	// do not apply — waiting for the stop after the thesis died was the
-	// ATOM/AERO loss pattern.
-	if strings.Contains(strings.ToUpper(decision.Reasoning), "THESIS_INVALIDATED") {
-		return ""
-	}
+	hasThesisTag := strings.Contains(strings.ToUpper(decision.Reasoning), "THESIS_INVALIDATED")
 
 	if heldFor >= autopilotMinHoldDuration {
 		if heldFor >= autopilotNoiseCloseHoldDuration ||
 			pnlPct <= noiseCloseLossFloorPct ||
 			pnlPct >= noiseCloseProfitCeilingPct {
-			return ""
+			// TH-1 telemetry (zero behavior change): tag closes passing inside the
+			// pre-11e644df 30-90m (-1%, +3%) noise band for the 20-trade review.
+			if heldFor < legacyNoiseBandReviewWindow && pnlPct > noiseCloseLossFloorPct && pnlPct < noiseCloseProfitCeilingPct {
+				detail := ""
+				if hasThesisTag {
+					detail = "thesis_tag=true"
+				}
+				return "", formatThrottleAuditLine(symbol, side, throttleAuditNoiseBandReleased, heldFor, pnlPct, markPrice, entryPrice, stopLoss, detail)
+			}
+			return "", ""
 		}
 
 		remaining := autopilotNoiseCloseHoldDuration - heldFor
@@ -223,22 +263,34 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 			noiseCloseLossFloorPct,
 			noiseCloseProfitCeilingPct,
 			roundDuration(remaining),
-		)
+		), ""
+	}
+
+	// Thesis-invalidation exemption (2026-12-31 user decision, hardened by TH-1):
+	// for held < 30m, require held >= 15m AND (pnlPct <= -0.8% OR latest completed
+	// 15m close crossed 15m EMA20 / entry swing). When 15m candle data is unavailable
+	// in ctx.MarketDataMap, only the pnlPct <= -0.8% leg (with held >= 15m) applies.
+	// >= 30m closes already passed above and are completely unaffected.
+	thesisBlockNote := ""
+	if hasThesisTag {
+		allowed, legDetail := evaluateEarlyThesisInvalidation(ctx, pos, symbol, side, heldFor, pnlPct, stopLoss)
+		if allowed {
+			return "", formatThrottleAuditLine(symbol, side, throttleAuditThesisEarly, heldFor, pnlPct, markPrice, entryPrice, stopLoss, legDetail)
+		}
+		thesisBlockNote = "; THESIS_INVALIDATED <30m anti-forgery rejected (" + legDetail + ")"
 	}
 
 	// Do not block true risk exits or unusually strong take-profit exits.
 	if pnlPct <= earlyCloseStopLossBypassPct || pnlPct >= earlyCloseTakeProfitBypassPct {
-		return ""
+		return "", ""
 	}
 
 	// P42.3 persistence release: the AI asked to close this same
 	// position in the previous cycle too, and the loss has reached
-	// -1.5%. Two consecutive independent exit decisions are a
-	// signal, not noise — the min-hold no longer applies. (Offline
-	// study of the 2026-12-07 blocked closes: in 9 of 10 the price
-	// was worse 30 minutes after the first blocked signal.)
+	// -1.0%. Two consecutive independent exit decisions are a
+	// signal, not noise — the min-hold no longer applies.
 	if pnlPct <= persistentCloseLossPct && at.previousCycleCloseAttempt(symbol, side) {
-		return ""
+		return "", formatThrottleAuditLine(symbol, side, throttleAuditPersistentLoss1Pct, heldFor, pnlPct, markPrice, entryPrice, stopLoss, "")
 	}
 
 	remaining := autopilotMinHoldDuration - heldFor
@@ -251,7 +303,86 @@ func (at *AutoTrader) closeThrottleReason(decision kernel.Decision, ctx *kernel.
 		roundDuration(autopilotMinHoldDuration),
 		earlyCloseStopLossBypassPct,
 		earlyCloseTakeProfitBypassPct,
-	) + fmt.Sprintf("; wait about %s", roundDuration(remaining))
+	) + fmt.Sprintf("; wait about %s", roundDuration(remaining)) + thesisBlockNote, ""
+}
+
+func formatThrottleAuditLine(symbol, side, reasonTag string, heldFor time.Duration, pnlPct, markPrice, entryPrice, stopLoss float64, detail string) string {
+	line := fmt.Sprintf(
+		"[Throttle-Audit] reason=%s symbol=%s side=%s heldFor=%s pnlPct=%.2f%% markPrice=%.8g entryPrice=%.8g stopLoss=%.8g",
+		reasonTag, symbol, side, roundDuration(heldFor), pnlPct, markPrice, entryPrice, stopLoss,
+	)
+	if detail != "" {
+		line += " detail=" + detail
+	}
+	return line
+}
+
+// evaluateEarlyThesisInvalidation verifies TH-1's anti-forgery guard for
+// held < 30m THESIS_INVALIDATED close exemptions: requires held >= 15m AND
+// (pnlPct <= -0.8% OR latest completed 15m close crossed 15m EMA20 / entry swing).
+// If 15m candle data is unavailable in ctx.MarketDataMap, only the pnlPct leg
+// (plus held >= 15m) can qualify the exemption.
+func evaluateEarlyThesisInvalidation(ctx *kernel.Context, pos *kernel.PositionInfo, symbol, side string, heldFor time.Duration, pnlPct, entrySwingStop float64) (bool, string) {
+	if heldFor < thesisInvalidatedMinHold {
+		return false, fmt.Sprintf("held %s < %s", roundDuration(heldFor), roundDuration(thesisInvalidatedMinHold))
+	}
+
+	var legs []string
+	if pnlPct <= thesisInvalidatedMaxPnLPct {
+		legs = append(legs, "pnl")
+	}
+
+	candleAvailable := false
+	var data *market.Data
+	if ctx != nil && len(ctx.MarketDataMap) > 0 {
+		if pos != nil {
+			data = ctx.MarketDataMap[pos.Symbol]
+		}
+		if data == nil {
+			data = ctx.MarketDataMap[symbol]
+		}
+	}
+	if data != nil {
+		if s15, ok := data.TimeframeData["15m"]; ok && s15 != nil {
+			bars := s15.FullKlines
+			if len(bars) == 0 {
+				bars = s15.Klines
+			}
+			if len(bars) >= 2 {
+				lastClose := bars[len(bars)-2].Close // exclude still-forming tail bar
+				if lastClose > 0 {
+					candleAvailable = true
+					ema20 := 0.0
+					if n := len(s15.EMA20Values); n > 0 {
+						ema20 = s15.EMA20Values[n-1]
+					}
+					isShort := strings.EqualFold(side, "short")
+					if ema20 > 0 {
+						if (!isShort && lastClose < ema20) || (isShort && lastClose > ema20) {
+							legs = append(legs, "15m_ema20_cross")
+						}
+					}
+					if entrySwingStop > 0 {
+						if (!isShort && lastClose < entrySwingStop) || (isShort && lastClose > entrySwingStop) {
+							legs = append(legs, "15m_swing_cross")
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if len(legs) > 0 {
+		detail := "leg=" + strings.Join(legs, "+")
+		if !candleAvailable {
+			detail += ",candles=unavailable"
+		}
+		return true, detail
+	}
+	if !candleAvailable {
+		return false, fmt.Sprintf("pnlPct %.2f%% > %.1f%%,candles=unavailable", pnlPct, thesisInvalidatedMaxPnLPct)
+	}
+	return false, fmt.Sprintf("pnlPct %.2f%% > %.1f%%,no_15m_ema20_or_swing_cross", pnlPct, thesisInvalidatedMaxPnLPct)
 }
 
 const (
@@ -279,7 +410,20 @@ func (at *AutoTrader) positionFadedFromPeak(symbol, side string, pos *kernel.Pos
 		return false
 	}
 	lc, err := at.store.Lifecycle().OpenBySymbolSide(at.id, symbol, strings.ToUpper(side))
-	if err != nil || lc == nil || lc.StopLoss <= 0 || lc.Origin != store.LifecycleOriginIntent {
+	if err != nil || lc == nil {
+		return false
+	}
+	return at.positionFadedFromPeakWithLC(pos, side, heldFor, lc)
+}
+
+func (at *AutoTrader) positionFadedFromPeakWithLC(pos *kernel.PositionInfo, side string, heldFor time.Duration, lc *store.PositionLifecycle) bool {
+	if pos == nil || pos.EntryPrice <= 0 || pos.MarkPrice <= 0 || lc == nil {
+		return false
+	}
+	if heldFor < fadeExemptMinHold {
+		return false
+	}
+	if lc.StopLoss <= 0 || lc.Origin != store.LifecycleOriginIntent {
 		return false
 	}
 	var dist, curR float64
