@@ -444,6 +444,9 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 			}
 			return nil
 		},
+		marketDataOf: func(sym string) *market.Data {
+			return ctx.MarketDataMap[sym]
+		},
 		candidateMetaOf: func(sym string) (candidateMeta, bool) {
 			for _, c := range ctx.CandidateCoins {
 				if c.Symbol == sym {

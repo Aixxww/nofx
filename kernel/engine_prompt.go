@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/market"
 	"nofx/provider/costmap"
@@ -175,10 +176,14 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 	isFunnelV2 := e.config != nil && e.config.CoinSource.IsAI500FunnelMode()
 	sb.WriteString("# 🧭 Decision Discipline\n\n")
 	sb.WriteString("1. For every entry condition in your entry standards, state in <reasoning>: the condition, PASS or FAIL, and the number it rests on (use the code-calculated \"Computed checks\" line where provided). A condition you cannot cite a number for is FAIL.\n")
-	sb.WriteString("2. \"Marginal\", \"close enough\", \"early recovery\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure, timeframe alignment, OI). Do not talk yourself past a failed hard condition, and never trade around one by cutting size.\n")
+	if !isFunnelV2 {
+		sb.WriteString("2. \"Marginal\", \"close enough\", \"early recovery\", \"valid enough\" count as FAIL for hard conditions (distances, RSI, R:R, structure, timeframe alignment, OI). Do not talk yourself past a failed hard condition, and never trade around one by cutting size.\n")
+	} else {
+		sb.WriteString("2. \"Marginal\", \"close enough\", \"valid enough\" count as FAIL for your active hard gates (G1-G5 and Entry Timing). Do not talk yourself past a failed hard gate, and never trade around one by cutting size.\n")
+	}
 	if isFunnelV2 {
 		sb.WriteString("3. AI500 Regime Funnel Board & Archetype Contract: every candidate reaching this prompt has ALREADY passed Stage 0 market-breadth regime screening, Stage 1 directional momentum corridors, and Stage 2 deterministic pre-screens (L1-L5 for [patterns: funnel_long]; S1 1h structure + 15m right-side trigger for [patterns: short_downtrend] or [patterns: short_distribution]). Respect the printed [board: long] / [board: short] tag strictly (cross-side opens are rejected by the kernel). Note that 1h structure is primary for Stage 2 and 4h_aligned / 4h_short_aligned is context rather than a hard requirement — in particular, short_distribution setups legitimately roll over below 15m & 1h EMA20 before a lagging 4h EMA50 death cross.\n")
-		sb.WriteString("4. Participation & Extension Context: on the long side, Stage 2 has already rejected dry-volume longs (< 0.6x), over-extended blow-offs (> +2.5 ATR or 1h RSI > 80), and cramped 4h resistance (< 2.5% room), with CHOP longs additionally pre-filtered for high range close and active buyer share. On the short side, S1 enforces 1h bearish structure + a completed 15m bearish/lower-half trigger while high-volume downside breakdowns are intentionally NOT pre-vetoed (S2/S3/S5 are diagnostic-only and S4 climax veto is removed). Focus your discretionary judgment on clean candle structure, clear invalidation placement, and verifying sufficient room before immediate intraday support/resistance.\n")
+		sb.WriteString("4. Participation & Extension Context: on the long side, Stage 2 has already rejected dry-volume longs (< 0.6x), over-extended blow-offs (> +2.5 ATR or 1h RSI > 80), and cramped 4h resistance (< 2.5% room), with CHOP longs additionally pre-filtered for high range close and active buyer share. On the short side, S1 enforces 1h bearish structure + a completed 15m bearish/lower-half trigger while high-volume downside breakdowns are intentionally NOT pre-vetoed (S2/S3/S5 are diagnostic-only and S4 climax veto is removed). Focus your discretionary judgment on clean candle structure, clear invalidation placement, and verifying sufficient room before the 4h structural barrier (room4h >= 1.2R).\n")
 	} else {
 		sb.WriteString("3. Volume ratio (last completed primary-timeframe bar vs its up-to-20-bar mean, from Computed checks) is CONTEXT, not a grade — read it through the playbook you are using. Pullback entries (trend_continuation): a truly quiet bar (ratio < 0.6) while price pulls back toward EMA20 is the healthy shape of a pullback (0 pts, no penalty) — do NOT treat it as a failed condition and do NOT halve size for it; constructive right-side advance near EMA20 (1.0 <= ratio < 1.5 with dist_to_ema20 <= +0.5 ATR) or rising expansion (ratio >= 1.5) earns +5 pts; weak stagnant churn (0.6 <= ratio < 1.0) is a soft fail (-5 pts). A pullback on EXPANDING volume (ratio ≥ 1.5 while price is falling) is distribution, not a dip — that IS a soft fail. Breakout entries (strong_breakout): a LIVE breakout bar (the bar breaking to a new high) is confirmed only by true expansion (ratio ≥ 1.5) (+5 pts); constructive participation (1.0 <= ratio < 1.5) earns +3 pts (no soft fail, though NOT breakout confirmation — see rule 4 when extended); weak churn (0.6 <= ratio < 1.0) or a live breakout bar on a quiet bar (ratio < 0.6) is unconfirmed — soft fail (-5 pts). A soft fail caps the trade at 50% of the size you would otherwise use, and you must state \"soft-fail size penalty applied\" in <reasoning>. Never waive a soft condition silently at full size.\n")
 		chasingEnforcement := "Do not submit such chasing opens."
@@ -233,10 +238,10 @@ func (e *StrategyEngine) BuildSystemPrompt(accountEquity float64, variant string
 			disciplineNo++
 		}
 		if riskControl.P43HardGates || riskControl.SymmetricShortGates {
-			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL KERNEL GATES (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED; funding must be known (fail-closed) with open_long REJECTED at funding_rate >= +0.05%% per 8h and open_short REJECTED at funding_rate <= -0.05%% per 8h.\n", disciplineNo))
+			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL KERNEL GATES (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED; funding must be known (fail-closed) with open_long REJECTED at funding_rate >= +0.05%% per 8h and open_short REJECTED at funding_rate <= -0.05%% per 8h; real 4h structural barrier R:R from your submitted stop_loss must be >= 1.20 (unbounded passes; inflated take_profit cannot bypass G4); Entry Timing (a) (completed 15m close beyond swing) and (b) (last two completed 5m bars consecutive adverse + new extreme, excluding the forming * bar) are REJECTED.\n", disciplineNo))
 			disciplineNo++
 		} else {
-			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL BOARD GATE (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED.\n", disciplineNo))
+			sb.WriteString(fmt.Sprintf("%d. AI500 FUNNEL BOARD GATE (post-LLM): open_long on a [board: short] candidate and open_short on a [board: long] candidate are REJECTED; real 4h structural barrier R:R from your submitted stop_loss must be >= 1.20 (unbounded passes); Entry Timing (a) and (b) on completed bars are REJECTED.\n", disciplineNo))
 			disciplineNo++
 		}
 	} else if riskControl.GuardPricingMode && riskControl.P43HardGates {
@@ -533,7 +538,9 @@ func writeHardConstraints(sb *strings.Builder, riskControl store.RiskControlConf
 	sb.WriteString("## Position Sizing Guidance\n")
 	sb.WriteString("The Position Value Limit above is a ceiling, not a target. Size from risk, not from the cap:\n")
 	sb.WriteString("- Start from your stop distance: position_size_usd ≈ (equity × per-trade risk share) / (stop distance as a fraction of entry). A wider stop means a smaller position.\n")
-	sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
+	if !isFunnelV2 {
+		sb.WriteString("- When any playbook condition or computed check soft-fails (e.g. Playbook B at +1.2 to +1.8 ATR extension, a falling-bar distribution spike ≥ 1.5, or unavailable OI), halve the size you would otherwise take.\n")
+	}
 	sb.WriteString(fmt.Sprintf("- Example: for a $100 equity account at %.1fx cap, max %.0f USDT is the most you may ever use, not the default (see User Prompt for live equity cap).\n", exampleRatio, 100.0*exampleRatio))
 	sb.WriteString("- **DO NOT** just use available_balance as position_size_usd.\n\n")
 }
@@ -921,7 +928,7 @@ func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 		// in ATR, swing points, volume ratio) — the model cites these
 		// instead of hand-computing them.
 		checks := computePrimaryChecks(marketData, resolvePrimaryTimeframe(e.config.Indicators.Klines))
-		if e.config != nil && (e.config.CoinSource.AI500FunnelEnabled || e.config.CoinSource.IsAI500FunnelMode()) {
+		if e.config != nil && e.config.CoinSource.AI500FunnelEnabled && !e.config.CoinSource.IsAI500FunnelMode() {
 			populateFunnelRoomCheck(marketData, checks, coin.BoardSide)
 		}
 		if line := formatComputedChecks(checks, e.config != nil && (e.config.RiskControl.SymmetricShortGates || e.config.CoinSource.IsAI500FunnelMode())); line != "" {
@@ -1146,8 +1153,19 @@ func (e *StrategyEngine) formatMarketData(data *market.Data) string {
 		}
 
 		if indicators.EnableFundingRate {
-			if data.FundingRateKnown {
-				sb.WriteString(fmt.Sprintf("Funding Rate: %.4f%% per 8h (%.2e)\n\n", data.FundingRate*100, data.FundingRate))
+			if data.FundingRateKnown && !math.IsNaN(data.FundingRate) && !math.IsInf(data.FundingRate, 0) {
+				iv := localdata.FundingIntervalHours(data.Symbol)
+				if iv <= 0 {
+					iv = localdata.DefaultFundingIntervalHours
+				}
+				fr8h := data.FundingRate * (8.0 / float64(iv))
+				if iv != localdata.DefaultFundingIntervalHours {
+					sb.WriteString(fmt.Sprintf("Funding Rate: %+.4f%% per 8h (%.2e; raw %+.4f%% per %dh)\n\n",
+						fr8h*100, fr8h, data.FundingRate*100, iv))
+				} else {
+					sb.WriteString(fmt.Sprintf("Funding Rate: %+.4f%% per 8h (%.2e; raw %dh)\n\n",
+						fr8h*100, fr8h, iv))
+				}
 			} else {
 				sb.WriteString("Funding Rate: unavailable (not a measured zero)\n\n")
 			}

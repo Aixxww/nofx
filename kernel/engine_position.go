@@ -24,6 +24,10 @@ type priceLookup func(symbol string) (price float64, ok bool)
 // or not-OK result means the checks could not be computed.
 type checksLookup func(symbol string) *primaryChecks
 
+// marketDataLookup resolves the symbol's full multi-timeframe market.Data
+// from the cycle context for post-LLM structural barrier and candle timing checks.
+type marketDataLookup func(symbol string) *market.Data
+
 // candidateMeta carries the screener metadata (AI500 board side and
 // pattern tags) the prompt prints for a candidate; the P43 H1 gate
 // verifies long opens against it.
@@ -80,6 +84,9 @@ type decisionGateParams struct {
 	// checksOf supplies the code-computed checks the ATR/structural
 	// guards verify against.
 	checksOf checksLookup
+	// marketDataOf supplies the cycle's multi-timeframe market data for
+	// post-LLM 4h structural barrier (G4) and 5m/15m entry-timing gates.
+	marketDataOf marketDataLookup
 	// p43HardGates (P43) enforces the prompt's H1-H6 and H8 entry
 	// rules in the kernel for long opens (see validateP43LongGates).
 	// Opt-in from the strategy's risk control; false = no P43 block
@@ -704,9 +711,13 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 					} else {
 						var structuralDist float64
 						if d.Action == "open_long" {
-							structuralDist = entryPrice - checks.SwingLow
+							if checks.SwingLow > 0 && checks.SwingLow < entryPrice {
+								structuralDist = entryPrice - checks.SwingLow
+							}
 						} else {
-							structuralDist = checks.SwingHigh - entryPrice
+							if checks.SwingHigh > entryPrice {
+								structuralDist = checks.SwingHigh - entryPrice
+							}
 						}
 						if structuralDist > riskDist {
 							riskDist = structuralDist
@@ -729,11 +740,11 @@ func validateDecisionForMode(d *Decision, accountEquity float64, btcEthLeverage,
 							d.Symbol, stopDist, gates.minStopATRMultiple, checks.Timeframe, gates.minStopATRMultiple*checks.ATR14)
 					}
 					if gates.requireStructuralStop {
-						if d.Action == "open_long" && !(d.StopLoss < checks.SwingLow) {
+						if d.Action == "open_long" && (checks.SwingLow <= 0 || !(d.StopLoss < checks.SwingLow)) {
 							return fmt.Errorf("%s long stop %.4f is not below the %s swing low %.4f, rejecting open (require_structural_stop)",
 								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingLow)
 						}
-						if d.Action == "open_short" && !(d.StopLoss > checks.SwingHigh) {
+						if d.Action == "open_short" && (checks.SwingHigh <= 0 || !(d.StopLoss > checks.SwingHigh)) {
 							return fmt.Errorf("%s short stop %.4f is not above the %s swing high %.4f, rejecting open (require_structural_stop)",
 								d.Symbol, d.StopLoss, checks.Timeframe, checks.SwingHigh)
 						}
