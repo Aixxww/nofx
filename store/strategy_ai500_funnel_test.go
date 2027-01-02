@@ -29,6 +29,9 @@ func TestAI500FunnelConfig_DefaultLegacyAndBackwardCompat(t *testing.T) {
 	if cfg.CoinSource.EffectiveFunnelSendQuota() != 0 {
 		t.Fatalf("default EffectiveFunnelSendQuota() = %d, want 0 (auto)", cfg.CoinSource.EffectiveFunnelSendQuota())
 	}
+	if !cfg.CoinSource.FunnelStage2Gates.EffectiveG4RoomRR() {
+		t.Fatalf("default EffectiveG4RoomRR() = false, want true")
+	}
 
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -101,6 +104,9 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 	if !merged.CoinSource.FunnelStage2Gates.EffectiveS1StructureTrigger() {
 		t.Fatalf("expected untouched short gate S1 to stay true")
 	}
+	if !merged.CoinSource.FunnelStage2Gates.EffectiveG4RoomRR() {
+		t.Fatalf("expected untouched G4RoomRR gate to stay true by default")
+	}
 	if merged.CoinSource.FunnelStage2Gates.EffectiveS2Extension() ||
 		merged.CoinSource.FunnelStage2Gates.EffectiveS3OI() ||
 		merged.CoinSource.FunnelStage2Gates.EffectiveS5Room() {
@@ -115,6 +121,38 @@ func TestAI500FunnelConfig_MergeRoundTripAndExplicitFalsePersistence(t *testing.
 	}
 	if !explicitS4.EffectiveS3OI() {
 		t.Fatalf("expected explicit s3_oi=true opt-in to enable S3")
+	}
+	if (&FunnelStage2GateConfig{Enabled: boolPtrTest(false)}).EffectiveG4RoomRR() {
+		t.Fatalf("expected master enabled=false to disable EffectiveG4RoomRR()")
+	}
+
+	// Verify explicit g4_room_rr=false toggle persists across MergeStrategyConfig and JSON round-trip.
+	g4Off, err := MergeStrategyConfig(merged, map[string]any{
+		"coin_source": map[string]any{
+			"funnel_stage2_gates": map[string]any{
+				"g4_room_rr": false,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MergeStrategyConfig g4_room_rr=false failed: %v", err)
+	}
+	if g4Off.CoinSource.FunnelStage2Gates.EffectiveG4RoomRR() {
+		t.Fatalf("expected EffectiveG4RoomRR() == false when g4_room_rr=false")
+	}
+	g4Blob, err := json.Marshal(g4Off)
+	if err != nil {
+		t.Fatalf("marshal g4Off: %v", err)
+	}
+	var g4Reloaded StrategyConfig
+	if err := json.Unmarshal(g4Blob, &g4Reloaded); err != nil {
+		t.Fatalf("unmarshal g4Off: %v", err)
+	}
+	if g4Reloaded.CoinSource.FunnelStage2Gates.EffectiveG4RoomRR() {
+		t.Fatalf("g4_room_rr=false lost after JSON round-trip: %+v", g4Reloaded.CoinSource.FunnelStage2Gates)
+	}
+	if !g4Reloaded.CoinSource.FunnelStage2Gates.EffectiveL1Structure() {
+		t.Fatalf("expected untouched L1 to remain true when g4_room_rr=false")
 	}
 
 	// Verify JSON round-trip preserves explicit false booleans.

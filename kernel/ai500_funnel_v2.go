@@ -56,6 +56,7 @@ const (
 	funnelS2StopPctMin       = 1.50 // [UNVALIDATED] L5/S5: structural stop >= 1.5%
 	funnelS2StopPctMax       = 5.00 // [UNVALIDATED] L5/S5: structural stop <= 5.0%
 	funnelS2MinRoom4hPct     = 2.50 // [UNVALIDATED] L5/S5: nearest 4h barrier distance >= 2.5% or unbounded
+	funnelS2MinRoom4hRR      = 1.20 // S2-1 / G4: nearest 4h barrier distance >= 1.20 * structural stopPct (or unbounded)
 	funnelS2BTCFlashATR      = 1.50 // [UNVALIDATED] BTC 15m flash dump/pump safety valve
 	funnelS2BonusMajor       = 0.10 // [UNVALIDATED]
 	funnelS2BonusMinor       = 0.05 // [UNVALIDATED]
@@ -77,6 +78,7 @@ const (
 	FunnelDropS3OI               = "funnel_s2_s3_oi"
 	FunnelDropS4Climax           = "funnel_s2_s4_climax"
 	FunnelDropS5Room             = "funnel_s2_s5_room"
+	FunnelDropG4RoomRR           = "funnel_s2_g4_room_rr"
 	FunnelDropRankCutoff         = "funnel_s2_rank_cutoff"
 	FunnelDropSideDisabled       = "funnel_s2_side_disabled"
 )
@@ -753,6 +755,11 @@ func applyAI500Stage2Funnel(ctx *Context, engine *StrategyEngine) {
 				bonus += funnelS2BonusMinor
 			}
 		}
+
+		// G4 4h Room R:R pre-filter (S2-1): require valid positive structural stop and
+		// 4h barrier room >= 1.20R (or unbounded) for both sides before quota truncation.
+		passG4 := stopOK && stopPct > 0 && roomOK && (roomUnbounded || room4hPct >= funnelS2MinRoom4hRR*stopPct)
+		recordGate("G4", passG4, gatesCfg.EffectiveG4RoomRR(), FunnelDropG4RoomRR)
 
 		meta.GateSummary = strings.Join(gateTokens, ",")
 		meta.Stage2Bonus = bonus

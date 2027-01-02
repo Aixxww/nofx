@@ -287,15 +287,15 @@ func TestAI500FunnelV2_Stage2ShortGates_MixedModeMergeAndPostLLMGates(t *testing
 	)
 
 	// 2. CLIMAXSHORTUSDT: DistATR15m = (100 - 103.0)/2 = -1.50 (< -1.20 S2 and < -0.80 S4) AND VolRatio15m = 2.40 >= 2.0,
-	//    with 4h support barrier at 99.0 (1.0% < 2.5% S5):
+	//    with narrow stop 1.0% (< 1.5% S5) and 4h support barrier at 98.5 (1.5% < 2.5% S5, 1.50R >= 1.20R G4):
 	//    - S4 climax veto is REMOVED (SellingClimax=true & S4:climax recorded, NEVER drops!)
-	//    - S2 & S5 are demoted to record-only by default (S2:bypass, S5:bypass)
+	//    - S2 & S5 are demoted to record-only by default (S2:bypass, S5:bypass), while G4 passes (G4:pass)
 	//    - Stage1Score = 0.85 + 0.10 (dual-pos OI) + 0.05 (funding>=0) = 1.00!
 	climaxShort := buildFunnelV2MarketData(
 		"CLIMAXSHORTUSDT", 100.0,
-		103.0, 2.0, 240, 100, 100, false, 95.0, 102.5,
+		103.0, 2.0, 240, 100, 100, false, 95.0, 101.0,
 		102.0, 104.0, 1.5, 26.0, 100.0,
-		103.0, 105.0, 99.0,
+		103.0, 105.0, 98.5,
 		f64PtrK(1.0), f64PtrK(1.0), 0.0001,
 	)
 
@@ -870,5 +870,208 @@ func TestAI500FunnelV2_CustomSendQuotaEndToEnd(t *testing.T) {
 	cfgPool1.CoinSource.FunnelPoolDepth = 1
 	if l, s, tot, _ := ResolveFunnelStage2PromptCaps(cfgPool1.CoinSource, localdata.FunnelRegimeCHOP); l != 1 || s != 1 || tot != 2 {
 		t.Fatalf("CHOP N=3 pool_depth=1 expected (1,1,2), got (%d,%d,%d)", l, s, tot)
+	}
+}
+
+func TestAI500FunnelV2_Stage2G4RoomRRPreFilter_QuotaPromotionStopZeroAndToggle(t *testing.T) {
+	// 1. LONG SIDE (UP regime, auto quota = 2L / 0S):
+	//    - LONGBADRRUSDT (rank #1, score 0.92): stopPct=3.5% in [1.5%,5.0%], room4hPct=2.8% >= 2.5% -> PASSES L5,
+	//      but room4h = 0.80R < 1.20R -> DROPPED pre-truncation by funnel_s2_g4_room_rr!
+	//    - LONGBOUNDEDOKUSDT (rank #2, score 0.85): stopPct=2.5%, room4hPct=3.0% (1.20R) -> PASSES G4 (slot #1)!
+	//    - LONGUNBOUNDEDUSDT (rank #3, score 0.78): stopPct=2.5%, unbounded 4h room -> PASSES G4 and PROMOTED into slot #2!
+	//    - LONGCUTOFFUSDT (rank #4, score 0.70): unbounded 4h room -> PASSES G4, dropped by rank cutoff.
+	mkLongCase := func() (map[string]*market.Data, []CandidateCoin) {
+		badRR := buildFunnelV2MarketData("LONGBADRRUSDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 96.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 102.8, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+		boundedOK := buildFunnelV2MarketData("LONGBOUNDEDOKUSDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 103.0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+		unboundedOK := buildFunnelV2MarketData("LONGUNBOUNDEDUSDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+		cutoffOK := buildFunnelV2MarketData("LONGCUTOFFUSDT", 100.0, 98.5, 2.0, 120, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+		md := map[string]*market.Data{
+			"BTCUSDT":           calmBTCData(),
+			"LONGBADRRUSDT":     badRR,
+			"LONGBOUNDEDOKUSDT": boundedOK,
+			"LONGUNBOUNDEDUSDT": unboundedOK,
+			"LONGCUTOFFUSDT":    cutoffOK,
+		}
+		coins := []CandidateCoin{
+			{Symbol: "LONGBADRRUSDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.92}},
+			{Symbol: "LONGBOUNDEDOKUSDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.85}},
+			{Symbol: "LONGUNBOUNDEDUSDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.78}},
+			{Symbol: "LONGCUTOFFUSDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.70}},
+		}
+		return md, coins
+	}
+
+	cfgUp := store.GetDefaultStrategyConfig("en")
+	cfgUp.CoinSource.SourceType = "ai500"
+	cfgUp.CoinSource.UseAI500 = true
+	cfgUp.CoinSource.SelectionMode = "funnel"
+	cfgUp.CoinSource.FunnelLongEnabled = boolPtrK(true)
+	cfgUp.CoinSource.FunnelShortEnabled = boolPtrK(true)
+	cfgUp.CoinSource.FunnelRegimeGate = boolPtrK(true)
+	engineUp := NewStrategyEngine(&cfgUp)
+
+	upRep := &localdata.FunnelRoundReport{
+		Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeUP, RawRegime: localdata.FunnelRegimeUP, B4: 0.72, B1: 0.62, M4: 1.5, Valid4hCount: 120},
+	}
+	mdLong, coinsLong := mkLongCase()
+	ctxLongOn := &Context{FunnelReport: upRep, CandidateCoins: coinsLong, MarketDataMap: mdLong}
+	applyAI500Stage2Funnel(ctxLongOn, engineUp)
+
+	if len(ctxLongOn.CandidateCoins) != 2 ||
+		ctxLongOn.CandidateCoins[0].Symbol != "LONGBOUNDEDOKUSDT" ||
+		ctxLongOn.CandidateCoins[1].Symbol != "LONGUNBOUNDEDUSDT" {
+		t.Fatalf("expected UP G4 pre-filter to promote [LONGBOUNDEDOKUSDT, LONGUNBOUNDEDUSDT], got %+v (drops=%+v)",
+			ctxLongOn.CandidateCoins, ctxLongOn.CandidateDrops)
+	}
+	if ctxLongOn.CandidateDrops["LONGBADRRUSDT"] != FunnelDropG4RoomRR {
+		t.Fatalf("LONGBADRRUSDT drop = %q, want %q", ctxLongOn.CandidateDrops["LONGBADRRUSDT"], FunnelDropG4RoomRR)
+	}
+	if !strings.Contains(ctxLongOn.FunnelStage2Meta["LONGBADRRUSDT"].GateSummary, "L5:pass") ||
+		!strings.Contains(ctxLongOn.FunnelStage2Meta["LONGBADRRUSDT"].GateSummary, "G4:fail") {
+		t.Fatalf("expected L5:pass and G4:fail on LONGBADRRUSDT, got %q", ctxLongOn.FunnelStage2Meta["LONGBADRRUSDT"].GateSummary)
+	}
+	if ctxLongOn.CandidateDrops["LONGCUTOFFUSDT"] != FunnelDropRankCutoff {
+		t.Fatalf("LONGCUTOFFUSDT drop = %q, want %q", ctxLongOn.CandidateDrops["LONGCUTOFFUSDT"], FunnelDropRankCutoff)
+	}
+
+	// Verify long stopPct <= 0 (price undercut all completed 15m lows) is dropped by G4 even when L5 is bypassed.
+	noStopLong := buildFunnelV2MarketData("LONGNOSTOPUSDT", 100.0, 98.5, 2.0, 130, 110, 100, true, 97.5, 105.0, 99.0, 98.0, 1.2, 60.0, 100.0, 98.0, 97.0, 0, f64PtrK(0.4), f64PtrK(-0.2), 0.0001)
+	bars15Long := noStopLong.TimeframeData["15m"].FullKlines
+	for i := 0; i < 25; i++ {
+		bars15Long[i].Open = 100.8
+		bars15Long[i].High = 101.6
+		bars15Long[i].Low = 100.6
+		bars15Long[i].Close = 101.4
+	}
+	for k := 16; k <= 20; k++ {
+		bars15Long[k].Low = 101.0
+	}
+	bars15Long[18].Low = 100.5
+	for k := 10; k <= 14; k++ {
+		bars15Long[k].High = 103.0
+	}
+	bars15Long[12].High = 105.0
+
+	cfgLongL5Off := cfgUp
+	cfgLongL5Off.CoinSource.FunnelStage2Gates = &store.FunnelStage2GateConfig{L5Room: boolPtrK(false)}
+	ctxNoStopLong := &Context{
+		FunnelReport:   upRep,
+		CandidateCoins: []CandidateCoin{{Symbol: "LONGNOSTOPUSDT", BoardSide: "long", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "UP", Stage1Score: 0.90}}},
+		MarketDataMap:  map[string]*market.Data{"BTCUSDT": calmBTCData(), "LONGNOSTOPUSDT": noStopLong},
+	}
+	applyAI500Stage2Funnel(ctxNoStopLong, NewStrategyEngine(&cfgLongL5Off))
+	if len(ctxNoStopLong.CandidateCoins) != 0 || ctxNoStopLong.CandidateDrops["LONGNOSTOPUSDT"] != FunnelDropG4RoomRR {
+		t.Fatalf("expected stopPct<=0 long dropped by %q when L5 bypassed, got coins=%+v drops=%+v",
+			FunnelDropG4RoomRR, ctxNoStopLong.CandidateCoins, ctxNoStopLong.CandidateDrops)
+	}
+
+	// Switch OFF on long side restores old behavior (LONGBADRRUSDT survives at slot #1, LONGUNBOUNDEDUSDT pushed to rank cutoff).
+	cfgUpOff := cfgUp
+	cfgUpOff.CoinSource.FunnelStage2Gates = &store.FunnelStage2GateConfig{G4RoomRR: boolPtrK(false)}
+	mdLongOff, coinsLongOff := mkLongCase()
+	ctxLongOff := &Context{FunnelReport: upRep, CandidateCoins: coinsLongOff, MarketDataMap: mdLongOff}
+	applyAI500Stage2Funnel(ctxLongOff, NewStrategyEngine(&cfgUpOff))
+	if len(ctxLongOff.CandidateCoins) != 2 ||
+		ctxLongOff.CandidateCoins[0].Symbol != "LONGBADRRUSDT" ||
+		ctxLongOff.CandidateCoins[1].Symbol != "LONGBOUNDEDOKUSDT" {
+		t.Fatalf("expected G4RoomRR=false to restore [LONGBADRRUSDT, LONGBOUNDEDOKUSDT], got %+v (drops=%+v)",
+			ctxLongOff.CandidateCoins, ctxLongOff.CandidateDrops)
+	}
+	if !strings.Contains(ctxLongOff.FunnelStage2Meta["LONGBADRRUSDT"].GateSummary, "G4:bypass") {
+		t.Fatalf("expected G4:bypass on LONGBADRRUSDT when switch off, got %q", ctxLongOff.FunnelStage2Meta["LONGBADRRUSDT"].GateSummary)
+	}
+	if ctxLongOff.CandidateDrops["LONGUNBOUNDEDUSDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected LONGUNBOUNDEDUSDT dropped by rank cutoff when switch off, got %+v", ctxLongOff.CandidateDrops)
+	}
+
+	// 2. SHORT SIDE (DOWN regime, auto quota = 0L / 2S):
+	//    - SHORTNOSTOPUSDT (rank #1, score 0.96): price spiked above all completed 15m highs -> stopOK=false, stopPct=0 -> DROPPED by G4!
+	//    - SHORTBADRRUSDT (rank #2, score 0.91): stopPct=2.5%, room4hPct=2.0% (0.80R < 1.20R) -> DROPPED by G4!
+	//    - SHORTNARROWOKUSDT (rank #3, score 0.85): stopPct=1.0% (<1.5%), room4hPct=1.4% (<2.5%, 1.40R >= 1.20R) -> PROMOTED to slot #1
+	//      (proves NO absolute room>=2.5% or stop>=1.5% threshold is imposed on shorts)!
+	//    - SHORTWIDEUNBOUNDEDUSDT (rank #4, score 0.79): stopPct=6.0% (>5.0%), unbounded 4h room -> PROMOTED to slot #2
+	//      (proves NO absolute stopPct<=5.0% threshold is imposed on shorts and unbounded passes)!
+	//    - SHORTWIDECUTOFFUSDT (rank #5, score 0.72): stopPct=6.0% (>5.0%), room4hPct=7.5% (1.25R >= 1.20R) -> PASSES G4, dropped by rank cutoff.
+	mkShortCase := func() (map[string]*market.Data, []CandidateCoin) {
+		noStopShort := buildFunnelV2MarketData("SHORTNOSTOPUSDT", 100.0, 101.5, 2.0, 120, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(-0.2), f64PtrK(0.3), -0.0001)
+		bars15Short := noStopShort.TimeframeData["15m"].FullKlines
+		for i := 0; i < 25; i++ {
+			bars15Short[i].Open = 99.0
+			bars15Short[i].High = 99.2
+			bars15Short[i].Low = 98.2
+			bars15Short[i].Close = 98.5
+		}
+		for k := 16; k <= 20; k++ {
+			bars15Short[k].Low = 96.0
+		}
+		bars15Short[18].Low = 95.0
+		for k := 10; k <= 14; k++ {
+			bars15Short[k].High = 99.1
+		}
+		bars15Short[12].High = 99.5
+
+		badRRShort := buildFunnelV2MarketData("SHORTBADRRUSDT", 100.0, 101.5, 2.0, 120, 110, 100, false, 95.0, 102.5, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 98.0, f64PtrK(-0.2), f64PtrK(0.3), -0.0001)
+		narrowOKShort := buildFunnelV2MarketData("SHORTNARROWOKUSDT", 100.0, 101.5, 2.0, 120, 110, 100, false, 95.0, 101.0, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 98.6, f64PtrK(-0.2), f64PtrK(0.3), -0.0001)
+		wideUnboundedShort := buildFunnelV2MarketData("SHORTWIDEUNBOUNDEDUSDT", 100.0, 101.5, 2.0, 120, 110, 100, false, 95.0, 106.0, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 0, f64PtrK(-0.2), f64PtrK(0.3), -0.0001)
+		wideCutoffShort := buildFunnelV2MarketData("SHORTWIDECUTOFFUSDT", 100.0, 101.5, 2.0, 120, 110, 100, false, 95.0, 106.0, 102.0, 104.0, 1.5, 40.0, 100.0, 103.0, 105.0, 92.5, f64PtrK(-0.2), f64PtrK(0.3), -0.0001)
+
+		md := map[string]*market.Data{
+			"BTCUSDT":                calmBTCData(),
+			"SHORTNOSTOPUSDT":        noStopShort,
+			"SHORTBADRRUSDT":         badRRShort,
+			"SHORTNARROWOKUSDT":      narrowOKShort,
+			"SHORTWIDEUNBOUNDEDUSDT": wideUnboundedShort,
+			"SHORTWIDECUTOFFUSDT":    wideCutoffShort,
+		}
+		coins := []CandidateCoin{
+			{Symbol: "SHORTNOSTOPUSDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.96}},
+			{Symbol: "SHORTBADRRUSDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.91}},
+			{Symbol: "SHORTNARROWOKUSDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.85}},
+			{Symbol: "SHORTWIDEUNBOUNDEDUSDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.79}},
+			{Symbol: "SHORTWIDECUTOFFUSDT", BoardSide: "short", Sources: []string{"ai500"}, FunnelOrigin: &FunnelCandidateMeta{Regime: "DOWN", Stage1Score: 0.72}},
+		}
+		return md, coins
+	}
+
+	downRep := &localdata.FunnelRoundReport{
+		Stage0: localdata.Stage0RegimeResult{Regime: localdata.FunnelRegimeDOWN, RawRegime: localdata.FunnelRegimeDOWN, B4: 0.25, B1: 0.35, M4: -1.8, Valid4hCount: 120},
+	}
+	mdShort, coinsShort := mkShortCase()
+	ctxShortOn := &Context{FunnelReport: downRep, CandidateCoins: coinsShort, MarketDataMap: mdShort}
+	applyAI500Stage2Funnel(ctxShortOn, engineUp)
+
+	if len(ctxShortOn.CandidateCoins) != 2 ||
+		ctxShortOn.CandidateCoins[0].Symbol != "SHORTNARROWOKUSDT" ||
+		ctxShortOn.CandidateCoins[1].Symbol != "SHORTWIDEUNBOUNDEDUSDT" {
+		t.Fatalf("expected DOWN G4 pre-filter to promote [SHORTNARROWOKUSDT, SHORTWIDEUNBOUNDEDUSDT], got %+v (drops=%+v)",
+			ctxShortOn.CandidateCoins, ctxShortOn.CandidateDrops)
+	}
+	if ctxShortOn.CandidateDrops["SHORTNOSTOPUSDT"] != FunnelDropG4RoomRR {
+		t.Fatalf("SHORTNOSTOPUSDT drop = %q, want %q", ctxShortOn.CandidateDrops["SHORTNOSTOPUSDT"], FunnelDropG4RoomRR)
+	}
+	if ctxShortOn.CandidateDrops["SHORTBADRRUSDT"] != FunnelDropG4RoomRR {
+		t.Fatalf("SHORTBADRRUSDT drop = %q, want %q", ctxShortOn.CandidateDrops["SHORTBADRRUSDT"], FunnelDropG4RoomRR)
+	}
+	if !ctxShortOn.FunnelStage2Meta["SHORTWIDECUTOFFUSDT"].Stage2Pass ||
+		ctxShortOn.CandidateDrops["SHORTWIDECUTOFFUSDT"] != FunnelDropRankCutoff {
+		t.Fatalf("expected bounded wide-stop (6.0%%, 1.25R) short to pass Stage 2 G4 and drop only by rank cutoff, got meta=%+v drops=%+v",
+			ctxShortOn.FunnelStage2Meta["SHORTWIDECUTOFFUSDT"], ctxShortOn.CandidateDrops)
+	}
+
+	// Switch OFF on short side restores old behavior (SHORTNOSTOPUSDT & SHORTBADRRUSDT fill the 2 DOWN slots).
+	mdShortOff, coinsShortOff := mkShortCase()
+	ctxShortOff := &Context{FunnelReport: downRep, CandidateCoins: coinsShortOff, MarketDataMap: mdShortOff}
+	applyAI500Stage2Funnel(ctxShortOff, NewStrategyEngine(&cfgUpOff))
+	if len(ctxShortOff.CandidateCoins) != 2 ||
+		ctxShortOff.CandidateCoins[0].Symbol != "SHORTNOSTOPUSDT" ||
+		ctxShortOff.CandidateCoins[1].Symbol != "SHORTBADRRUSDT" {
+		t.Fatalf("expected G4RoomRR=false on DOWN shorts to restore [SHORTNOSTOPUSDT, SHORTBADRRUSDT], got %+v (drops=%+v)",
+			ctxShortOff.CandidateCoins, ctxShortOff.CandidateDrops)
+	}
+	if !strings.Contains(ctxShortOff.FunnelStage2Meta["SHORTNOSTOPUSDT"].GateSummary, "G4:bypass") ||
+		!strings.Contains(ctxShortOff.FunnelStage2Meta["SHORTBADRRUSDT"].GateSummary, "G4:bypass") {
+		t.Fatalf("expected G4:bypass on both non-compliant shorts when switch off, got noStop=%q badRR=%q",
+			ctxShortOff.FunnelStage2Meta["SHORTNOSTOPUSDT"].GateSummary,
+			ctxShortOff.FunnelStage2Meta["SHORTBADRRUSDT"].GateSummary)
 	}
 }

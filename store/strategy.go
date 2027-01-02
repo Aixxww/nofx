@@ -1597,7 +1597,8 @@ type AI500ScoreWeights struct {
 // FunnelStage2GateConfig holds optional toggles for the revised AI500 Stage 2
 // deterministic gates (Opus Review §5.3 + FUNNEL-BACKTEST-0101 §5.1/§7, all
 // thresholds [UNVALIDATED]).
-//   - Long gates L1..L5, short gate S1, and BTCFlashValve default to true (enforced).
+//   - Long gates L1..L5, short gate S1, G4RoomRR (S2-1 room4h >= 1.20R), and
+//     BTCFlashValve default to true (enforced).
 //   - Short gates S2, S3, S5 default to false (demoted to record-only after
 //     FUNNEL-BACKTEST-0101 §5.1 showed Δp_res < +2.5pp [Opus H6] and 91.8%
 //     short empty-round starvation); setting their pointer explicitly to true
@@ -1618,6 +1619,7 @@ type FunnelStage2GateConfig struct {
 	S3OI               *bool `json:"s3_oi,omitempty"`
 	S4Climax           *bool `json:"s4_climax,omitempty"`
 	S5Room             *bool `json:"s5_room,omitempty"`
+	G4RoomRR           *bool `json:"g4_room_rr,omitempty"`
 	BTCFlashValve      *bool `json:"btc_flash_valve,omitempty"`
 }
 
@@ -1666,6 +1668,9 @@ func (g *FunnelStage2GateConfig) EffectiveS4Climax() bool {
 func (g *FunnelStage2GateConfig) EffectiveS5Room() bool {
 	// Demoted to record-only by default (FUNNEL-BACKTEST-0101 §5.1: Δp_res = +0.2pp, CHOP -3.5pp).
 	return g != nil && g.EffectiveEnabled() && boolPtrDefaultFalse(g.S5Room)
+}
+func (g *FunnelStage2GateConfig) EffectiveG4RoomRR() bool {
+	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.G4RoomRR))
 }
 func (g *FunnelStage2GateConfig) EffectiveBTCFlashValve() bool {
 	return g == nil || (g.EffectiveEnabled() && boolPtrDefaultTrue(g.BTCFlashValve))
