@@ -68,6 +68,16 @@ type FuturesTrader struct {
 	// /fapi/v2/account snapshot and updated on successful leverage changes.
 	leverageMu    sync.Mutex
 	leverageCache map[string]int
+
+	// DL-1: ~60s cache for UTC-day net transfers (/fapi/v1/income), preserving
+	// the last known same-day value as fallback on transient Income API errors.
+	transferCacheMu    sync.Mutex
+	transferCacheDay   string
+	transferCacheVal   float64
+	transferCacheValid bool
+	transferCacheAt    time.Time
+	transferCacheTTL   time.Duration
+	nowFn              func() time.Time
 }
 
 // NewFuturesTrader creates futures trader

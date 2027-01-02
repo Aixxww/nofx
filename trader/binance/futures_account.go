@@ -3,11 +3,27 @@ package binance
 import (
 	"context"
 	"fmt"
+	"math"
 	"nofx/logger"
 	"nofx/trader/types"
 	"strconv"
+	"strings"
 	"time"
 )
+
+var _ types.DailyNetTransferProvider = (*FuturesTrader)(nil)
+
+const (
+	defaultTransferCacheTTL = 60 * time.Second
+	transferIncomePageLimit = 1000
+	transferIncomeMaxPages  = 5
+)
+
+var dailyTransferIncomeTypes = []string{
+	"TRANSFER",
+	"INTERNAL_TRANSFER",
+	"CROSS_COLLATERAL_TRANSFER",
+}
 
 // InvalidateBalanceCache forces the next balance read to hit the exchange.
 func (t *FuturesTrader) InvalidateBalanceCache() {
@@ -309,4 +325,132 @@ func (t *FuturesTrader) GetPnLSymbols(lastSyncTime time.Time) ([]string, error) 
 	}
 
 	return symbols, nil
+}
+
+func (t *FuturesTrader) now() time.Time {
+	if t != nil && t.nowFn != nil {
+		return t.nowFn()
+	}
+	return time.Now()
+}
+
+func (t *FuturesTrader) effectiveTransferCacheTTL() time.Duration {
+	if t != nil && t.transferCacheTTL > 0 {
+		return t.transferCacheTTL
+	}
+	return defaultTransferCacheTTL
+}
+
+// GetDailyNetTransfer returns the net capital transfer amount (deposits
+// positive, withdrawals negative) on Binance USD-M Futures for the UTC day of
+// utcDayStart, summing TRANSFER, INTERNAL_TRANSFER, and
+// CROSS_COLLATERAL_TRANSFER records from /fapi/v1/income (DL-1).
+//
+// Results are cached for ~60s per UTC day. If a refresh fails due to a
+// transient API error and a value was already cached for that UTC day, the
+// cached same-day value is returned so the daily-loss baseline does not jump.
+func (t *FuturesTrader) GetDailyNetTransfer(utcDayStart time.Time) (float64, error) {
+	if t == nil || t.client == nil {
+		return 0, fmt.Errorf("binance futures client is not initialized")
+	}
+
+	nowUTC := t.now().UTC()
+	var dayStart time.Time
+	if utcDayStart.IsZero() {
+		dayStart = time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	} else {
+		u := utcDayStart.UTC()
+		dayStart = time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	}
+	dayKey := dayStart.Format("2006-01-02")
+	dayStartMs := dayStart.UnixMilli()
+	dayEndMs := dayStart.Add(24 * time.Hour).UnixMilli()
+
+	t.transferCacheMu.Lock()
+	defer t.transferCacheMu.Unlock()
+
+	ttl := t.effectiveTransferCacheTTL()
+	if t.transferCacheValid && t.transferCacheDay == dayKey && !t.transferCacheAt.IsZero() {
+		if age := nowUTC.Sub(t.transferCacheAt); age >= 0 && age < ttl {
+			return t.transferCacheVal, nil
+		}
+	}
+
+	net, err := t.fetchDailyNetTransfer(dayStartMs, dayEndMs)
+	if err != nil {
+		if t.transferCacheValid && t.transferCacheDay == dayKey {
+			logger.Warnf("⚠️ Binance daily net transfer refresh failed, falling back to cached value %+.2f for %s: %v",
+				t.transferCacheVal, dayKey, err)
+			return t.transferCacheVal, nil
+		}
+		return 0, err
+	}
+
+	t.transferCacheDay = dayKey
+	t.transferCacheVal = net
+	t.transferCacheValid = true
+	t.transferCacheAt = nowUTC
+	return net, nil
+}
+
+func (t *FuturesTrader) fetchDailyNetTransfer(dayStartMs, dayEndMs int64) (float64, error) {
+	type tranKey struct {
+		incomeType string
+		tranID     int64
+	}
+	seen := make(map[tranKey]struct{})
+	var net float64
+
+	for _, incomeType := range dailyTransferIncomeTypes {
+		cursor := dayStartMs
+		for page := 0; page < transferIncomeMaxPages; page++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			batch, err := t.client.NewGetIncomeHistoryService().
+				IncomeType(incomeType).
+				StartTime(cursor).
+				Limit(transferIncomePageLimit).
+				Do(ctx)
+			cancel()
+			if err != nil {
+				return 0, fmt.Errorf("failed to get %s income history: %w", incomeType, err)
+			}
+
+			maxTime := cursor
+			for _, inc := range batch {
+				if inc == nil {
+					continue
+				}
+				if inc.IncomeType != "" && !strings.EqualFold(inc.IncomeType, incomeType) {
+					continue
+				}
+				if inc.Time > 0 {
+					if inc.Time > maxTime {
+						maxTime = inc.Time
+					}
+					if inc.Time < dayStartMs || inc.Time >= dayEndMs {
+						continue
+					}
+				}
+				if inc.TranID != 0 {
+					k := tranKey{incomeType: incomeType, tranID: inc.TranID}
+					if _, dup := seen[k]; dup {
+						continue
+					}
+					seen[k] = struct{}{}
+				}
+				amt, parseErr := strconv.ParseFloat(strings.TrimSpace(inc.Income), 64)
+				if parseErr != nil || math.IsNaN(amt) || math.IsInf(amt, 0) {
+					continue
+				}
+				net += amt
+			}
+
+			if len(batch) < transferIncomePageLimit || maxTime <= cursor || maxTime >= dayEndMs {
+				break
+			}
+			cursor = maxTime
+		}
+	}
+
+	return net, nil
 }

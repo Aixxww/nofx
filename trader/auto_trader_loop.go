@@ -77,6 +77,10 @@ func (at *AutoTrader) runCycle() error {
 		dlStatus := dlb.Evaluate(ctx.Account.TotalEquity)
 		dlLine := fmt.Sprintf("Daily-loss breaker: day-start equity %.2f → current %.2f (loss %.2f%%, limit %.2f%%)",
 			dlStatus.DayStartEquity, dlStatus.CurrentEquity, dlStatus.LossPct, dlStatus.LimitPct)
+		if dlStatus.NetTransferToday != 0 {
+			dlLine = fmt.Sprintf("Daily-loss breaker: day-start equity %.2f (net transfer %+.2f, effective base %.2f) → current %.2f (loss %.2f%%, limit %.2f%%)",
+				dlStatus.DayStartEquity, dlStatus.NetTransferToday, dlStatus.EffectiveBase, dlStatus.CurrentEquity, dlStatus.LossPct, dlStatus.LimitPct)
+		}
 		if dlStatus.Tripped {
 			dlLine += " — TRIPPED: new opens blocked until next UTC day"
 		}
@@ -106,6 +110,25 @@ func (at *AutoTrader) runCycle() error {
 	// record (the columns used to be dropped by LogDecision).
 	record.AccountState = at.accountSnapshotFromContext(ctx)
 	record.Positions = positionSnapshotsFromContext(ctx)
+
+	// DL-1: when the daily-loss breaker is tripped (new opens blocked) and
+	// there are no open positions to manage, short-circuit before calling AI
+	// inference. With open positions, AI still runs to manage closes/holds.
+	if dlb := at.getDailyLossBreaker(); dlb != nil && dlb.BlocksAction("open_long") && len(ctx.Positions) == 0 {
+		if len(ctx.CandidateCoins) == 0 && at.isOffHourCadenceScan() {
+			logger.Infof("⏸️ [%s] off-hour cadence scan: daily-loss tripped and flat — decision record suppressed", at.name)
+			return nil
+		}
+		at.logInfof("🛑 Daily-loss circuit breaker tripped and no open positions, skipping AI inference this cycle")
+		record.Success = true
+		record.CycleSkipReason = cycleSkipDailyLossTrippedFlat
+		record.ExecutionLog = append(record.ExecutionLog, "Daily-loss circuit breaker tripped and no open positions, AI inference skipped")
+		annotateFunnelShadowOnRecord(record, ctx)
+		if err := at.saveDecision(record); err != nil {
+			at.logWarnf("⚠ Failed to save decision record: %v", err)
+		}
+		return nil
+	}
 
 	if len(ctx.CandidateCoins) == 0 && len(ctx.Positions) == 0 {
 		// P2-T2 (B2-OPT03): under the hourly P47-H1 / Multi-Route cadence
@@ -160,7 +183,7 @@ func (at *AutoTrader) runCycle() error {
 
 	// 5. Use strategy engine to call AI for decision
 	at.logInfof("🤖 Requesting AI analysis and decision... [Strategy Engine]")
-	aiDecision, err := kernel.GetFullDecisionWithStrategy(ctx, at.mcpClient, at.strategyEngine, "balanced")
+	aiDecision, err := at.runGetFullDecision(ctx)
 
 	if aiDecision != nil && aiDecision.AIRequestDurationMs > 0 {
 		record.AIRequestDurationMs = aiDecision.AIRequestDurationMs
@@ -1076,6 +1099,13 @@ func (at *AutoTrader) runDecisionExecution(d *kernel.Decision, actionRecord *sto
 	return at.executeDecisionWithRecord(d, actionRecord)
 }
 
+func (at *AutoTrader) runGetFullDecision(ctx *kernel.Context) (*kernel.FullDecision, error) {
+	if at.getFullDecisionFunc != nil {
+		return at.getFullDecisionFunc(ctx, at.mcpClient, at.strategyEngine, "balanced")
+	}
+	return kernel.GetFullDecisionWithStrategy(ctx, at.mcpClient, at.strategyEngine, "balanced")
+}
+
 // freshDailyLossBlockReason re-evaluates the daily-loss breaker on a fresh
 // exchange balance immediately before an open is submitted (P2-T2): a
 // sequential close/taker open earlier in the same cycle — or a 10m maker
@@ -1251,8 +1281,9 @@ func (at *AutoTrader) executeSortedDecisions(sorted []kernel.Decision, ctx *kern
 // ── P2-T2 (MF-27 / B2-OPT03): structured decision_records fields ──────────
 
 const (
-	cycleSkipNoCandidates  = "no_candidates"
-	cycleSkipEngineSkipped = "engine_skipped"
+	cycleSkipNoCandidates         = "no_candidates"
+	cycleSkipEngineSkipped        = "engine_skipped"
+	cycleSkipDailyLossTrippedFlat = "daily_loss_tripped_flat"
 )
 
 // isOffHourCadenceScan reports whether this cycle's empty candidate set is

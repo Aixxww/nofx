@@ -218,6 +218,9 @@ type AutoTrader struct {
 	// executeDecisionFunc is a unit-test seam for executeSortedDecisions
 	// (P2-T2); nil in production => executeDecisionWithRecord.
 	executeDecisionFunc func(*kernel.Decision, *store.DecisionAction) error
+	// getFullDecisionFunc is a unit-test seam for runCycle AI decision
+	// invocation (DL-1); nil in production => kernel.GetFullDecisionWithStrategy.
+	getFullDecisionFunc func(*kernel.Context, mcp.AIClient, *kernel.StrategyEngine, string) (*kernel.FullDecision, error)
 	// postExecDelay overrides the 1s pause after a successful sequential
 	// execution (tests only; 0 => 1s).
 	postExecDelay time.Duration
@@ -415,6 +418,7 @@ func NewAutoTrader(config AutoTraderConfig, st *store.Store, userID string) (*Au
 			kv = st
 		}
 		dailyLossBreaker = NewDailyLossBreaker(config.ID, dailyLossLimit, kv)
+		attachBreakerTransferProvider(dailyLossBreaker, trader)
 		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed: limit %.2f%% of UTC day-start equity", config.Name, dailyLossLimit)
 	}
 
@@ -637,6 +641,7 @@ func (at *AutoTrader) reconcileDailyLossBreakerLocked() (*DailyLossBreaker, floa
 			kv = at.store
 		}
 		at.dailyLossBreaker = NewDailyLossBreaker(at.id, limit, kv)
+		attachBreakerTransferProvider(at.dailyLossBreaker, at.trader)
 		logger.Infof("🛑 [%s] Daily-loss circuit breaker armed on reload: limit %.2f%% of UTC day-start equity", at.name, limit)
 		return nil, 0
 	case cur.LimitPct() != limit:
@@ -644,6 +649,22 @@ func (at *AutoTrader) reconcileDailyLossBreakerLocked() (*DailyLossBreaker, floa
 		return cur, limit
 	}
 	return nil, 0
+}
+
+func attachBreakerTransferProvider(b *DailyLossBreaker, tr Trader) {
+	if b == nil || tr == nil {
+		return
+	}
+	for {
+		if adapter, ok := tr.(*GridTraderAdapter); ok && adapter != nil && adapter.Trader != nil {
+			tr = adapter.Trader
+			continue
+		}
+		break
+	}
+	if p, ok := tr.(DailyNetTransferProvider); ok {
+		b.SetTransferProvider(p)
+	}
 }
 
 // Run runs the automatic trading main loop

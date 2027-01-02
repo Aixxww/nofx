@@ -284,3 +284,11 @@ type PostOnlyClientOrderTrader interface {
 type ClientIDOrderLookupTrader interface {
 	GetOrderByClientID(symbol, clientID string) (map[string]interface{}, error)
 }
+
+// DailyNetTransferProvider is an optional capability interface implemented by
+// exchanges that report net capital transfers (deposits minus withdrawals /
+// internal transfers) since the given UTC day start, so the daily-loss circuit
+// breaker separates principal flows from trading P&L (DL-1).
+type DailyNetTransferProvider interface {
+	GetDailyNetTransfer(utcDayStart time.Time) (float64, error)
+}
