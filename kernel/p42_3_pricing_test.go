@@ -21,23 +21,26 @@ func p43PricingGates() decisionGateParams {
 }
 
 func TestP423PricingAdmitsInsideStructureStopAndPricesByStructuralDistance(t *testing.T) {
-	// Stop 97 sits inside the swing low (95); R:R from price 100 is
-	// (104.8-100)/(100-97) = 1.6 < 2.0. Legacy guards would reject
-	// twice over. Pricing mode admits, sized by the structural
-	// distance (5) rather than the model stop distance (3):
-	// maxNotional = 1000 * 2.5% / (5/100 + 0.15% fee buffer) = 485.44
-	// (P45/P1-3 folded the fee/slip buffer into the denominator; the
-	// pre-P45 value was exactly 500).
-	d := p42Open("open_long", 666, 97, 104.8)
+	// Stop 97 sits inside the swing low (95). Under K-1, guard pricing
+	// mode pushes StopLoss outward to the structural swing (95, dist 5)
+	// so sizing risk, exchange stop, R:R, and protector 1R share the
+	// same denominator. With TP 108, unified R:R = (108-100)/(100-95)
+	// = 1.60 < 2.0. Legacy guards would reject twice over; pricing mode
+	// admits, sized by structural distance (5):
+	// maxNotional = 1000 * 2.5% / (5/100 + 0.15% fee buffer) = 485.44.
+	d := p42Open("open_long", 666, 97, 108)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
 		t.Fatalf("pricing mode: err = %v, want admission", err)
+	}
+	if d.StopLoss != 95 {
+		t.Fatalf("pricing mode: StopLoss = %v, want outward push to swing low 95", d.StopLoss)
 	}
 	if math.Abs(d.PositionSizeUSD-485.4369) > 0.01 {
 		t.Fatalf("pricing mode: size = %v, want ~485.44 (structural-distance pricing incl. fee buffer)", d.PositionSizeUSD)
 	}
 	joined := strings.Join(d.PricingNotes, " | ")
-	if !strings.Contains(joined, "structural/ATR pricing") || !strings.Contains(joined, "R:R 1.60 below the configured 2.00") {
-		t.Fatalf("pricing mode: notes missing pricing basis or R:R admission, got %q", joined)
+	if !strings.Contains(joined, "stop_loss pushed outward") || !strings.Contains(joined, "structural/ATR pricing") || !strings.Contains(joined, "R:R 1.60 below the configured 2.00") {
+		t.Fatalf("pricing mode: notes missing stop push, pricing basis, or R:R admission, got %q", joined)
 	}
 }
 
@@ -81,14 +84,17 @@ func TestP423PricingFallsBackToModelDistanceWithoutChecks(t *testing.T) {
 }
 
 func TestP423PricingShortSide(t *testing.T) {
-	// Short: stop 103 inside the swing high (110) → structural
-	// distance 10 dominates the model distance 3:
-	// maxNotional = 25 / (10/100 + 0.15% fee buffer) = 246.31
-	// (P45/P1-3; pre-P45 value was exactly 250). R:R =
-	// (100-95.2)/(103-100) = 1.6, admitted with a note.
-	d := p42Open("open_short", 666, 103, 95.2)
+	// Short: stop 103 inside the swing high (110) → pushed outward to
+	// 110 so structural distance 10 governs sizing, exchange SL, R:R,
+	// and protector 1R:
+	// maxNotional = 25 / (10/100 + 0.15% fee buffer) = 246.31.
+	// Unified R:R = (100-84)/(110-100) = 1.6, admitted with a note.
+	d := p42Open("open_short", 666, 103, 84)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
 		t.Fatalf("pricing short: err = %v, want admission", err)
+	}
+	if d.StopLoss != 110 {
+		t.Fatalf("pricing short: StopLoss = %v, want outward push to swing high 110", d.StopLoss)
 	}
 	if math.Abs(d.PositionSizeUSD-246.3054) > 0.01 {
 		t.Fatalf("pricing short: size = %v, want ~246.31", d.PositionSizeUSD)

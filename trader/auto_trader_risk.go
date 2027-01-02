@@ -613,61 +613,102 @@ func isMajorAsset(symbol string) bool {
 	return market.IsXyzDexAsset(symbol)
 }
 
-// enforcePositionValueRatio checks and enforces position value ratio limits (CODE ENFORCED)
-// Returns the adjusted position size (capped if necessary) and whether the position was capped
-// positionSizeUSD: the original position size in USD
-// equity: the account equity
-// symbol: the trading symbol
-func (at *AutoTrader) enforcePositionValueRatio(positionSizeUSD float64, equity float64, symbol string) (float64, bool) {
-	if at.config.StrategyConfig == nil {
-		return positionSizeUSD, false
+// resolvePositionValueCap computes the per-position USD notional cap
+// (equity × configured tier ratio, clamped by store.AutopilotMaxPositionValueRatio)
+// and returns (maxPositionValue, ratio, true). Returns ok=false when no
+// strategy config is attached or equity <= 0 (matching kernel engine_position.go).
+func (at *AutoTrader) resolvePositionValueCap(equity float64, symbol string) (maxPositionValue float64, ratio float64, ok bool) {
+	if at == nil || equity <= 0 {
+		return 0, 0, false
+	}
+	at.configMu.RLock()
+	cfg := at.config.StrategyConfig
+	var riskControl store.RiskControlConfig
+	if cfg != nil {
+		riskControl = cfg.RiskControl
+	}
+	at.configMu.RUnlock()
+	if cfg == nil {
+		return 0, 0, false
 	}
 
-	riskControl := at.config.StrategyConfig.RiskControl
-
-	// Get the appropriate position value ratio limit. BTC/ETH AND Hyperliquid
-	// XYZ assets (US stocks etc.) use the higher tier; pure altcoins use the
-	// lower tier.
-	var maxPositionValueRatio float64
+	// BTC/ETH AND Hyperliquid XYZ assets (US stocks etc.) use the higher tier;
+	// pure altcoins use the configured altcoin ratio.
 	if isMajorAsset(symbol) {
-		maxPositionValueRatio = riskControl.BTCETHMaxPositionValueRatio
-		if maxPositionValueRatio <= 0 {
-			maxPositionValueRatio = 5.0 // Default: 5x for BTC/ETH and XYZ assets
+		ratio = riskControl.BTCETHMaxPositionValueRatio
+		if ratio <= 0 {
+			ratio = 5.0 // Default: 5x for BTC/ETH and XYZ assets
 		}
 	} else {
-		maxPositionValueRatio = riskControl.AltcoinMaxPositionValueRatio
-		if maxPositionValueRatio <= 0 {
-			maxPositionValueRatio = 1.0 // Default: 1x for altcoins
+		ratio = riskControl.AltcoinMaxPositionValueRatio
+		if ratio <= 0 {
+			ratio = 1.0 // Default: 1x for altcoins
 		}
 	}
 	// Universal hard cap, mirroring StrategyConfig.ClampLimits: no strategy
 	// may size a single position beyond the autopilot maximum ratio.
-	if maxPositionValueRatio > store.AutopilotMaxPositionValueRatio {
-		maxPositionValueRatio = store.AutopilotMaxPositionValueRatio
+	if ratio > store.AutopilotMaxPositionValueRatio {
+		ratio = store.AutopilotMaxPositionValueRatio
 	}
 
-	// Calculate max allowed position value = equity × ratio
-	maxPositionValue := equity * maxPositionValueRatio
+	return equity * ratio, ratio, true
+}
 
-	// Check if position size exceeds limit
+// enforcePositionValueRatio checks and enforces position value ratio limits
+// (CODE ENFORCED, unified with kernel soft-clip in engine_position.go, K-1).
+// Returns the adjusted position size (soft-clipped to equity × ratio if
+// necessary) and whether the position was capped. Callers follow with
+// enforceMinPositionSize (or call enforcePositionValueCap) so a clipped size
+// below min_position_size is rejected.
+func (at *AutoTrader) enforcePositionValueRatio(positionSizeUSD float64, equity float64, symbol string) (float64, bool) {
+	maxPositionValue, maxPositionValueRatio, ok := at.resolvePositionValueCap(equity, symbol)
+	if !ok {
+		return positionSizeUSD, false
+	}
+
 	if positionSizeUSD > maxPositionValue {
-		logger.Infof("  ⚠️ [RISK CONTROL] Position %.2f USDT exceeds limit (equity %.2f × %.1fx = %.2f USDT max for %s), capping",
-			positionSizeUSD, equity, maxPositionValueRatio, maxPositionValue, symbol)
-		return maxPositionValue, true
+		capped := positionSizeUSD-maxPositionValue > 1e-6
+		if capped {
+			logger.Infof("  ⚠️ [RISK CONTROL] Position %.2f USDT exceeds limit (equity %.2f × %.1fx = %.2f USDT max for %s), capping",
+				positionSizeUSD, equity, maxPositionValueRatio, maxPositionValue, symbol)
+		}
+		return maxPositionValue, capped
 	}
 
 	return positionSizeUSD, false
 }
 
-// enforceMinPositionSize checks minimum position size (CODE ENFORCED)
+// enforcePositionValueCap unifies notional soft-clipping and the minimum
+// position size floor (K-1, matching kernel validateDecisionForMode):
+// PositionSizeUSD > maxPositionValue soft-clips to maxPositionValue using the
+// existing configured ratio, and rejects only when the clipped size is below
+// min_position_size.
+func (at *AutoTrader) enforcePositionValueCap(positionSizeUSD float64, equity float64, symbol string) (float64, bool, error) {
+	adjusted, capped := at.enforcePositionValueRatio(positionSizeUSD, equity, symbol)
+	if err := at.enforceMinPositionSize(adjusted); err != nil {
+		return adjusted, capped, err
+	}
+	return adjusted, capped, nil
+}
+
+// enforceMinPositionSize checks minimum position size (CODE ENFORCED, unified
+// with kernel validateDecisionForMode fallback to store.MinPositionSize).
 func (at *AutoTrader) enforceMinPositionSize(positionSizeUSD float64) error {
-	if at.config.StrategyConfig == nil {
+	if at == nil {
 		return nil
 	}
-
-	minSize := at.config.StrategyConfig.RiskControl.MinPositionSize
+	at.configMu.RLock()
+	cfg := at.config.StrategyConfig
+	minSize := 0.0
+	if cfg != nil {
+		minSize = cfg.RiskControl.MinPositionSize
+	}
+	at.configMu.RUnlock()
+	if cfg == nil {
+		return nil
+	}
 	if minSize <= 0 {
-		minSize = 12 // Default: 12 USDT
+		minSize = store.MinPositionSize
 	}
 
 	if positionSizeUSD < minSize {

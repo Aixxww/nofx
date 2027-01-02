@@ -37,9 +37,10 @@ func TestP45FeeInclusiveSizingFitsAllInBudget(t *testing.T) {
 
 func TestP45FeeBufferChangesTrimmedSize(t *testing.T) {
 	// Structural pricing geometry from the P42.3 test (stop 97 inside
-	// swing low 95, structural distance 5): the pre-P45 size was
-	// exactly 500; with the buffer it must be 25 / (0.05 + 0.0015).
-	d := p42Open("open_long", 666, 97, 104.8)
+	// swing low 95, pushed outward to 95 under K-1, structural distance 5):
+	// the pre-P45 size was exactly 500; with the buffer it must be
+	// 25 / (0.05 + 0.0015).
+	d := p42Open("open_long", 666, 97, 108)
 	if err := validateDecision(&d, 1000, 10, 10, 3, 3, p43PricingGates()); err != nil {
 		t.Fatalf("pricing mode: err = %v, want admission", err)
 	}
